@@ -287,7 +287,7 @@ async function settled($: EngineInterface, key: string): Promise<{ state: CadSta
   const state = await keep($, key, await call($, key, 'state?wait=60'))
   const { build, model } = state
   if (build.status === 'ok' || build.status === 'new' || !model) return { state, older: '' }
-  const older = `From the last version that built, not from ${model.name} as it is now (${build.status === 'error' ? 'its build failed' : 'still building'}).\n`
+  const older = `From the last version that built, not from ${model.name} as it is now (${build.status === 'error' ? `its build failed: ${build.error?.message ?? 'no message'}` : 'still building'}).\n`
   return { state, older }
 }
 
@@ -396,7 +396,7 @@ export const register: Register = on => {
       description:
         'Run Python on the exact shapes of the live model, without a rebuild. The fastest way to check geometry, search it, or do many things at once. ' +
         'Names: `parts` (ref to build123d shape, in place), `info` (ref to volume, center, bbox, faces, edges, material), `measure(a, b)`, `pose({joint: value})` (how the model stands for the rest of the code), `joints`, all of build123d, and ' +
-        '`say(text)`, `view(...)`, and `look(refs, ...)`, which take what those tools take, except `reset`. What scripts can import works here too, also before the first part is built. Answers with what the code prints and the value of its last line. ' +
+        '`say(text)`, `view(...)`, and `look(refs, ...)`, which take what those tools take, except `reset`. What scripts can import works here too, also before the first part is built. Each call starts anew: import again what it needs. Answers with what the code prints and the value of its last line. ' +
         'Nothing it does to a shape changes the model: edit the script for that.',
       inputSchema: {
         type: 'object',
@@ -638,9 +638,10 @@ export const register: Register = on => {
     for (const name of ['refs', 'each', 'format', 'sheets', 'overwrite']) if (e[name] !== undefined) request[name] = e[name]
     const key = await pick($, e.model)
     const { older } = await settled($, key)
-    const { files, left } = await call<{ files: { path: string; count: number; size: number; used?: number }[]; left: string[] }>($, key, 'export', request)
+    const { files, left, old = [] } = await call<{ files: { path: string; count: number; size: number; used?: number }[]; left: string[]; old?: string[] }>($, key, 'export', request)
     const lines = files.map(file => `${file.path} (${Math.ceil(file.size / 1024)} KB)${file.used ? `, ${partCount(file.count)}, ${Math.round(file.used * 100)}% of the sheet` : request.each && file.count > 1 ? `, make ${file.count}` : ''}`)
-    return { result: older + [...lines, ...left.map(line => `Not ${request.sheets ? 'laid out' : 'drawn'}: ${line}`)].join('\n') }
+    return { result: older + [...lines, ...left.map(line => `Not ${request.sheets ? 'laid out' : 'drawn'}: ${line}`),
+      ...old.length ? [`Still there from an earlier layout, not part of this one: ${old.join(', ')}`] : []].join('\n') }
   }).catch(refuse)
 
   on('tool.run', { tool: 'mcp__live-cad__film' }, async ($, { tool: _tool, tool_use_id: _id, agentId: _agent, model: name, ...film }) => {

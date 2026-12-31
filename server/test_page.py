@@ -247,6 +247,8 @@ def fixed(page, api, load, picture, folder, errors):
     page.get_by_label("What to export").select_option("all")
     page.get_by_label("Format").select_option("csv")
     assert one_each.is_disabled() and not one_each.is_checked(), "a cut list can be asked for per part"
+    page.get_by_label("Format").select_option("sheets")
+    assert page.get_by_label("One file per sheet").is_checked(), "sheet layouts are asked for as one file"
     page.get_by_label("Format").select_option("dxf")
     assert one_each.is_disabled() and one_each.is_checked(), "one DXF file for different parts"
     page.locator("#dialog").get_by_role("button", name="Export").click()

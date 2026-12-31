@@ -41,6 +41,21 @@ def valid_entry(e):
                                             else type(e[k]) is str or k == "answer" and e[k] is None) for k in fields)
 
 
+def saved(activity):
+    """The files that the activity tells of, each once."""
+    files = {}
+    for a in activity:
+        if a["kind"] != "export" or not a["ok"]:
+            continue
+        if layout := re.fullmatch(r"Laid out (\d+ sheets?) in (.+)", a["text"]):
+            files[layout[2]] = f"Stock layout, {layout[1]}"
+        elif a["text"].startswith("Saved "):
+            files[os.path.basename(a["detail"].splitlines()[0])] = "Video of the design" if a["text"].endswith(".mp4") else ""
+        elif a["text"].startswith("Exported "):
+            files[a["text"].split(" ", 1)[1]] = ""
+    return [{"file": file, "what": what} for file, what in files.items()]
+
+
 def tables(text):
     """The Markdown tables of a text, each as (heads, rows)."""
     cells = lambda line: [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
@@ -269,10 +284,7 @@ class Binder:
                                  "mass": (e.get("mass") or {}).get("total"), "change": built_text(e["summary"], e["change"])[0]}
                                 for e in self.history.values()
                                 if os.path.normcase(e["path"]) == os.path.normcase(self.shown_path)],
-                     "files": [{"file": os.path.basename(a["detail"].splitlines()[0]) if a["text"].startswith("Saved") else a["text"].split(" ", 1)[1],
-                                "what": "Video of the design" if a["text"].endswith(".mp4") else ""}
-                               for a in read_lines(self.data / "activity.jsonl", "id")
-                               if a["kind"] == "export" and a["ok"] and " " in a["text"]]}
+                     "files": saved(read_lines(self.data / "activity.jsonl", "id"))}
             beside = Path(self.shown_path).parent
         notes, told = noted(beside / "requirements.md"), self.recorded()
         facts |= {k: v for k, v in told.items() if k != "windows"}

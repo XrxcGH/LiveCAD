@@ -112,6 +112,9 @@ class Tests(unittest.TestCase):
             self.assertIn("SHEET", Path(answer["files"][0]["path"]).read_text("utf-8"))
             self.assertEqual(server.request("/api/export", {"path": sheets, "each": True, "format": "dxf", "sheets": True})[0], 400)
             self.assertEqual(server.request("/api/export", {"path": sheets, "each": True, "format": "stl", "sheets": True})[0], 400)
+            packed = server.ok("/api/export?format=dxf&each=1&sheets=1")
+            self.assertEqual(len(zipfile.ZipFile(io.BytesIO(packed)).namelist()), 1)
+            self.assertEqual(server.request("/api/export?format=stl&each=1&sheets=1")[0], 400)
             packed = server.ok("/api/export?format=dxf&each=1")
             self.assertEqual(len(zipfile.ZipFile(io.BytesIO(packed)).namelist()), 1)
 
@@ -129,6 +132,25 @@ class Tests(unittest.TestCase):
             checks = server.ok("/api/check", {"wait": 600})["checks"]
             self.assertEqual({f["rule"] for m in checks["making"] for f in m["findings"]}, {"thickness"})
 
+    def test_one_stock_for_plates_with_counterbores(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            server = Server("--data", str(Path(folder, "data")))
+            self.addCleanup(server.close)
+            model = Path(folder, "plates.py")
+            model.write_text("""from build123d import *
+parts = []
+for n, bore in enumerate((0, 44, 52)):
+    part = Pos(80 * n) * (Box(60, 60, 10) - (Pos(0, 0, 2) * Cylinder(bore / 2, 6) if bore else None))
+    part.label, part.process, part.material = f"Plate {n}", "router", "alu_g6061_t6"
+    parts.append(part)
+result = Compound(label="Plates", children=parts)
+""", "utf-8")
+            state = server.ok("/api/open", {"path": str(model), "wait": 120})
+            self.assertEqual(state["build"]["status"], "ok", state["build"])
+            answer = server.ok("/api/export", {"path": str(Path(folder, "out")), "each": True, "format": "dxf", "sheets": True})
+            self.assertEqual([(f["count"], Path(f["path"]).name) for f in answer["files"]],
+                         [(3, "Routed_plate_Aluminum_6061-T6_10_mm_Sheet_1.dxf")], answer)
+
     def test_drawings_of_a_machine_in_little_memory(self):
         """All sheets of a gearbox with 66 parts, or a plain word that the memory was too small: never a crash."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
@@ -143,7 +165,9 @@ class Tests(unittest.TestCase):
                 self.assertRegex(answer["error"], "memory, so")
                 return
             self.assertEqual(answer["left"], [])
-            self.assertGreaterEqual(len(re.findall(rb"/Type /Page\b", pdf.read_bytes())), 15)
+            parts = server.ok(f"/api/model.json?b={state['build']['shown']}")["parts"]
+            made = {(p["label"], p["mesh"]) for p in parts if p.get("process") != "bought" and not p.get("unit")}
+            self.assertEqual(len(re.findall(rb"/Type /Page\b", pdf.read_bytes())), 1 + len(made), sorted(m[0] for m in made))
 
 
 if __name__ == "__main__":

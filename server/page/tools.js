@@ -199,7 +199,7 @@ export function noteDialog(at) {
   });
 }
 
-const FORMATS = [['step', 'STEP, exact shapes'], ['stl', 'STL, for printing'], ['3mf', '3MF, with colors'], ['glb', 'GLB, for the web'], ['pdf', 'PDF, engineering drawings'], ['dxf', 'DXF, flat patterns'], ['csv', 'CSV, cut list']];
+const FORMATS = [['step', 'STEP, exact shapes'], ['stl', 'STL, for printing'], ['3mf', '3MF, with colors'], ['glb', 'GLB, for the web'], ['pdf', 'PDF, engineering drawings'], ['dxf', 'DXF, flat patterns'], ['sheets', 'DXF, on stock sheets'], ['csv', 'CSV, cut list']];
 let format = 'step';
 export function exportDialog(refs) {
   const all = app.viewer.model?.parts.length ?? 0;
@@ -211,20 +211,23 @@ export function exportDialog(refs) {
   what.value = refs.length ? 'some' : 'all';
   let wanted = false;
   const each = el('input', { type: 'checkbox', onchange: () => { wanted = each.checked; } });
+  const eachText = el('span');
   // A cut list is one file; a DXF file holds one part, so different parts take a file each.
   const fit = () => {
     const chosen = what.value === 'some' ? partRefs(refs) : [];
     const shapes = new Set(app.viewer.model.parts.filter(p => !chosen.length || chosen.some(r => p.ref === r || p.ref.startsWith(`${r}/`))).map(p => p.mesh.hash));
-    const csv = kind.value === 'csv', forced = kind.value === 'dxf' && shapes.size > 1;
+    const csv = kind.value === 'csv', forced = kind.value === 'sheets' || kind.value === 'dxf' && shapes.size > 1;
     each.disabled = csv || forced;
     each.checked = !csv && (forced || wanted);
+    eachText.textContent = kind.value === 'sheets' ? 'One file per sheet (.zip)' : 'One file per part (.zip)';
   };
   kind.onchange = what.onchange = fit;
   fit();
   const go = button('Export', async () => {
     format = kind.value;
     const chosen = what.value === 'some' ? refs : [];
-    const url = downloadUrl('export', [['format', format], ...each.checked ? [['each', '1']] : [], ...chosen.map(r => ['ref', r])]);
+    const sheets = format === 'sheets';
+    const url = downloadUrl('export', [['format', sheets ? 'dxf' : format], ...sheets ? [['sheets', '1']] : [], ...each.checked ? [['each', '1']] : [], ...chosen.map(r => ['ref', r])]);
     closeDialog(true);
     changed();
     say('Preparing the file. It goes to your downloads.');
@@ -232,19 +235,21 @@ export function exportDialog(refs) {
     try {
       const res = await fetch(url);
       if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `Request failed (${res.status})`);
-      const name = /filename="(.*)"/.exec(res.headers.get('Content-Disposition'))?.[1] ?? `model.${format}`;
+      const name = /filename="(.*)"/.exec(res.headers.get('Content-Disposition'))?.[1] ?? 'model';
       const link = el('a', { href: URL.createObjectURL(await res.blob()), download: name });
       document.body.append(link);
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+      const left = decodeURIComponent(res.headers.get('X-Left') ?? '');
+      if (left) say(`Left out: ${left}`, 12_000);
     } catch (error) {
       say(`Could not export: ${error.message}`, 8000);
     }
   }, { className: 'primary' });
   openDialog({
     id: 'export', title: 'Export', closeOnly: true, focus: kind,
-    body: [form(['Format', kind], ['Parts', what]), el('label', { className: 'check' }, each, 'One file per part (.zip)'), buttons(go)],
+    body: [form(['Format', kind], ['Parts', what]), el('label', { className: 'check' }, each, eachText), buttons(go)],
   });
 }
 

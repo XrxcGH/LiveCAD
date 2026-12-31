@@ -20,7 +20,7 @@ import zipfile
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from app import App
 from checks import EXPORTS, MESH, Bad, need
@@ -176,8 +176,9 @@ class Handler(Routes, BaseHTTPRequestHandler):
     def download(self, query):
         app, kind = self.app, query.get("format", [""])[0]
         need(kind in EXPORTS, "format must be one of " + ", ".join(EXPORTS))
-        each = query.get("each", ["0"])[0]
-        need(each in ("0", "1"), "each must be 0 or 1")
+        each, sheets = query.get("each", ["0"])[0], query.get("sheets", ["0"])[0]
+        need(each in ("0", "1") and sheets in ("0", "1"), "each and sheets must be 0 or 1")
+        need(sheets == "0" or (each, kind) == ("1", "dxf"), "sheets needs each and the format dxf")
         with tempfile.TemporaryDirectory(dir=app.data) as folder:
             with app.cond:  # one build's parts throughout
                 refs = app.chosen(query.get("ref", []))
@@ -185,7 +186,12 @@ class Handler(Routes, BaseHTTPRequestHandler):
                 stem = safe_name(app.parts[refs[0]]["label"] if one else Path(app.shown_path).stem)
                 targets = (app.per_part(folder, refs, kind) if each == "1"
                            else [(os.path.join(folder, f"{stem}.{kind}"), kind, refs)])
-            app.export(targets, each == "1")
+            if sheets == "1":
+                laid = app.nest(folder, refs, False)
+                left, targets = laid["left"], [(f["path"], kind, f["refs"]) for f in laid["files"]]
+                need(targets, "nothing here can be laid out: " + "; ".join(left[:5]))
+            else:
+                left = app.export(targets, each == "1")
             if each == "1":
                 name, pack = f"{stem}.zip", io.BytesIO()
                 with zipfile.ZipFile(pack, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -195,7 +201,8 @@ class Handler(Routes, BaseHTTPRequestHandler):
             else:
                 name, data = f"{stem}.{kind}", Path(targets[0][0]).read_bytes()
         self.send(200, data, "application/octet-stream",
-                  [("Cache-Control", "no-store"), ("Content-Disposition", f'attachment; filename="{name}"')])
+                  [("Cache-Control", "no-store"), ("Content-Disposition", f'attachment; filename="{name}"'),
+                   ("X-Left", quote("; ".join(left)[:1000]))])
 
     def static(self, name):
         # Checked before any file system call: a UNC name would make Windows log in to that host.

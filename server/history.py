@@ -1,4 +1,5 @@
 """What is kept in the data folder: builds, activity and view changes, and its limits."""
+import contextlib
 import json
 import os
 import re
@@ -266,6 +267,11 @@ class History:
             self.unread, self.spared = [], set()
             for name in ("activity.jsonl", "views.jsonl", "record.jsonl"):
                 (self.data / name).unlink(missing_ok=True)
+            used = {s.get("field") for s in (self.checks or {}).get("strength", ())} | {(self.simulation or {}).get("id")}
+            for file in (f for name in ("kept", "sheets", "fields", "runs") for f in (self.data / name).glob("*")):
+                if file.name.split(".")[0] not in used:
+                    with contextlib.suppress(OSError):  # a worker may be reading it
+                        file.unlink()
             self.activity.clear()
             self.viewed = None
             self.touch()

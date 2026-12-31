@@ -12,7 +12,8 @@ Third-party software that ships with the plugin keeps its own license:
   server/page/vendor/LICENSE.mp4-muxer.
 
 Python, build123d, bd_warehouse, NGSolve, ReportLab, MuJoCo, CoACD, and the
-packages they need do not ship with the plugin. The first run downloads them, each under its own license.
+packages they need do not ship with the plugin. uv downloads them when they
+are first needed, each under its own license.
 
 Onshape, Fusion, and SolidWorks are trademarks of their owners, who do not
 sponsor or endorse Live CAD.

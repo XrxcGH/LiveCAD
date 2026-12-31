@@ -25,7 +25,8 @@ from OCP.BRepTools import BRepTools
 from OCP.TopAbs import TopAbs_ShapeEnum as Kind
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 
-from cad_flat import cut_list, flat_of, second_operations, unfold, write_dxf, write_sheet
+from cad_flat import _plate, _unfold, cut_list, write_dxf, write_sheet
+from cad_materials import helped
 from cad_mesh import HEADERS, Placer, bounds, keys, placement, properties, read_header, submap, there, write, xyz
 from cad_motion import Joints
 from cad_script import LIBRARY, captured
@@ -239,19 +240,26 @@ def run(job):
         except BaseException as e:
             lines = [f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename == "<run>"]
             lines = lines or [getattr(e, "lineno", None)]
-            error = "".join(traceback.format_exception_only(e)).strip() + (f" (line {lines[-1]})" if lines[-1] else "")
+            error = helped("".join(traceback.format_exception_only(e)).strip()) + (f" (line {lines[-1]})" if lines[-1] else "")
     return {"ran": error, "actions": [] if error else actions}
+
+
+def titled(job):
+    """The build, with the materials by the names that the server gives: those set in the window win over the script's."""
+    model = Build(job["data"], job["build"])
+    for ref, title in job["materials"].items():
+        model.part(ref)["material"] = title
+    return model
 
 
 def flattened(model, ref):
     """(flat face, bends, second operations, thickness) of a part that starts from a sheet."""
     part, shape = model.part(ref), b.Compound.cast(model.raw(ref))
-    face, bends, marks = None, (), ()
     if part.get("process") == "bend":
-        face, bends = unfold(shape, part.get("k", 0.44))
-    else:
-        face, marks = flat_of(shape), second_operations(shape)
-    return face, bends, marks, model.header(ref)["volume"] / face.area
+        face, bends, thickness = _unfold(shape, part.get("k", 0.44))
+        return face, bends, (), thickness
+    face, marks, thickness = _plate(shape)
+    return face, (), marks, thickness
 
 
 def pattern(model, refs, path):
@@ -266,7 +274,7 @@ def nested(job):
     from cad_making import LIMITS
     from cad_nest import nest
 
-    model, stocks, files, left = Build(job["data"], job["build"]), {}, [], []
+    model, stocks, files, left = titled(job), {}, [], []
     with captured(job["log"]):
         for refs in job["parts"]:  # each a list of equal parts
             part = model.part(refs[0])
@@ -275,7 +283,7 @@ def nested(job):
             except ValueError as e:
                 left.append(f"{part['label']}: {e}")
                 continue
-            stocks.setdefault((part["process"], part["material"] or "", round(t, 2)), []).append((refs, flat))
+            stocks.setdefault((part["process"], part["material"] or "", round(t, 4)), []).append((refs, flat))
         for (process, material, t), pieces in sorted(stocks.items(), key=lambda s: s[0]):
             limits = {**LIMITS[process], **job["shop"].get(process, {})}
             gap = max(5, t, 2 * limits.get("tool", 0))  # for the heat of a cut, or for the cutter
@@ -285,8 +293,10 @@ def nested(job):
             waiting = [iter(refs) for refs, _ in pieces]
             for n, sheet in enumerate(found["sheets"], 1):
                 path = os.path.join(job["out"], f"{len(files)}.dxf")
-                write_sheet(path, limits["sheet"], [(*pieces[i][1], model.part(pieces[i][0][0])["label"], *place) for i, *place in sheet["places"]])
-                files.append({"path": path, "refs": [next(waiting[i]) for i, *_ in sheet["places"]], "used": round(sheet["used"], 3),
+                there_ = [next(waiting[i]) for i, *_ in sheet["places"]]  # equal parts can have names of their own
+                write_sheet(path, limits["sheet"], [(*pieces[i][1], model.part(ref)["label"], *place)
+                                                    for ref, (i, *place) in zip(there_, sheet["places"])])
+                files.append({"path": path, "refs": there_, "used": round(sheet["used"], 3),
                               "process": process, "material": material, "thickness": t, "number": n})
     return {"files": files, "left": left}
 
@@ -337,7 +347,7 @@ def drawn(folder, item, make):
 
 def drawing(model, work, path, folder):
     """The sheets of a drawing as JSON for drawing.py: the assembly when there is more than one kind of part, then each
-    part that is made. The answer names what could not be drawn, and why."""
+    part that is made. The answer names what could not be drawn, or not all of it, and why."""
     from cad_drawing import assembly, sheets  # only drawings need it
 
     items, left, out = [], [], []
@@ -362,7 +372,7 @@ def drawing(model, work, path, folder):
     if not out:
         raise ValueError("nothing here can be drawn: " + "; ".join(left or ["it is all bought"]))
     write(path, json.dumps(out, allow_nan=False).encode())
-    return left
+    return left + list(dict.fromkeys(text for sheet in out for text in sheet.get("left", [])))
 
 
 def standing(shape, limits):
@@ -375,7 +385,7 @@ def standing(shape, limits):
 
 
 def export(job):
-    model, left = Build(job["data"], job["build"]), []
+    model, left = titled(job), []
 
     copies = {}  # parts that share a mesh but not a name or color need a shape each, or the file mixes them up
 

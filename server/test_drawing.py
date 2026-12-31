@@ -419,9 +419,10 @@ class Faults(Check):
         shape = (sheet.folded() - b.Pos(12, 12, 2) * b.Cone(3, 5, 2)).solids()[0]
         made = d.sheets([part(shape, process="bend", drawing={"notes": ["Deburr all edges"]})])
         self.assertEqual(len(made), 2)
+        self.assertIn("SECOND OPERATIONS: SEE THE FLAT PATTERN", said(made[0]))
+        self.assertEqual(len(of(made[1], "second")), 1)
         for one_ in made:
             self.assertIn("Deburr all edges", said(one_))
-            self.assertIn("SECOND OPERATION", said(one_))
             self.assert_clean(one_)
 
     def test_round_cuts_slanted_slots_and_arcs(self):
@@ -440,6 +441,91 @@ class Faults(Check):
         s = box(0, 70, 0, 40, 0, 20) - hole(10, 10, 6, 15, 30) - b.Pos(65, 20, 10) * (
             b.Rot(0, 90, 0) * b.Cylinder(4, 30))
         self.assertNotIn("SECTION A-A", said(one(s.solids()[0])))
+
+
+    def test_each_bend_keeps_its_radius(self):
+        base = box(0, 80, 0, 40, 0, 30) - box(2, 78, -1, 41, 2, 31)
+        inner = lambda x: [e for e in base.edges().filter_by(b.Axis.Y)
+                           if abs(e.center().X - x) < 0.1 and abs(e.center().Z - 2) < 0.1]
+        outer = lambda s, x: [e for e in s.edges().filter_by(b.Axis.Y)
+                              if abs(e.center().X - x) < 0.1 and abs(e.center().Z) < 0.1]
+        s = b.fillet(inner(2), 2)
+        s = b.fillet([e for e in s.edges().filter_by(b.Axis.Y)
+                      if abs(e.center().X - 78) < 0.1 and abs(e.center().Z - 2) < 0.1], 6)
+        s = b.fillet(outer(s, 0), 4)
+        s = b.fillet(outer(s, 80), 8)
+        made = d.sheets([part(s.solids()[0], process="bend")])
+        self.assertEqual(sorted(x["radius"] for x in of(made[1], "bend")), [2, 6])
+        self.assertNotIn("INSIDE BEND RADIUS", said(made[0]))
+
+    def test_second_operation_on_its_hole_and_side(self):
+        for z, far in ((2, True), (0, False)):
+            sheet = sheet_metal.Sheet(2, 2)
+            base = sheet.panel(sheet_metal.rect(0, 80, 0, 60) - sheet_metal.disc(3, 12, 12)
+                               - sheet_metal.disc(3, 12, 40))
+            base.flange("right", 40, up=False)
+            cone = b.Pos(12, 12, z) * (b.Cone(3, 5, 2) if z else b.Cone(5, 3, 2))
+            flat = d.sheets([part((sheet.folded() - cone).solids()[0], process="bend")])[1]
+            found = of(flat, "second")
+            self.assertEqual([(x["far"], x["count"]) for x in found], [(far, 1)])
+            self.assertEqual("FAR SIDE" in found[0]["text"], far)
+            self.assertEqual(found[0]["at"], [12, 48])  # seen from inside: y is turned over
+            self.assert_clean(flat)
+        blind = sheet_metal.Sheet(2, 2)
+        base = blind.panel(sheet_metal.rect(0, 80, 0, 60))
+        base.flange("right", 40)
+        flat = d.sheets([part((blind.folded() - b.Pos(84, 30, 25) * (b.Rot(0, 90, 0) * b.Cylinder(2.5, 2))).solids()[0], process="bend")])[1]
+        self.assertEqual(len(of(flat, "second")), 1)
+        self.assertTrue([i for i in flat["items"] if i["type"] == "circle" and i["layer"] in ("visible", "hidden")])
+
+    def test_slot_sides_and_through(self):
+        def slot(x, length, width, z0, z1):
+            return b.extrude(b.Pos(x, 30, z0) * b.SlotCenterToCenter(length - width, width), z1 - z0)
+
+        both = box(0, 100, 0, 60, 0, 10) - slot(25, 26, 6, 7, 20) - slot(75, 26, 6, -10, 3)
+        self.assertEqual(calls(one(both.solids()[0]), "slot"),
+                         ["SLOT 6 × 26 / {dp}3", "SLOT 6 × 26 / {dp}3 FAR SIDE"])
+        stepped = box(0, 100, 0, 60, 0, 8) - slot(50, 26, 6, -1, 9) - slot(50, 30, 10, 5, 9)
+        self.assertEqual(calls(one(stepped.solids()[0]), "slot"), ["SLOT 6 × 26 THRU / {cb} SLOT 10 × 30 {dp}3"])
+
+    def test_fits_threads_and_notes_are_not_dropped(self):
+        s = box(0, 60, 0, 60, 0, 12) - hole(30, 30, 18) - hole(30, 30, 22, 5, 20)
+        made = one(s.solids()[0], drawing={"fits": [{"diameter": 22, "text": "H7"}, {"diameter": 99, "text": "H7"}],
+                                           "notes": [f"Note number {i}" for i in range(12)]})
+        self.assertIn("{cb} {d}22 H7", calls(made)[0])
+        self.assertIn("Note number 11", said(made))
+        self.assertEqual(made["left"], ["part: fit H7 for diameter 99 is not on the drawing"])
+        long = d.sheets([part(s.solids()[0], drawing={"notes": [f"{i} " + "long words " * 17 for i in range(60)]})])[0]
+        self.assertIn("MORE NOTES NOT SHOWN", said(long))
+        self.assert_clean(long)  # on paper large enough for them
+        self.assertTrue(any("notes are not on the drawing" in text for text in long["left"]))
+        keyed = one(gear(), drawing={"fits": [{"diameter": 10, "text": "H7"}]})
+        self.assertIn("{d}10 H7 THRU", calls(keyed)[0])
+        self.assertEqual(keyed["left"], [])
+
+    def test_gear_holes_from_the_side_and_first_angle(self):
+        hub = gear() + hole(0, 0, 24, 8, 18) - hole(0, 0, 10) - b.Pos(10, 0, 13) * (
+            b.Rot(0, 90, 0) * b.Cylinder(2, 14))
+        sheet = one(hub.solids()[0], drawing={"threads": [{"diameter": 4, "text": "M5"}]})
+        self.assertIn(4, holes(sheet))
+        self.assertIn("M5", " ".join(calls(sheet)))
+        self.assertIn("NEAR WALL ONLY", " ".join(calls(sheet)))  # the other wall of the bore stays whole
+        drilled = gear()
+        for i in range(3):
+            a = math.radians(47 + 120 * i)
+            drilled -= hole(17 * math.cos(a), 17 * math.sin(a), 4)
+        self.assertIn("FIRST AT", " ".join(calls(one(drilled.solids()[0]))))
+
+    def test_arcs_are_placed_or_noted(self):
+        notch = box(0, 80, 0, 60, 0, 6) - box(70, 81, 27, 33, -1, 7) - hole(70, 30, 6)
+        self.assertIn(70, values(one(notch.solids()[0]), "ordinate", axis="x"))
+        groove = rod(0, 12, 50) - b.Pos(6, 0, 0) * (b.Rot(0, 90, 0) * b.Torus(25, 3))
+        self.assertIn(6, values(turned(groove), "ordinate", axis="x"))
+        shoulder = rod(0, 30, 16) + rod(30, 60, 20)
+        edge = [e for e in shoulder.edges() if e.geom_type == b.GeomType.CIRCLE and abs(e.radius - 8) < 0.01
+                and abs(e.center().X - 30) < 0.01]
+        sheet = turned(b.fillet(edge, 1.999))
+        self.assertTrue({30, 32} & set(values(sheet, "ordinate", axis="x")) or "NOT DIMENSIONED" in said(sheet))
 
 
 class Ladder(Check):

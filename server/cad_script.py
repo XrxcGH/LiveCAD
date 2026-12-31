@@ -13,7 +13,7 @@ import build123d as b
 from OCP.TopAbs import TopAbs_ShapeEnum as Kind
 from OCP.TopoDS import TopoDS_Shape
 
-from cad_materials import color_of
+from cad_materials import color_of, helped
 from cad_mesh import keys, submap
 from cad_motion import joints_of
 from cad_processes import PROCESSES
@@ -294,7 +294,7 @@ def described(error, folder):
     frames = traceback.extract_tb(error.__traceback__)
     mine = [f for f in frames if local(f.filename, folder)]
     where = (mine[-1].filename, mine[-1].lineno) if mine else (None, None)
-    message = f"{type(error).__name__}: {error}"
+    message = helped(f"{type(error).__name__}: {error}")
     if isinstance(error, SyntaxError) and error.filename and local(error.filename, folder):
         where, message = (error.filename, error.lineno), f"{type(error).__name__}: {error.msg}"
     if isinstance(error, Empty):

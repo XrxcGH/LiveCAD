@@ -566,6 +566,8 @@ class Tests(unittest.TestCase):
         build = self.open("uses.py", "from build123d import *\n\nresult = Box(1, 1, 1\n")["build"]
         self.assertEqual((build["status"], build["shown"], build["error"]["line"]), ("error", shown, 3), build)
         self.assertIn("SyntaxError", build["error"]["message"])
+        build = self.open("uses.py", "from build123d import *\nresult = Box(1, 1, 1)\nresult.material = '6061'\n")["build"]
+        self.assertIn("unknown material '6061', did you mean alu_g6061_t6?", build["error"]["message"])
 
     def test_5_latest_save_wins(self):
         marker = self.folder / "running"
@@ -1427,6 +1429,46 @@ class Units(unittest.TestCase):
             files = app.per_part("out", [r for r in app.parts if "Block" in r], "dxf")
         self.assertEqual(sorted(len(refs) for _, _, refs in files), [1, 3])
 
+    def test_sheet_layouts_by_stock(self):
+        from checks import Bad
+        app, folder = self.app, self.folder / "laid"
+        self.show(1, str(self.folder / "a.py"))
+        plain = {"density": None, "process": "laser", "mesh": "a", "matrix": None}
+        app.parts = {"M/A": {**plain, "label": "A", "material": None}, "M/B": {**plain, "label": "B", "material": None},
+                     "M/C": {**plain, "label": "C", "material": "steel", "process": "router"}}
+        app.catalog = {"list": [{"name": "steel", "title": "Steel"}, {"name": "alu", "title": "Aluminum"}]}
+        app.part_looks = {"M/A": {"material": "alu"}, "M/B": {"material": "steel"}}  # set in the window
+        sheets = []
+
+        def laid(job, _):
+            self.assertEqual((job["parts"], job["materials"]), ([["M/A"], ["M/B"], ["M/C"]],
+                                                                {"M/A": "Aluminum", "M/B": "Steel", "M/C": "Steel"}))
+            for n, _ in enumerate(sheets):
+                Path(job["out"], f"{n}.dxf").write_text(str(n))
+            return {"left": [], "files": [{"path": str(Path(job["out"], f"{n}.dxf")), "refs": ["M/A"], "used": 0.5, "process": "laser",
+                                           "material": material, "thickness": 3.0, "number": number} for n, (material, number) in enumerate(sheets)]}
+
+        with mock.patch.object(app, "query", side_effect=laid), mock.patch.object(app, "shown", return_value={}):
+            sheets = [("鋼", 1), ("鋁", 1), ("S235 (hot)", 1), ("S235 hot", 1), ("x" * 90, 1), ("x" * 90, 2)]
+            answer = app.nest(str(folder), [], False, "claude")
+            self.assertEqual(sorted(Path(f["path"]).read_text() for f in answer["files"]), list("012345"))  # no name twice
+            self.assertEqual((len(list(folder.iterdir())), answer["old"]), (6, []))
+            self.assertRaisesRegex(Bad, "say overwrite", app.nest, str(folder), [], False)
+            sheets = sheets[:5]
+            old = app.nest(str(folder), [], True)["old"]
+            self.assertEqual((len(old), old[0][-12:]), (1, "_Sheet_2.dxf"))
+            self.assertRaisesRegex(Bad, "one part", app.export, [("a.dxf", "dxf", ["M/A", "M/B"])], False)
+        self.assertEqual([a["text"] for a in app.activity if a["kind"] == "export"], ["Laid out 6 sheets in laid"])
+
+    def test_clear_history_leaves_no_shapes_behind(self):
+        for name in ("kept", "sheets", "fields", "runs"):
+            (self.app.data / name).mkdir(exist_ok=True)
+            for file in ("old.brep", "shown"):
+                (self.app.data / name / file).write_text("x")
+        self.app.checks = {"strength": [{"field": "shown"}]}
+        self.app.clear_history()
+        self.assertEqual({f.name for n in ("kept", "sheets", "fields", "runs") for f in (self.app.data / n).iterdir()}, {"shown"})
+
     def test_report_gathers_one_build_and_every_export(self):
         import binder
         app, path = self.app, str(self.folder / "a.py")
@@ -1436,6 +1478,8 @@ class Units(unittest.TestCase):
             entry = {"id": 1, "time": 0, "seconds": 0, "summary": {"parts": 1}, "change": None, "mass": None}
             app.history[1] = {**entry, "path": path.upper() if os.name == "nt" else path}
             app.say("export", "Exported a.step")
+            app.say("export", "Exported a.step")
+            app.say("export", "Laid out 3 sheets in cut")
             for n in range(220):
                 app.say("note", f"line {n}")
         given = {}
@@ -1449,7 +1493,8 @@ class Units(unittest.TestCase):
                 mock.patch.object(binder, "built_text", return_value=("", "")):
             with mock.patch.object(binder.subprocess, "Popen", process):
                 app.report(str(self.folder / "a.pdf"), {}, "claude")
-            self.assertEqual(([f["file"] for f in given["files"]], len(given["builds"])), (["a.step"], 1))
+            self.assertEqual(([(f["file"], f["what"]) for f in given["files"]], len(given["builds"])),
+                             ([("a.step", ""), ("cut", "Stock layout, 3 sheets")], 1))
             with mock.patch.object(app, "pictured", side_effect=lambda *a: self.show(2, path) or []):
                 self.assertRaisesRegex(Exception, "model changed", app.report, str(self.folder / "b.pdf"), {}, "claude")
 

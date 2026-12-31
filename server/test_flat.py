@@ -221,6 +221,22 @@ class Bent(Files):
             unfold(outer - inner)
 
 
+class Radii(unittest.TestCase):
+    def test_each_bend_carries_its_radius(self):
+        base = box(0, 80, 0, 40, 0, 30) - box(2, 78, -1, 41, 2, 31)
+        for x, z, r in ((2, 2, 2), (78, 2, 6), (0, 0, 4), (80, 0, 8)):
+            base = b.fillet([e for e in base.edges().filter_by(b.Axis.Y)
+                             if abs(e.center().X - x) < 0.1 and abs(e.center().Z - z) < 0.1], r)
+        face, bends = unfold(base.solids()[0])
+        self.assertEqual([len(found) for found in bends], [3, 3])
+        self.assertEqual(sorted(round(r, 3) for r in face.bend_radii), [2, 6])
+
+
+    def test_mostly_down_is_seen_from_the_other_side(self):
+        _, bends = unfold(b.mirror(bracket(), b.Plane.XY))
+        self.assertEqual({way for *_, way in bends}, {"up"})
+
+
 class BentCuts(Files):
     def test_countersink_on_bent_part(self):
         for z, side in ((T - 0.5, "top"), (0.5, "bottom")):

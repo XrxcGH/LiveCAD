@@ -84,3 +84,11 @@ def catalog():
     return {"list": sorted(listed.values(), key=lambda m: (m["group"], m["title"])), "aliases": aliases,
             "density": {name: m["density"] for name, m in listed.items()},
             "color": {name: m["color"] for name, m in listed.items()}}
+
+
+def helped(text):
+    """An error text, and for a material by a wrong name the names that have those words in them."""
+    asked = re.search(r"unknown material '([^']+)' \(.*\)", text)
+    words = re.findall(r"[a-z]+|\d+", asked[1].lower()) if asked else ()
+    names = [n for n in bd_materials.material_names() if all(w in n.lower() for w in words)] if words else ()
+    return text.replace(asked[0], f"unknown material '{asked[1]}', did you mean {', '.join(names[:8])}?") if names else text

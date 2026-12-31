@@ -810,9 +810,13 @@ def _extra(part_drawing, hole_d):
         except (KeyError, TypeError, ValueError):
             return False
 
-    threads = [clean(e.get("text"), 40) for e in part_drawing.get("threads") or [] if match(e)]
-    fits = [clean(e.get("text"), 16) for e in part_drawing.get("fits") or [] if match(e)]
-    return threads[:1], fits[:1]
+    found = {"threads": [], "fits": []}
+    for name, limit in (("threads", 40), ("fits", 16)):
+        for i, entry in enumerate(part_drawing.get(name) or []):
+            if match(entry) and not found[name]:
+                found[name].append(clean(entry.get("text"), limit))
+                part_drawing.get("_hit", set()).add((name, i))
+    return found["threads"], found["fits"]
 
 
 def _hole_lines(hole, count, drawing, tube=False):
@@ -833,9 +837,12 @@ def _hole_lines(hole, count, drawing, tube=False):
         for feature in features:
             kind, d = feature[0], fmt(feature[1])
             if kind == "cb":
-                lines.append(f"{{cb}} {{d}}{d} {{dp}}{fmt(feature[2])}{far}")
+                tapped, fit = _extra(drawing, feature[1])
+                lines.append(f"{{cb}} {{d}}{d}{''.join(' ' + f for f in fit)} {{dp}}{fmt(feature[2])}{far}")
+                lines += tapped
             elif kind == "gr":
-                lines.append(f"GROOVE {{d}}{d} × {fmt(feature[2])} WIDE AT {{dp}}{fmt(feature[3])}{far}")
+                fit = "".join(" " + f for f in _extra(drawing, feature[1])[1])
+                lines.append(f"GROOVE {{d}}{d}{fit} × {fmt(feature[2])} WIDE AT {{dp}}{fmt(feature[3])}{far}")
             else:
                 at = f" AT {{dp}}{fmt(feature[3])}" if len(feature) > 3 else ""
                 lines.append(f"{{cs}} {{d}}{d} × {fmt(feature[2])}°{at}{far}")
@@ -1017,7 +1024,7 @@ class Dimensions:
                         for view, plan in self.plans.items() for axis in (0, 1)):
                     continue
             left += 1
-        if left:
+        if left and not any(note.startswith("PROFILE NOT") for note in self.notes):
             self.notes.append(f"{left} FACE{'S' if left > 1 else ''} NOT DIMENSIONED: SEE CAD MODEL")
 
     def _level_near(self, view, axis, value, start):
@@ -1048,7 +1055,7 @@ class Dimensions:
         flats = [f for f in faces if f.plane and f.samples]
         tube = _tube(self.model.shape.solids()[0]) if self.kind == "tube" else None
         middle = (self.model.low + self.model.high) / 2
-        groups, walled = {}, {}
+        groups, walled, slots = {}, {}, []
         for i, a in enumerate(halves):
             k = _k(a.axis)
             for c in halves[i + 1:]:
@@ -1069,30 +1076,63 @@ class Dimensions:
                 if len(walls) != 2:
                     continue
                 self.slot_faces |= {a.n, c.n} | {f.n for f in walls}
-                through = a.box[0][k] <= self.model.low[k] + 1e-3 and a.box[1][k] >= self.model.high[k] - 1e-3
-                depth = None if through else round(a.box[1][k] - a.box[0][k], 3)
-                key = k, round(2 * a.radius, 3), round(length + 2 * a.radius, 3)
+                lo, hi = a.box[0][k], a.box[1][k]
+                mid = (a.origin + c.origin) / 2
+                open_ = []
+                for end, sign in ((lo, -1), (hi, 1)):
+                    p = mid.copy()
+                    p[k] = end + sign * 0.02
+                    # beside the middle: the floor of a stepped slot is only there
+                    open_.append(not any(self.model.part.inside(p + side * s * a.radius * 0.98) for s in (1, -1)))
                 view = FACE_ON[k]
                 ends = sorted((_screen(view, a.origin), _screen(view, c.origin)), key=tuple)
                 lean = math.degrees(math.atan2(*(ends[1] - ends[0])[::-1])) % 180
                 lean = round(lean, 2) if min(lean % 90, 90 - lean % 90) > 0.2 else 0
-                if tube and depth is not None and abs(depth - tube["wall"]) < 0.01:
+                slot = {"k": k, "width": round(2 * a.radius, 3), "length": round(length + 2 * a.radius, 3),
+                        "lo": lo, "hi": hi, "open": open_, "mid": mid, "lean": lean, "pair": (a, c), "cb": None,
+                        "depth": None if all(open_) else round(hi - lo, 3), "far": not open_[1], "word": ""}
+                if tube and abs(hi - lo - tube["wall"]) < 0.01:
                     where = tuple(np.round(np.ravel(ends), 2))
-                    walled.setdefault((*key, lean, where), []).append((a, c))
+                    walled.setdefault((k, slot["width"], slot["length"], lean, where), []).append(slot)
                     continue
-                floors = [f for f in flats if _k(_normal(f)) == k
-                          and min(abs(f.samples[0][0][k] - a.box[0][k]), abs(f.samples[0][0][k] - a.box[1][k])) < 1e-3]
-                if depth is not None:  # its floor has the slot's depth, not one of its own
+                if slot["depth"] is not None:  # its floor has the slot's depth, not one of its own
+                    floors = [f for f in flats if _k(_normal(f)) == k
+                              and min(abs(f.samples[0][0][k] - lo), abs(f.samples[0][0][k] - hi)) < 1e-3]
                     self.slot_faces |= {g.n for e in self.model.part.edges_among([a, *floors]) if e.concave or e.smooth
                                         for g in (e.a, e.b) if g is not a}
-                groups.setdefault((*key, depth, lean, ""), []).append((a, c))
-        for (*key, lean, _), found in walled.items():
-            a = found[0][0]
-            k = key[0]
-            near = a.box[1][k] > middle[k]
+                slots.append(slot)
+        for slot in slots[:]:  # the wide part of a stepped slot is its counterbore
+            k = slot["k"]
+            for wide in slots:
+                if wide["k"] != k or wide["width"] <= slot["width"] or wide["depth"] is None or wide not in slots \
+                        or not np.allclose(np.delete(wide["mid"], k), np.delete(slot["mid"], k), atol=1e-3):
+                    continue
+                if wide["open"][1] and abs(wide["lo"] - slot["hi"]) < 0.01:
+                    far = False
+                elif wide["open"][0] and abs(wide["hi"] - slot["lo"]) < 0.01:
+                    far = True
+                else:
+                    continue
+                slot["cb"], slot["far"] = (wide["width"], wide["length"], wide["depth"], far), far
+                if slot["depth"] is not None:
+                    slot["depth"] = round(slot["depth"] + wide["depth"], 3)
+                slots = [s for s in slots if s is not wide]
+                break
+        for slot in slots:
+            if slot["depth"] is None and slot["cb"] is None:
+                record = {"through": True, "walls": 1, "k": slot["k"], "at": slot["mid"], "ends": (slot["lo"], slot["hi"])}
+                wall = self._one_wall(record)
+                slot["word"] = f" {wall}" if wall else ""
+        for (*_, where), found in walled.items():
+            slot = found[0]
+            near = slot["hi"] > middle[slot["k"]]
             word = " BOTH WALLS" if len(found) > 1 else " NEAR WALL ONLY" if near else " FAR WALL ONLY"
-            groups.setdefault((*key, None, lean, word), []).append(found[0])
-        for (k, width, length, depth, lean, wall), found in sorted(groups.items(), key=lambda g: str(g[0])):
+            slots.append({**slot, "depth": None, "word": word})
+        for slot in slots:
+            key = (slot["k"], slot["width"], slot["length"], slot["depth"], slot["lean"], slot["word"],
+                   slot["cb"], slot["depth"] is not None and slot["far"])
+            groups.setdefault(key, []).append(slot["pair"])
+        for (k, width, length, depth, lean, wall, cb, far), found in sorted(groups.items(), key=lambda g: str(g[0])):
             view = FACE_ON[k]
             plan = self.plans[view]
             ends = [sorted((_screen(view, a.origin), _screen(view, c.origin)), key=tuple) for a, c in found]
@@ -1107,7 +1147,10 @@ class Dimensions:
             text = (f"{len(found)}× " if len(found) > 1 else "") + f"{word} {fmt(width)} × {fmt(length)}" \
                 + (f" THRU{wall}" if depth is None else "")
             point = ends[0][1] + np.array([0, width / 2])
-            lines = [text] if depth is None or self.kind == "turned" else [text, f"{{dp}}{fmt(depth)}"]
+            side = " FAR SIDE" if far else ""
+            lines = [text] if depth is None else [text, f"{{dp}}{fmt(depth)}{side}"]
+            if self.kind == "turned":
+                lines = [text + side]
             if lean:
                 lines.append(f"AT {fmt(lean)}°")
             if self.kind == "turned":
@@ -1118,8 +1161,10 @@ class Dimensions:
                     self.keyway = (a.origin[0] + c.origin[0]) / 2, a.box[0][2]
                     floors = floors if len(floors) > 1 else []  # the section gives it
                 lines += [f"FLOOR {fmt(v)} FROM AXIS" for v in floors]
+            if cb:
+                lines.append(f"{{cb}} SLOT {fmt(cb[0])} × {fmt(cb[1])} {{dp}}{fmt(cb[2])}" + (" FAR SIDE" if cb[3] else ""))
             plan.callouts.append((point, lines, {"kind": "slot", "value": width, "length": length,
-                                                 "count": len(found), "depth": depth}))
+                                                 "count": len(found), "depth": depth, "far": bool(far)}))
 
     def _holes(self):
         groups = {}
@@ -1222,8 +1267,10 @@ class Dimensions:
         """Radii of corners and fillets: a note when one size does them all, else a callout each."""
         part = self.model.part
         inside, outside, fillets, side_on = {}, {}, set(), {}
-        tangent = {}
+        tangent, touching, unplaced = {}, {}, set()
         for e in part.edges:
+            for a, c in ((e.a, e.b), (e.b, e.a)):
+                touching.setdefault(a.n, []).append((e, c))
             if e.smooth:
                 for a in (e.a, e.b):
                     if a.cylinder:
@@ -1233,7 +1280,7 @@ class Dimensions:
             """Tangent on both sides it is a fillet; otherwise a round cut or nose with its radius and center."""
             if tangent.get(f.n, 0) >= 2:
                 fillets.add(round(f.radius, 2))
-                self.used.add(f.n)
+                (self.used.add if self._arc(f, k, touching) else unplaced.add)(f.n)
             else:
                 side_on.setdefault((FACE_ON[k], round(f.radius, 2)), []).append(f)
 
@@ -1242,7 +1289,8 @@ class Dimensions:
                 continue
             if f.kind.name == "GeomAbs_Torus":
                 fillets.add(round(f.surface.Torus().MinorRadius(), 2))
-                self.used.add(f.n)
+                if self._ring(f, touching):
+                    self.used.add(f.n)
             if not f.cylinder or f.turn > 2 * math.pi - 0.05:
                 continue
             k = _k(f.axis)
@@ -1260,17 +1308,8 @@ class Dimensions:
                 seen_end_on(f, k)
                 continue
             (inside if f.concave else outside).setdefault(round(f.radius, 2), []).append(f)
-            if tangent.get(f.n, 0) >= 2:
-                continue
-            # an arc that is no plain corner: where it ends, and its center
-            places = [e.mid for e in part.edges if f in (e.a, e.b) and abs(e.tangent[2]) > 0.99]
-            # a center far off the part is no place to measure to: it would shrink the whole sheet
-            if ((f.origin >= self.model.low - 1e-3) & (f.origin <= self.model.high + 1e-3))[:2].all():
-                places.append(f.origin)
-            for p in places:
-                c = _screen("main", p)
-                for axis in (0, 1):
-                    self._level_near("main", axis, c[axis], c[1 - axis])
+            if not self._arc(f, 2, touching):
+                unplaced.add(f.n)
         for (view, r), faces in sorted(side_on.items()):
             self.used |= {f.n for f in faces}
             f = faces[0]
@@ -1298,6 +1337,40 @@ class Dimensions:
         for r in sorted(fillets):
             self.notes.append(f"FILLETS R{fmt(r)}")
             self.records.append({"kind": "radius", "value": r, "count": 1})
+        self.used -= unplaced
+
+    def _arc(self, f, k, touching):
+        """Is a part-round face placed? A corner between two walls needs only its radius; any other arc gets
+        where it ends and its center."""
+        near = touching.get(f.n, [])
+        walls = [_normal(o) for e, o in near if e.smooth and o.plane and o.samples]
+        if f.turn < math.pi - 0.05 and any(abs(float(m @ n)) < 0.999 for m in walls for n in walls):
+            return True
+        places = [e.mid for e, _ in near if abs(e.tangent[k]) > 0.99]
+        # a center far off the part is no place to measure to: it would shrink the whole sheet
+        if np.delete((f.origin >= self.model.low - 1e-3) & (f.origin <= self.model.high + 1e-3), k).all():
+            places.append(f.origin)
+        view = FACE_ON[k]
+        for p in places:
+            c = _screen(view, p)
+            for axis in (0, 1):
+                self._level_near(view, axis, c[axis], c[1 - axis])
+        return bool(places)
+
+    def _ring(self, f, touching):
+        """The same for a torus: between a flat and another face it follows them; else its center is placed,
+        when its ring lies on a diameter of the part."""
+        beside = [o for e, o in touching.get(f.n, []) if e.smooth]
+        if len(beside) >= 2 and any(o.plane for o in beside):
+            return True
+        k, major = _k(f.axis), f.surface.Torus().MajorRadius()
+        if k is None or not any(g.cylinder and abs(g.radius - major) < 1e-3 for g in self.model.part.faces):
+            return False
+        view = "right" if k == 2 else "main"
+        axis = next(i for i in (0, 1) if SCREEN[view][i][0] == k)
+        c = _screen(view, f.origin)
+        self._level_near(view, axis, c[axis], c[1 - axis] - major)
+        return True
 
     def _bosses(self):
         """Round bosses and pins: their diameter and where they stand."""
@@ -1316,9 +1389,9 @@ class Dimensions:
                 if self.rung < 3:
                     plan.level(0, c[0], c[1])
                     plan.level(1, c[1], c[0])
-            _, fits = _extra(self.drawing, d)
+            threads, fits = _extra(self.drawing, d)
             text = (f"{len(faces)}× " if len(faces) > 1 else "") + f"{{d}}{fmt(d)}" + (f" {fits[0]}" if fits else "")
-            plan.callouts.append((centers[-1] + np.array([0, d / 2]), [text],
+            plan.callouts.append((centers[-1] + np.array([0, d / 2]), [text, *threads],
                                   {"kind": "diameter", "value": d, "count": len(faces)}))
 
     def _floors(self):
@@ -1457,9 +1530,9 @@ class Dimensions:
         for d, faces in sorted(outer.items()):
             f = max(faces, key=lambda f: f.box[1][0] - f.box[0][0])
             x = (f.box[0][0] + f.box[1][0]) / 2
-            _, fits = _extra(self.drawing, d)
+            threads, fits = _extra(self.drawing, d)
             plan.callouts.append((np.array([x, axis[1] + d / 2]),
-                                  [f"{{d}}{fmt(d)}" + (f" {fits[0]}" if fits else "")],
+                                  [f"{{d}}{fmt(d)}" + (f" {fits[0]}" if fits else ""), *threads],
                                   {"kind": "diameter", "value": d, "count": 1}))
             for edge in (f.box[0][0], f.box[1][0]):
                 if any(abs(edge - g.box[i][0]) < 1e-3 for g in self.model.part.faces if g.plane for i in (0, 1)):
@@ -1897,7 +1970,8 @@ class Toothed(Dimensions):
             record = {"kind": "hole", "value": round(found[0]["d"], 3), "count": len(found), "view": "main"}
             circle = _circle_of(centers)
             if circle:
-                lines.append(f"EQ SP ON {{d}}{fmt(2 * circle[1])} B.C.")
+                lines.append(f"EQ SP ON {{d}}{fmt(2 * circle[1])} B.C."
+                             + (f", FIRST AT {fmt(circle[2])}°" if circle[2] > 0.05 else ""))
                 main.circles.append((circle[0], circle[1]))
                 record["bolt_circle"] = round(2 * circle[1], 3)
             else:
@@ -1906,6 +1980,17 @@ class Toothed(Dimensions):
                     main.tags.append((c, found[0]["outer"] / 2, f"H{len(self.rows)}"))
             main.marks += [(c, found[0]["outer"] / 2) for c in centers]
             main.callouts.append((centers[0] + np.array([0, found[0]["outer"] / 2]), lines, record))
+        # holes into the hub or through the web from the side, such as for a set screw
+        self.holes = _through_walls([h for h in model.holes if h["k"] != 2])
+        for hole in self.holes:
+            hole["only"] = self._one_wall(hole)
+        self._holes()
+        self.holes = model.holes
+        angled = [f for f in model.part.faces if f.axis is not None and _k(f.axis) is None and f.cylinder
+                  and f.concave and f.turn > math.pi + 0.1]
+        if angled:
+            self.notes.append("HOLES AT AN ANGLE ARE NOT DIMENSIONED: SEE CAD MODEL")
+            self.used |= {f.n for f in angled}
         self._bosses()
         for f in self._flat_faces():
             normal = _normal(f)
@@ -1930,10 +2015,11 @@ class Toothed(Dimensions):
                      if np.hypot(*f.points[:, :2].T).max() < 0.4 * self.gear["root"] and not (f.plane and f.samples
                      and abs(_normal(f)[2]) > 0.99)]
         self.used |= {f.n for f in near_axis}
-        if any(h["k"] == 2 and np.linalg.norm(h["at"][:2]) <= 0.01 for h in self.model.holes):
-            h = next(h for h in self.model.holes if h["k"] == 2 and np.linalg.norm(h["at"][:2]) <= 0.01)
+        central = [h for h in self.model.holes if h["k"] == 2 and np.linalg.norm(h["at"][:2]) <= 0.01]
+        for h in central:
             main.callouts.append((np.array([0, -h["outer"] / 2]), _hole_lines(h, 1, self.drawing),
                                   {"kind": "hole", "value": round(h["d"], 3), "count": 1, "view": "main"}))
+        if central:
             return
         faces = self.model.part.faces
         round_ = [f.radius for f in faces if f.cylinder and f.concave and _k(f.axis) == 2 and f.turn > math.pi
@@ -1947,7 +2033,8 @@ class Toothed(Dimensions):
                 flats.append((n[:2], d))
         if round_:
             r = max(round_)
-            lines = [f"{{d}}{fmt(2 * r)} THRU"]
+            threads, fits = _extra(self.drawing, 2 * r)
+            lines = [f"{{d}}{fmt(2 * r)}{''.join(' ' + f for f in fits)} THRU", *threads]
             record = {"kind": "hole", "value": round(2 * r, 3), "count": 1, "view": "main"}
             bottom = next(((n, d) for n, d in flats if r + 0.05 < d < 1.6 * r), None)
             if bottom:
@@ -1983,6 +2070,7 @@ def _gear_lines(model, gear):
     tip = gear["outside"] / 2
     right += [("line", (-z0, tip), (-z1, tip)), ("line", (-z0, -tip), (-z1, -tip)),
               ("line", (-z0, -tip), (-z0, tip)), ("line", (-z1, -tip), (-z1, tip))]  # the rim beyond the cut
+    right += [("circle", (-h["at"][2], h["at"][1]), h["d"] / 2) for h in model.holes if h["k"] == 0]
     none = {"hidden": [], "smooth": []}
     return {"main": {"visible": main, **none}, "right": {"visible": right, **none}}, pieces
 
@@ -2384,6 +2472,8 @@ def _lay(part, model, kind, options, dims, lines, cut=None):
         if cell in blocks:  # the table has the cell: the picture goes over the main view, or beside the table
             cell = (columns["main"], high) if (columns["main"], high) not in blocks else (2, high)
         corner = [size[0] - MARGIN - TITLE_W, MARGIN, size[0] - MARGIN, MARGIN + TITLE_H + notes_h]
+        if corner[3] > size[1] - MARGIN:  # the notes would run off this paper
+            return None
         for share in (0.3, 0.2):
             if (size, share) not in pictures:
                 pictures[size, share] = _iso(iso, (size[0] * share * 0.85, size[1] * share))
@@ -2406,8 +2496,15 @@ def _lay(part, model, kind, options, dims, lines, cut=None):
 
 def _notes(found, drawing):
     """The wrapped lines of the numbered notes, ours and the designer's, and the height they take."""
-    notes = list(dict.fromkeys([*found, *[clean(n, 200) for n in (drawing.get("notes") or [])[:10]]]))
-    wrapped = [line for n, text in enumerate(notes, 1) for line in wrap(f"{n}. {text}", TITLE_W - 4)]
+    notes = list(dict.fromkeys([*found, *[clean(n, 200) for n in drawing.get("notes") or []]]))
+    wrapped = []
+    for n, text in enumerate(notes, 1):
+        lines = wrap(f"{n}. {text}", TITLE_W - 4)
+        if len(wrapped) + len(lines) > 60:  # more would not fit beside a view on the largest paper
+            wrapped += wrap(f"{n}. {len(notes) - n + 1} MORE NOTES NOT SHOWN", TITLE_W - 4)
+            drawing.get("_hit", set()).add(("notes", len(notes) - n + 1))
+            break
+        wrapped += lines
     return wrapped, (len(wrapped) * 4.2 + 8) if wrapped else 0
 
 
@@ -2465,32 +2562,20 @@ def _bent(part, shape, options):
     if not bends:
         flat_model, flat_kind, flat_part = _turned_to({**part, "process": None}, shape)
         return [_drawn(flat_part, flat_model, "block", options)]
-    cylinders = [f for f in model.part.faces if f.cylinder and f.concave and f.turn < 2 * math.pi - 0.1
-                 and f.n not in model.in_holes]
-    rows = []
-    for n, (line, angle, way) in enumerate(bends, 1):
-        def mismatch(f):
-            along = f.box[1][_k(f.axis)] - f.box[0][_k(f.axis)] if _k(f.axis) is not None else 0
-            return abs(math.degrees(f.turn) - angle) > 0.1, abs(along - line.length), f.radius
-
-        inside = [f for f in cylinders if any(abs(g.radius - f.radius - t) < 0.01 for g in model.part.faces
-                                              if g.cylinder and not g.concave)]
-        radius = min(inside or cylinders, key=mismatch).radius if cylinders else None
-        rows.append((n, round(angle, 2), way, radius and round(radius, 3), k, line))
+    rows = [(n, round(angle, 2), way, round(radius, 3), k, line)
+            for n, ((line, angle, way), radius) in enumerate(zip(bends, face.bend_radii), 1)]
 
     radii = sorted({r for _, _, _, r, _, _ in rows if r})
     note = [f"THICKNESS {fmt(t)}", *([f"INSIDE BEND RADIUS R{fmt(radii[0])}"] if len(radii) == 1 else []),
             "HOLES AND CUTOUTS: SEE THE FLAT PATTERN"]
     dims = Dimensions(model, "bent", part.get("drawing") or {}, datum=part.get("_datum"))
-    # what the flat pattern cannot show: the second operation on a hole
-    second = {}
-    for hole in dims.holes:
-        if hole["near"] or hole["far"] or not hole["through"]:
-            second.setdefault(_signature(hole), []).append(hole)
-    second = ["SECOND OPERATION: " + " / ".join(_hole_lines(found[0], len(found), part.get("drawing") or {}))
-              for found in second.values()]
-    shared = [*dims.notes, *second]
-    dims.notes = [*note, *shared]
+    # the flat pattern is what the holes are made from, so their second operations are called out there
+    second = sum(len(h["near"]) + len(h["far"]) + (not h["through"]) for h in dims.holes)
+    shared = list(dims.notes)
+    dims.notes = [*note, *(["SECOND OPERATIONS: SEE THE FLAT PATTERN"] if face.marks else []), *shared]
+    if len(face.marks) < second:
+        shared.append("SECOND OPERATIONS NOT ALL SHOWN: SEE CAD MODEL")
+        dims.notes.append(shared[-1])
     for plan in dims.plans.values():
         plan.callouts, plan.marks, plan.circles, plan.axes = [], [], [], []
     dims.plans["top"].x, dims.plans["top"].y = {}, {}
@@ -2527,13 +2612,42 @@ def _bent(part, shape, options):
             elif abs(a.Y - c.Y) < 1e-6:
                 found.plans["main"].level(1, a.Y, min(a.X, c.X))
 
-    paper, canvas, fields = _flat_sheet(part, flat, options, marks, positions, rows, t, shared)
+    paper, canvas, fields = _flat_sheet(part, flat, options, marks, positions, rows, t, shared, face.marks)
     return [bent, (paper, canvas, fields)]
 
 
-def _flat_sheet(part, model, options, marks, positions, rows, t, notes):
+def _second(dims, operations, drawing):
+    """Countersinks, counterbores, and blind holes of a flat pattern, each with a leader to its hole."""
+    plan, holes = dims.plans["main"], [h for h in dims.model.holes if h["k"] == 2]
+    found = {}
+    for kind, at, d, depth, face in operations:
+        bore = next((h["d"] for h in holes if math.dist(h["at"][:2], at) < 0.01), 0)
+        found.setdefault((kind, round(d, 3), round(depth, 3), face, round(bore, 3)), []).append(np.array(at))
+    for (kind, d, depth, face, bore), spots in sorted(found.items()):
+        threads, fits = _extra(drawing, d)
+        size = f"{{d}}{fmt(d)}" + "".join(" " + f for f in fits)
+        if kind == "countersink":
+            line = f"{{cs}} {size} × {fmt(2 * math.degrees(math.atan2((d - bore) / 2, depth)))}°"
+        else:
+            line = ("{cb} " if kind == "counterbore" else "") + f"{size} {{dp}}{fmt(depth)}"
+        line += " FAR SIDE" if face == "bottom" else ""
+        alike = bore and sum(abs(h["d"] - bore) < 0.01 for h in holes) == len(spots)  # then one leader says which
+        for at, count in [(spots[0], len(spots))] if alike else [(spot, 1) for spot in spots]:
+            if not bore:  # not cut through, so the flat pattern has no hole here yet
+                plan.marks.append((at, d / 2))
+                if dims.rung < 4:
+                    for axis in (0, 1):
+                        plan.level(axis, at[axis], at[1 - axis])
+            record = {"kind": "second", "value": d, "count": count, "view": "main", "far": face == "bottom",
+                      "at": [round(float(v), 3) for v in at]}
+            plan.callouts.append((at + d / 2 * np.array([0.766, -0.643]),
+                                  [(f"{count}× " if count > 1 else "") + line, *threads], record))
+
+
+def _flat_sheet(part, model, options, marks, positions, rows, t, notes, second):
     dims = _ladder(model, "block", part.get("drawing") or {}, None)
     positions(dims)
+    _second(dims, second, part.get("drawing") or {})
     dims.section = None
     dims.plans["right"].overall = set()
     lines = _project(model.shape.wrapped, VIEWS["main"])
@@ -2541,8 +2655,14 @@ def _flat_sheet(part, model, options, marks, positions, rows, t, notes):
              for n, angle, way, r, k, _ in rows]
     wrapped, notes_h = _notes([*dims.notes, *notes], part.get("drawing") or {})
 
+    def drawn_on(canvas, box, scale):
+        marks(canvas, box, scale)
+        for kind, (x, y), d, _, face in second:  # a blind hole is not cut, so no view has its circle
+            if kind == "blind hole":
+                canvas.circle((x * scale, y * scale), d / 2 * scale, "hidden" if face == "bottom" else "visible")
+
     def build(scale, size):
-        main = _view("main", lines, dims, scale, extra=lambda c, box: marks(c, box, scale))
+        main = _view("main", lines, dims, scale, extra=lambda c, box: drawn_on(c, box, scale))
         main.text(((main.origin_box[0] + main.origin_box[2]) / 2, main.extents()[1] - 8), "FLAT PATTERN",
                   align="center")
         bends = _table([("BEND", 12), ("ANGLE", 16), ("DIRECTION", 22), ("RADIUS", 16), ("K", 12)], table,
@@ -2554,6 +2674,8 @@ def _flat_sheet(part, model, options, marks, positions, rows, t, notes):
             holes.origin_box = holes.extents()
             blocks[1, 0] = holes
         corner = [size[0] - MARGIN - TITLE_W, MARGIN, size[0] - MARGIN, MARGIN + TITLE_H + notes_h]
+        if corner[3] > size[1] - MARGIN:  # the notes would run off this paper
+            return None
         offsets = _place(blocks, size, corner)
         return None if offsets is None else (blocks, offsets, corner)
 
@@ -2575,20 +2697,29 @@ def sheets(parts, options=None):
     """One sheet for each part, two for a bent one."""
     options = options or {}
     made = []
+    lost = []  # for each sheet, the designer's entries that found no diameter
     for part in parts:
-        shape = _solids(part["shape"])
+        shape, start = _solids(part["shape"]), len(made)
+        given, hit = part.get("drawing") or {}, set()
+        part = {**part, "drawing": {**given, "_hit": hit}}
         try:
             made += _one(part, shape, options)
         except Exception as error:  # a made part is never refused: it gets its overall sizes
             print(f"drawing: {clean(part.get('label'))}: {error!r}", file=sys.stderr)
             low, high = (np.array(v) for v in bounds(shape.wrapped))
             model = SimpleNamespace(shape=shape, low=low, high=high, size=high - low, holes=[])
+            hit.clear()  # only what this plainer sheet says counts
             made.append(_lay(part, model, "block", options, _bare(model), {}))
+        missing = [f"{clean(part.get('label'))}: {name[:-1]} {clean(e.get('text') if isinstance(e, dict) else e, 40)} "
+                   f"for diameter {clean(e.get('diameter') if isinstance(e, dict) else None, 12)} is not on the drawing"
+                   for name in ("fits", "threads") for i, e in enumerate(given.get(name) or []) if (name, i) not in hit]
+        missing += [f"{clean(part.get('label'))}: {n} notes are not on the drawing" for name, n in hit if name == "notes"]
+        lost += [missing] + [[]] * (len(made) - start - 1)
     out = []
     for n, (paper, canvas, fields) in enumerate(made, 1):
         fields["SHEET"] = f"{n} of {len(made)}"
         _title_block(canvas, paper[1] - MARGIN - TITLE_W, MARGIN, fields, options.get("projection") == "first")
-        out.append(_sheet(canvas, paper, fields, options))
+        out.append({**_sheet(canvas, paper, fields, options), "left": lost[n - 1]})
     return out
 
 

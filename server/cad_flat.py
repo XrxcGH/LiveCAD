@@ -354,7 +354,7 @@ def _walk(solid, start, k):
                 spots = [(b.Vector(v) - center).dot(axis) for v in face.vertices()]
                 middle = center + _turned(v1, axis, angle / 2)
                 bends.append((b.Edge.make_line(develop(middle + axis * min(spots)), develop(middle + axis * max(spots))),
-                              math.degrees(angle), way))
+                              math.degrees(angle), way, inside))
 
     sheet = set(place) | set(developed)
     volume = sum(faces[i].area * t for i in place)
@@ -418,7 +418,7 @@ def _unfold(shape, k):
     if not bends:
         face, _, t = _plate(solid)
         return face, [], t
-    if sum(way == "down" for *_, way in bends) * 2 > len(bends):  # a shop would rather bend up
+    if sum(way == "down" for *_, way, _ in bends) * 2 > len(bends):  # a shop would rather bend up
         normal, point = faces[start].normal_at(), faces[start].position_at(0.5, 0.5)
         behind = [i for i in flats if faces[i].normal_at().dot(normal) < -1 + 1e-7
                   and abs((faces[i].position_at(0.5, 0.5) - point).dot(normal) + t) < 1e-4]
@@ -430,8 +430,10 @@ def _unfold(shape, k):
     # carried on the face, for write_dxf
     face.marks = [(kind, (p.position_at(0).X, p.position_at(0).Y), *rest)
                   for (kind, _, *rest), p in zip(marks, lines[len(bends):])]
-    found = [(line, angle, way) for line, (_, angle, way) in zip(lines, bends)]
-    return face, sorted(found, key=lambda f: (round(f[0].center().X, 3), round(f[0].center().Y, 3))), t
+    found = sorted(((line, angle, way, radius) for line, (_, angle, way, radius) in zip(lines, bends)),
+                   key=lambda f: (round(f[0].center().X, 3), round(f[0].center().Y, 3)))
+    face.bend_radii = [f[3] for f in found]  # the inside radius of each bend, in their order
+    return face, [f[:3] for f in found], t
 
 
 def unfold(shape, k=0.44):
