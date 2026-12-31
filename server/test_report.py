@@ -56,7 +56,7 @@ def example(folder):
                     "next": ["Cut the plates.", "Order the bearings."]},
         "requests": [{"time": 1798722000.0, "text": "Design me a gearbox for our drivetrain.\nAbout 9.5:1, one motor, "
                       "and it has to fit between two 2x1 tubes that are 120 mm apart. " * 3}],
-        "questions": [{"time": 1798722060.0, "question": "Which motor?", "answer": "Kraken X60"},
+        "questions": [{"time": 1798722060.0, "question": "Which motor?", "answer": "BL57-40"},
                       {"time": 1798722090.0, "question": "Which side does the motor mount on?", "answer": None}],
         "requirements": [
             {"requirement": "Reduction", "value": "9.5:1", "source": "Request 1", "check": "Tooth counts", "result": "met"},
@@ -64,12 +64,12 @@ def example(folder):
             {"requirement": "Mass", "value": "≤ 4.5 kg", "source": "Answer 1", "check": "Model mass", "result": "not met"},
             {"requirement": "Center deflection", "value": "< 0.05 mm", "source": "Design rule", "check": "None yet",
              "result": "not checked"}],
-        "documents": [{"title": "Kraken X60 drawing", "version": "rev B", "place": "page 12",
-                       "address": "https://docs.example.com/kraken/x60?a=1&b=2", "used_for": "Bolt circle and shaft"},
+        "documents": [{"title": "Motor drawing", "version": "rev B", "place": "page 12",
+                       "address": "https://docs.example.com/motors/bl57-40?a=1&b=2", "used_for": "Bolt circle and shaft"},
                       {"title": "Shop notes", "version": None, "place": "section 3",
                        "address": "javascript:alert(1)", "used_for": "Smallest inside corner radius"}],
-        "opened": [{"time": 1798722100.0, "how": "search", "what": "kraken x60 bolt circle", "by": "main"},
-                   {"time": 1798722130.0, "how": "page", "what": "https://docs.example.com/kraken/x60", "by": "research task"}],
+        "opened": [{"time": 1798722100.0, "how": "search", "what": "bl57-40 bolt circle", "by": "main"},
+                   {"time": 1798722130.0, "how": "page", "what": "https://docs.example.com/motors/bl57-40", "by": "research task"}],
         "pictures": [{"file": picture, "caption": "Isometric view"}, {"file": str(broken), "caption": "Section view"},
                      {"file": str(folder / "none.png"), "caption": "Front view"}],
         "assemblies": [{"name": "GBX-000 Gearbox", "level": 0, "parts": 95, "mass": 5120.2},
@@ -227,8 +227,9 @@ class Report(unittest.TestCase):
             self.assertIn(f"Page {n} of {len(reader.pages)}", page.extract_text())
 
     def links(self, reader):
-        return [a.get_object()["/A"]["/URI"] for p in reader.pages for a in p.get("/Annots", [])
-                if "/URI" in a.get_object().get("/A", {})]
+        # one that goes over two lines has two links
+        return list(dict.fromkeys(a.get_object()["/A"]["/URI"] for p in reader.pages for a in p.get("/Annots", [])
+                                  if "/URI" in a.get_object().get("/A", {})))
 
     def test_example(self):
         data = example(self.folder)
@@ -247,8 +248,8 @@ class Report(unittest.TestCase):
         for absent in ["~2", "cost", "Cost", "Requirements not checked: 0"]:
             self.assertNotIn(absent, flat)
         self.assertIn("A hyphen means that the model does not say.", flat)
-        self.assertEqual(self.links(reader), ["https://docs.example.com/kraken/x60?a=1&b=2",
-                                              "https://docs.example.com/kraken/x60"])
+        self.assertEqual(self.links(reader), ["https://docs.example.com/motors/bl57-40?a=1&b=2",
+                                              "https://docs.example.com/motors/bl57-40"])
         self.assertEqual(reader.metadata.title, "Gearbox")
         self.assertEqual(reader.metadata.author, "LiveCAD")
         for dash in "–—!":

@@ -56,3 +56,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv run --no-project --python ">=3.12,<3.15" --with playwright python server/test_page.py
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: mkdir ../plugin && git archive HEAD | tar -x -C ../plugin
+      - run: uvx --python 3.13 skillspector@2.14.0 scan ../plugin --no-llm --format json --output ../audit.json || true
+      - name: What SkillSpector found
+        run: |
+          python3 - <<'PY'
+          import collections, json
+          found = json.load(open("../audit.json"))
+          issues = next(v for v in found.values() if isinstance(v, list) and (not v or isinstance(v[0], dict)))
+          print({k: v for k, v in found.items() if not isinstance(v, (list, dict))}, len(issues), "findings")
+          print(collections.Counter(str(i.get("severity")) for i in issues))
+          for i in issues:
+              print("-", json.dumps(i)[:420])
+          PY
