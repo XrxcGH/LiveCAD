@@ -30,6 +30,7 @@ from cad_materials import helped
 from cad_mesh import HEADERS, Placer, bounds, keys, placement, properties, read_header, submap, there, write, xyz
 from cad_motion import Joints
 from cad_script import LIBRARY, captured
+from cad_orders import listed
 
 # build123d passes labels without the multi-byte flag, so STEP and GLB get accented names encoded twice.
 _extended = build123d.exporters3d.TCollection_ExtendedString
@@ -323,6 +324,21 @@ def table(model, refs, path):
             out.writerow([text(r["label"]), r["count"], r["process"], r["material"], by(r["section"]),
                           by(r.get("flat") or r.get("size") or [r["length"]]), r.get("bends", ""), by(r.get("ends", ()))])
         out.writerows([text(name), count, "bought"] + [""] * 5 for name, count in sorted(units.items()))
+        order = listed(model.part(r) for r in refs)
+        # shortcut: a spreadsheet may reread a number such as 00570 or 1E5; an apostrophe would become part of it,
+        # so write an .xlsx if that bites
+        for section in order["vendors"]:
+            out.writerows([[], ["Vendor", text(section["vendor"])], ["Part", "Number", "Needed", "Pack", "Packs to order",
+                                                                    "Price of a pack", "Total", "Currency", "Link"]])
+            for line in section["lines"]:
+                out.writerow([text(line["part"]), text(line["number"]), line["needed"], line["pack"], line["packs"],
+                              line["price"], line["total"], line["currency"], text(line["link"])])
+            out.writerows(["Subtotal", "", "", "", "", "", total, currency] for currency, total in section["totals"])
+            if section["note"]:
+                out.writerow([section["note"]])
+        if order["without"]:
+            out.writerows([[], ["No vendor yet"], ["Part", "Needed"]])
+            out.writerows([text(name), count] for name, count in order["without"])
         wires = [w for r in refs if (w := model.part(r).get("wire"))]
         if wires:
             out.writerow([])

@@ -45,7 +45,7 @@ const PANE = {
 } as const
 
 // Stands for the engine and the server. Answers the requests the plugin sent.
-async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', clock = {} as any, stopped = new Promise<void>(() => {}) } = {}) {
+async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', exported = EXPORTED as any, clock = {} as any, stopped = new Promise<void>(() => {}) } = {}) {
   const sent: { path: string; port: number; token: string; body: any }[] = []
   Object.assign(clock, { advance: mock.clock(on).advance })
   on('command.register', () => ({ value: { command: 'cad' } }))
@@ -74,7 +74,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
     const port = Number(host.split(':').at(-1))
     sent.push({ path, port, token: e.init.headers['X-Token'], body: e.init.body && JSON.parse(e.init.body) })
     const own = port === 5 ? state : { ...state, model: { path: '/work/arm.py', name: 'arm.py', files: ['/work/arm.py', '/work/sizes.py'] } }
-    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'export' ? sent.at(-1)!.body?.sheets ? LAID : EXPORTED : own)
+    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'export' ? sent.at(-1)!.body?.sheets ? LAID : exported : own)
     if (path === refused) return { value: { status: 400, ok: false, headers: {}, text: '{"error":"no such part: asm/bolt"}' } }
     return { value: { status: 200, ok: true, headers: {}, text } }
   })
@@ -288,6 +288,12 @@ test('export says how many of each to make, and what could not be drawn', async 
   expect(String(answer.result)).toContain('/work/out/Plate.pdf (2 KB), make 4\nNot drawn: Gear: too small')
 })
 
+test('a cut list says how many bought parts have no vendor', async ($, on) => {
+  await begin($, on, { exported: { files: [{ path: '/work/parts.csv', refs: [], count: 2, size: 1500 }], left: [], unsourced: 3 } })
+  const answer = await $.tool.call({ tool: 'mcp__live-cad__export', path: 'parts.csv', agentId: 'a1' } as any)
+  expect(String(answer.result)).toContain('Different bought parts with no vendor yet: 3,')
+})
+
 test('a sheet of small parts is not told as one part to make', async ($, on) => {
   await begin($, on)
   const answer = await $.tool.call({ tool: 'mcp__live-cad__export', path: 'out', each: true, format: 'dxf', sheets: true, agentId: 'a1' } as any)
@@ -434,6 +440,20 @@ test('a server that was stopped is not started again to write the record', async
   await say($, 'What changed?')
   expect(started).toHaveLength(1)
   expect(written(sent)).toHaveLength(0)
+})
+
+test('a request whose model did not open is kept for the next try', async ($, on) => {
+  recording(on)
+  const sent = await begin($, on, { state: OK, missing: 'braket.py' })
+  await say($, 'A bracket for a shelf')
+  await start($)
+  await show($, 'braket.py')
+  await stop($)
+  await say($, 'It is called bracket.py')
+  await start($)
+  await show($, 'bracket.py')
+  await stop($)
+  expect(written(sent)[0]!.requests).toEqual(['A bracket for a shelf', 'It is called bracket.py'])
 })
 
 test('a slash command is a request, a later message keeps the first, and only the web is research', async ($, on) => {

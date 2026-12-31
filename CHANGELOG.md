@@ -8,6 +8,7 @@ What changed for you in each version.
 
 - **Buckling in every strength study.** The factor by which the loads would have to grow until the part buckles. A study fails when it is under the safety factor, so a part that passed before can fail now.
 - **Lowest natural frequency.** Of the part as it is held. `above=` makes the study fail when it is lower.
+- **An order list.** A bought part can say its vendor, part number, price of a pack, and link. The cut list (`.csv`) and the project report list what to order by vendor, with the packs you need and a subtotal, and name the bought parts that have no vendor yet.
 
 ### Better
 
@@ -23,6 +24,7 @@ This version takes Live CAD from a window that shows a model to one that also ch
 - **Parts that can be made.** Modules for bent sheet metal, plates, tubes, gears, milled, turned, and printed parts, joints, wiring, strength, and lightening. A part says how it is made, also when it is turned and then milled.
 - **Gears that can be cut.** Spur, helical, ring, and rack, with the tooth form a hob leaves, the center distance of a pair, and its contact ratio. The checks look for undercut teeth and for room where the cutter runs out.
 - **Standard bearings and rings.** Ball bearings up to a 50 mm bore, retaining rings with their grooves, and dowel pins, in sizes checked against makers' tables.
+- **Bought parts from McMaster-Carr by default.** Claude takes hardware and stock from there unless you name another supplier, and puts the catalog number in the part's name. It asks before it downloads a CAD file.
 - **Joints.** Hinges, slides, and gears or belts that follow them, each with a slider in the Motion panel.
 - **Simulation by real physics.** Motors from their data sheets, gears, friction, loads, contact, and your own control code. A run plays in the window and can end a video.
 - **Engineering drawings as PDF.** The assembly with balloons and a parts list, and a dimensioned sheet for each part that is made. A gear's sheet states its teeth, module, and helix.
