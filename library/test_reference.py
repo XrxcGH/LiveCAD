@@ -14,6 +14,7 @@ SHOWN = {
     "strength": "force pressure torque acceleration study solve",
     "lighten": "plate tube search pockets hollow solve",
     "wiring": "wire cable ribbon Harness chain route block pins bend_radius gauge_data",
+    "motion": "hinge slide",
     "keep": "kept",
 }
 

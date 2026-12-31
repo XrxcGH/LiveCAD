@@ -62,7 +62,7 @@ class Build:
     """A kept build: model.json and the exact shapes behind its meshes."""
 
     def __init__(self, data, number):
-        self.data = data
+        self.data, self.number = data, number
         self.parts = {}
         if number is None:  # a new project
             return
