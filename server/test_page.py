@@ -2,6 +2,7 @@
 import base64
 import itertools
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -207,7 +208,7 @@ def check(ready, model):
             page.goto(ready["url"])
             page.locator("#docState.ok").wait_for(timeout=60_000)
             # The build is done before its parts are here, and only then is the model's own name known.
-            page.wait_for_function("document.querySelector('#docName').textContent", timeout=60_000)
+            page.locator("#docName", has_text=re.compile(r"\S")).wait_for(timeout=60_000)
             page.wait_for_timeout(1000)
 
         def picture():

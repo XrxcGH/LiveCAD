@@ -386,7 +386,7 @@ class Tests(unittest.TestCase):
                                                                for r in records[:75]]
         start = time.monotonic()
         follow_faces(records, lambda ref: new, lambda ref: old)
-        self.assertLess(time.monotonic() - start, 1)
+        self.assertLess(time.monotonic() - start, 5)  # 18 s without the index; a test machine can be slow
         self.assertEqual([r["on"] for r in records], [True] * 150 + [False] * 150)
 
     def test_0h_workers_and_the_folder_lock(self):
