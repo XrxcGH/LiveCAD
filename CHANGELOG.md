@@ -2,6 +2,21 @@
 
 What changed for you in each version.
 
+## 0.4.0
+
+### New
+
+- **Loads and masses that stand away from the part.** In a strength study, `force(faces, vector, at=)` takes the point where the force acts, such as the end of a bracket that is not modeled, and `carried(faces, kg, at=)` the center of the mass, such as a motor in front of its mounting face. Stress, bending, buckling, and the natural frequency then count that distance.
+
+### Changed
+
+- **Shorter answers.** The list of parts names each assembly once, and a build error shows its message once, so Claude reads less.
+- **Thicker wood on a router.** A routed part of wood may be up to 1 in thick. The limit for metal plate stays 1/2 in, and `shop.json` still wins over both.
+
+### Fixed
+
+- Changing the view with a setting that does not exist now says so. Before, the answer was that the view had changed.
+
 ## 0.3.0
 
 ### New

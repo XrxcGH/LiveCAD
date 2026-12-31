@@ -44,9 +44,15 @@ PRINTED = {
 }
 
 
-def force(faces, vector):
-    """A total force (x, y, z) in N, spread evenly over the faces."""
-    return {"faces": faces, "force": tuple(vector)}
+def force(faces, vector, at=None):
+    """A total force (x, y, z) in N, spread evenly over the faces.
+
+    at is the point (x, y, z) where it acts when that is away from the faces, such as the end of a bracket that is
+    not modeled. The faces then take its moment too, all of them together as the end of a rigid arm that turns with
+    them, while the force keeps its direction. Stress close to them is approximate, and deflection is that of the
+    part, not of the point.
+    """
+    return {"faces": faces, "force": tuple(vector), **({} if at is None else {"at": tuple(at)})}
 
 
 def pressure(faces, p):
@@ -70,15 +76,19 @@ def acceleration(vector):
     return {"acceleration": tuple(vector)}
 
 
-def carried(faces, kg):
+def carried(faces, kg, at=None):
     """A mass that the part carries on these faces, such as a motor, spread evenly over them.
 
     It lowers the natural frequency, often many times, and acceleration() pulls on it too, so do not give its
-    weight as a force as well. Its center counts as on the faces: one that stands far out swings slower still.
+    weight as a force as well. Its center counts as on the faces. When it stands away from them, give it as at, a
+    point (x, y, z): the mass then sits on a rigid arm like that of force(). About its own center it turns as if it
+    were spread like the faces. For a body larger than they are the frequency then comes out too high, sometimes far
+    too high: give such a one as four quarters, each 0.29 of its size to either side of its center in both of its two
+    largest directions.
     """
     if not kg > 0:
         raise ValueError(f"A carried mass is above 0 kg, not {kg}.")
-    return {"faces": faces, "mass": float(kg)}
+    return {"faces": faces, "mass": float(kg), **({} if at is None else {"at": tuple(at)})}
 
 
 def properties(material):
@@ -123,7 +133,7 @@ def properties(material):
 def study(part, fixed, loads, safety=2, deflection=None, material=None, above=None):
     """Put the study on the part and return it. fixed and the faces of loads are faces of this part.
 
-    Vectors are given as the part stands now. They are kept in the part's own frame, so the study still holds
+    Vectors and points are given as the part stands now. They are kept in the part's own frame, so the study still holds
     after the part is moved or turned. A boolean makes a new part without a study.
 
     safety is also the least buckling factor. above is in Hz: the study fails when the lowest natural frequency
@@ -155,6 +165,8 @@ def study(part, fixed, loads, safety=2, deflection=None, material=None, above=No
         for key in ("force", "acceleration"):
             if key in load:
                 load[key] = turned(load[key], "vector")
+        if "at" in load:
+            load["at"] = turned(load["at"], "point")
         if "axis" in load:
             load["axis"] = [turned(load["axis"][0], "point"), turned(load["axis"][1], "vector")]
         kept.append(load)
