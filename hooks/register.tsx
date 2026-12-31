@@ -589,6 +589,8 @@ export const register: Register = on => {
     const changes: Record<string, unknown> = e.reset ? { ...PLAIN } : {}
     for (const name of Object.keys(VIEW)) if (e[name] !== undefined) changes[name] = e[name]
     const key = await pick($, e.model)
+    // A misspelled name would otherwise look as if it had worked.
+    if (!Object.keys(changes).length && !e.say) return { deny: `Nothing to change. Send one of: ${Object.keys(VIEW).join(', ')}, reset, or say.` }
     const state = await keep($, key, await call($, key, 'view', { ...changes, by: 'claude' }))
     if (e.say) await call($, key, 'activity', { text: e.say, kind: 'say', by: 'claude' })
     return { result: state.pages ? 'The view changed.' : 'Set, but no page is open. Call `open` to show it.' }

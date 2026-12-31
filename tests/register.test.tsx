@@ -177,6 +177,8 @@ test('view sends only what was asked, and reset clears the rest', async ($, on) 
   await $.tool.call({ tool: 'mcp__live-cad__view', explode: 0.5, nonsense: 1 })
   expect(sent[0]?.body).toEqual({ explode: 0.5, by: 'claude' })
   await $.tool.call({ tool: 'mcp__live-cad__view', reset: true, hidden: ['asm/post'] })
+  const nothing = await $.tool.call({ tool: 'mcp__live-cad__view', camera: { view: 'top' } } as any)
+  expect(JSON.stringify(nothing)).toContain('Nothing to change. Send one of: goto')
   const reset = sent.filter(one => one.path === 'view')[1]?.body
   expect(reset.hidden).toEqual(['asm/post'])
   expect(reset.section).toBe(null)
