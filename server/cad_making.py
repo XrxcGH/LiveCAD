@@ -110,6 +110,23 @@ def apart(a, b):
     return math.dist((0, 0, 0), [max(0, a[0][k] - b[1][k], b[0][k] - a[1][k]) for k in range(3)])
 
 
+def never(f, g, limit):
+    """Can no way between two faces be square to both and under limit? By formula, for planes and cylinders without an end."""
+    if not all(face.cylinder or face.plane and face.samples for face in (f, g)):
+        return False
+    if f.cylinder and g.cylinder:
+        d = np.linalg.norm(cross(g.origin - f.origin, f.axis))
+        return abs(np.dot(f.axis, g.axis)) > 1 - 1e-12 and max(d - f.radius - g.radius, abs(f.radius - g.radius) - d) >= limit
+    flat, other = (f, g) if f.plane else (g, f)
+    p, n = flat.samples[0]
+    if other.cylinder:  # square to within 8 degrees each, as `between` allows
+        lean = abs(np.dot(n, other.axis))
+        return lean > 0.28 or lean < 1e-6 and abs(np.dot(other.origin - p, n)) - other.radius >= limit
+    q, m = other.samples[0]
+    lean = abs(np.dot(n, m))
+    return lean < 0.96 or lean > 1 - 1e-12 and abs(np.dot(q - p, n)) >= limit
+
+
 def around(points, axis, origin):
     """Distance of each point from a line, and whether the points go all around it."""
     q = points - origin
@@ -483,7 +500,7 @@ class Part:
 
     def between(self, f, g, limit):
         """Material between two faces where the shortest way across is square to both and under limit, else None."""
-        if apart(f.box, g.box) >= limit:
+        if apart(f.box, g.box) >= limit or never(f, g, limit):
             return None
         if f.cylinder:
             along = [face.points @ f.axis for face in (f, g)]
@@ -554,13 +571,23 @@ class Part:
         return found
 
     def broached(self, limit, widest):
-        """The faces of square and hexagon holes that go through, up to `widest` across flats and `limit` times that long."""
-        beside = {}
+        """The faces of square, hexagon, and D holes that go through, up to `widest` across and `limit` times that long."""
+        beside, bores = {}, {}
         for e in self.edges:
             if e.concave and e.a.plane and e.b.plane and e.a.samples and e.b.samples:
                 beside.setdefault(e.a, set()).add(e.b)
                 beside.setdefault(e.b, set()).add(e.a)
+            for flat, bore in ((e.a, e.b), (e.b, e.a)):
+                if e.concave and flat.plane and flat.samples and bore.cylinder and bore.concave:
+                    bores.setdefault(flat, set()).add(bore)
         found, seen = set(), set()
+        for flat, near in bores.items():
+            (p, n), bore = flat.samples[0], next(iter(near))
+            if (2 * bore.radius <= widest and flat not in beside and abs(np.dot(n, bore.axis)) < 1e-6
+                    and all(abs(c.radius - bore.radius) < 1e-3 and np.linalg.norm(cross(c.origin - bore.origin, bore.axis)) < 1e-3 for c in near)
+                    and np.ptp(flat.points @ bore.axis) <= 2 * bore.radius * limit + 0.01
+                    and all(self.clear(p, n, s * bore.axis) for s in (1, -1))):
+                found |= {flat, *near}
         for first in beside:
             ring, new = {first}, [first]
             while new:
@@ -610,7 +637,7 @@ class Part:
                     break
             else:
                 rows.append([f.kind, sign, area, box, [(at, f, abs(side) > 0.4, box)]])
-        counts = {}
+        counts, uneven = {}, []
         for _, way, _, _, members in rows:
             if len(members) < 5:
                 continue
@@ -620,12 +647,18 @@ class Part:
                 steps = np.append(steps, places_[0] + 2 * math.pi - places_[-1])
             pitch = float(np.median(steps))
             if pitch < 1e-4 or np.abs(steps / pitch - np.round(steps / pitch)).max() > 0.02:
+                uneven.append((way, members))
                 continue
             # a rack is told by its pitch: between its teeth there is one root fewer than teeth
             count = round(pitch, 2) if straight else round(2 * math.pi / pitch)
             if straight or count >= 6 and len(members) >= count - 2:  # a hole through the rim may spoil a tooth or two
                 counts.setdefault(count, []).extend((way, m) for m in members)
         for count, members in counts.items():
+            pitch = count if straight else 2 * math.pi / count
+            for way, more in uneven:  # tips and roots in two halves repeat with the teeth, but are not evenly spaced
+                turns = np.array([m[0] for m in more]) / pitch
+                if (straight or len(more) >= count - 2) and len({round(float(t), 1) % 1 for t in (turns - turns[0]) % 1}) <= 4:
+                    members.extend((way, m) for m in more)
             if straight:
                 count = max(sum(m[1][2] and m[0] == way for m in members) for way in (1, -1))
                 if count < 6:

@@ -8,7 +8,7 @@ import build123d as b
 import numpy as np
 from OCP.TopAbs import TopAbs_State
 from OCP.gp import gp_Pnt2d
-from bd_warehouse.gear import SpurGear
+from bd_warehouse.gear import InvoluteToothProfile, SpurGear
 from bd_warehouse.thread import IsoThread
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "library"))
@@ -223,6 +223,12 @@ class Making(unittest.TestCase):
         self.assert_rules(spur(12, 20, 40), "gear", ["module"], "about 12")
         self.assert_rules(spur(1, 30, 8), "gear", ["face-width"], "8 mm wide", max_width=5)
 
+    def test_a_flat_in_a_bore_is_broached(self):
+        for process, blank in (("gear", spur(1, 20, 10)), ("millturn", rod(0, 0, 0, 10, 10))):
+            hole = rod(0, 0, -1, 4, 12) - box(-5, 3.5, -2, 10, 5, 14)
+            self.assert_rules(blank - hole, process, [])
+            self.assert_rules(blank - b.Pos(0, 0, 4) * hole, process, ["inside-corner"])  # blind: no broach gets out
+
     def test_gear_run_out(self):
         def cluster(between):
             neck = b.Pos(0, 0, 8) * b.Solid.make_cylinder(4, between)
@@ -234,6 +240,14 @@ class Making(unittest.TestCase):
         self.assert_rules(cluster(1), "gear", ["run-out"], "shaper needs 1.5 mm", cutter="shaper")
         shoulder = (spur(2, 30, 10) + b.Pos(0, 0, 10) * b.Solid.make_cylinder(35, 5)).solids()[0]
         self.assert_rules(shoulder, "gear", ["run-out"], "0 mm past")
+
+    def test_gear_with_split_tips(self):
+        """Tooth by tooth without cleaning, each tip and each root is two faces, which are not evenly spaced."""
+        tooth = InvoluteToothProfile(1, 20, 20, root_fillet=0.25)
+        outline = b.Wire([edge for turn in b.PolarLocations(0, 20) * tooth for edge in turn.edges()])
+        gear = b.Rot(90, 0, 0) * b.Pos(30, 7, 3) * b.Solid.extrude(b.Face(outline, [b.Wire.make_circle(4)]), (0, 0, 8))
+        self.assertGreater(len(gear.faces()), 200)
+        self.check(gear, "gear")
 
     def test_gear_without_teeth(self):
         for part in (rod(0, 0, 0, 10, 10), b.extrude(b.RegularPolygon(10, 6), 5) - rod(0, 0, -1, 3, 9),
