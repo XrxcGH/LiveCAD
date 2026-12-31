@@ -9,7 +9,7 @@ const STATE = {
     seconds: 1,
     progress: null,
     log: '',
-    error: { message: 'name "Bx" is not defined', file: '/work/bracket.py', line: 7, traceback: null },
+    error: { message: 'name "Bx" is not defined', file: '/work/bracket.py', line: 7, traceback: 'line 7, in legs\nname "Bx" is not defined\n' },
     shown: 1,
     summary: { parts: 2, volume: 21000, area: 9000, bbox: [[0, 0, 0], [60, 40, 52]], warnings: [] },
     change: null,
@@ -110,7 +110,7 @@ test('open resolves a relative path and reports a failed build as failed', async
   const answer = await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
   expect(sent[0]).toEqual({ path: 'open', port: 5, token: 'k', body: { path: '/work/bracket.py', wait: 0 } })
   expect(sent.at(-1)?.path).toBe('state?wait=60')
-  expect(String(answer.result)).toContain('BUILD FAILED at /work/bracket.py:7')
+  expect(String(answer.result)).toContain('BUILD FAILED at /work/bracket.py:7: name "Bx" is not defined\nline 7, in legs\nThe window')
   expect(String(answer.result)).toContain('last version that built')
   expect(String(answer.result)).not.toContain('21000') // the volume of that version
 })
@@ -214,7 +214,7 @@ test('an edit of a watched file answers with its build, and another file does no
 
 test('inspect lists copies once, and run answers with what the code printed', async ($, on) => {
   await begin($, on, { state: OK })
-  expect(String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)).toContain('Parts: asm/base, asm/screw (2 of these)')
+  expect(String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)).toContain('Parts:\nasm/{base, screw (2 of these)}')
   expect((await $.tool.call({ tool: 'mcp__live-cad__run', code: 'measure("a", "b")["distance"]' })).result).toBe('4.5')
 })
 

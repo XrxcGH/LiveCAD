@@ -62,6 +62,8 @@ LIMITS = {
 # Least bend radius of alloys that crack sooner, x thickness: (thickness up to, radius).
 # MetalForming, June 2014, table 3. It ends at 1/8 in: thicker sheet needs at least as much, and more by most tables.
 BRITTLE = {"6061_t6": ((0.9, 1.0), (1.7, 1.5), (math.inf, 2.5))}
+# Wood is routed with longer tools: 1 in, over the 3/4 in of common plywood
+ROUTED_WOOD = 25.4
 LIMITS["mill5"] = {k: v for k, v in LIMITS["mill"].items() if k != "max_setups"}
 LIMITS["millturn"] = {**LIMITS["mill5"], **LIMITS["turn"]}
 # A turned and milled blank with hobbed, shaped, or broached teeth
@@ -1742,6 +1744,8 @@ def check(shape, process, limits=None, material=None):
     if process == "bought":
         return []
     lim = {**LIMITS[process], **(limits or {})}
+    if process == "router" and "max_thickness" not in (limits or {}) and "wood" in (material or "").lower():
+        lim["max_thickness"] = ROUTED_WOOD
 
     def failed(rule, error):
         return {"rule": rule, "text": f"Could not check {rule}: {type(error).__name__}: {error}", "faces": []}

@@ -81,7 +81,9 @@ function describe(s: CadState): string {
   if (build.error) {
     const { message, file, line, traceback } = build.error
     lines.push(`BUILD FAILED${file ? ` at ${file}:${line}` : ''}: ${message}`)
-    if (traceback) lines.push(traceback)
+    // It ends with the message, which stands above.
+    const trace = traceback?.trimEnd()
+    if (trace) lines.push(trace.endsWith(message) ? trace.slice(0, -message.length).trimEnd() : trace)
     if (build.shown) lines.push('The window still shows the last version that built.')
   }
   // While a build runs or after it failed, the numbers are those of another version.
@@ -300,10 +302,16 @@ async function listParts($: EngineInterface, key: string, build: number): Promis
     .filter((part, i, some) => some.findIndex(one => one.ref === part.ref) === i)
   const count: Record<string, number> = {}
   for (const { mesh } of parts) count[mesh] = (count[mesh] ?? 0) + 1
-  const lines = parts
-    .filter((part, i) => parts.findIndex(one => one.mesh === part.mesh) === i)
-    .map(({ ref, mesh }) => (count[mesh]! > 1 ? `${ref} (${count[mesh]} of these)` : ref))
-  return `Parts: ${some(lines, 40)}${lines.length > 40 ? ' (`run` lists them all: `print(list(parts))`)' : ''}`
+  const lines = parts.filter((part, i) => parts.findIndex(one => one.mesh === part.mesh) === i)
+  // By assembly, so that its path stands once: asm/{base, screw (2 of these)}
+  const rooms = new Map<string, string[]>()
+  for (const { ref, mesh } of lines.slice(0, 60)) {
+    const cut = ref.lastIndexOf('/') + 1
+    const name = short(ref.slice(cut)) + (count[mesh]! > 1 ? ` (${count[mesh]} of these)` : '')
+    rooms.set(ref.slice(0, cut), [...(rooms.get(ref.slice(0, cut)) ?? []), name])
+  }
+  const more = lines.length > 60 ? `\nand ${lines.length - 60} more (\`run\` lists them all: \`print(list(parts))\`)` : ''
+  return `Parts:\n${[...rooms].map(([room, names]) => (names.length > 1 ? `${short(room)}{${names.join(', ')}}` : short(room) + names[0])).join('\n')}${more}`
 }
 
 export const register: Register = on => {
