@@ -23,7 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from app import App
-from checks import EXPORTS, MESH, Bad, need
+from checks import EXPORTS, MESH, NAMED, Bad, need
 from history import lock
 from queries import safe_name
 from films import FILM_LIMIT
@@ -179,19 +179,23 @@ class Handler(Routes, BaseHTTPRequestHandler):
         each, sheets = query.get("each", ["0"])[0], query.get("sheets", ["0"])[0]
         need(each in ("0", "1") and sheets in ("0", "1"), "each and sheets must be 0 or 1")
         need(sheets == "0" or (each, kind) == ("1", "dxf"), "sheets needs each and the format dxf")
+        if kind in NAMED:
+            app.materials()
         with tempfile.TemporaryDirectory(dir=app.data) as folder:
             with app.cond:  # one build's parts throughout
-                refs = app.chosen(query.get("ref", []))
+                asked = query.get("ref", [])
+                refs, left = app.chosen(asked), app.not_flat(asked) if (each, kind) == ("1", "dxf") else []
                 one = len(refs) == 1 and each == "0"
                 stem = safe_name(app.parts[refs[0]]["label"] if one else Path(app.shown_path).stem)
-                targets = (app.per_part(folder, refs, kind) if each == "1"
-                           else [(os.path.join(folder, f"{stem}.{kind}"), kind, refs)])
+                if sheets == "0":
+                    targets = (app.per_part(folder, refs, kind) if each == "1"
+                               else [(os.path.join(folder, f"{stem}.{kind}"), kind, refs)])
+                    job = app.exporting(targets, each == "1")
             if sheets == "1":
-                laid = app.nest(folder, refs, False)
+                laid = app.nest(folder, asked, False)
                 left, targets = laid["left"], [(f["path"], kind, f["refs"]) for f in laid["files"]]
-                need(targets, "nothing here can be laid out: " + "; ".join(left[:5]))
             else:
-                left = app.export(targets, each == "1")
+                left += app.export(targets, job)
             if each == "1":
                 name, pack = f"{stem}.zip", io.BytesIO()
                 with zipfile.ZipFile(pack, "w", zipfile.ZIP_DEFLATED) as archive:

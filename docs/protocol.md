@@ -107,7 +107,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `GET /api/export?format=step&ref=..` | | The same as a download. `ref` may repeat; none means everything. With `each=1`, one `.zip` with a file per different part, named as `each` names them, and with `sheets=1` as well, a file per stock sheet. The header `X-Left` names what a file lacks. |
 | `POST /api/activity` | `{ "text", "kind"?, "refs"?, "ok"?, "by"? }` | Adds a line to the activity, answers it. |
 | `GET /api/history` | | What playback and films need, see History. |
-| `POST /api/history/clear` | `{}` | Deletes every kept build but `shown` and `previous`, the recorded activity and view changes, and the project record. |
+| `POST /api/history/clear` | `{}` | Deletes every kept build but `shown` and `previous`, the recorded activity and view changes, the project record, and what was kept for speed: shapes, drawing sheets, and results that are not shown. |
 | `POST /api/film` | See Films | Starts a film, answers the state. |
 | `POST /api/film/cancel` | `{}` | Stops it and deletes the unfinished file. |
 | `POST /api/view` | Any keys of `view`; optional `"by"` | Replaces those keys. An unknown key or a wrong type changes nothing and answers 400. So does, with `by` `claude`, a ref in `selection` or `highlight` that is no part and no face or edge that a part has, one in `moves` that is no whole part, or one in `hidden`, `ghost`, or `goto.fit` that is neither a part nor a group (`goto.fit` also takes faces and edges); a group there stands for its parts. Answers the state. |
@@ -119,7 +119,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `GET /api/diff.json?b=6` | | What build 6 added and removed, see Compare. |
 | `POST /api/shot` | `{ "width": 1200, "height": 800, "scene"?, "path"?, "overwrite"? }` | Asks the newest page for a picture, answers `{ "png": "base64" }`, or `{ "path", "size" }` when it is written to a `.png`. 409 when no page is open, 504 after 10 s without an answer. |
 | `POST /api/record` | `{ "entries": [...] }` | Adds to the project record, see Report. |
-| `POST /api/report` | See Report | Writes the project report, answers `{ "path", "pages", "missing": [...] }`. |
+| `POST /api/report` | See Report | Writes the project report, answers `{ "path", "pages", "missing": [...], "undrawn": [...] }`: sections with nothing to say, and what the drawings lack. |
 | `GET /api/model.json?b=6` | | The build's parts, see Build files. 404 when it is gone. |
 | `GET /api/field?key=KEY` | | A stress result, see Checks. |
 | `GET /api/mesh/HASH` | | One mesh, see Build files. It never changes. |

@@ -143,13 +143,23 @@ for n, bore in enumerate((0, 44, 52)):
     part = Pos(80 * n) * (Box(60, 60, 10) - (Pos(0, 0, 2) * Cylinder(bore / 2, 6) if bore else None))
     part.label, part.process, part.material = f"Plate {n}", "router", "alu_g6061_t6"
     parts.append(part)
+for n, turn in enumerate(((0, 0, 0), (90, 0, 0), (0, 90, 0))):  # 3/32 in: the thickness of each differs by rounding
+    part = Pos(100 * n, 200, 0) * Rot(*turn) * Box(50, 40 + n, 3 / 32 * IN)
+    part.label, part.process, part.material = f"Shim {n}", "laser", "alu_g6061_t6"
+    parts.append(part)
+side = Box(1500, 700, 3)
+for n, name in enumerate(("Left Side", "Right Side")):
+    part = Pos(0, 0, 200 + 100 * n) * side
+    part.label, part.process, part.material = name, "laser", "alu_g6061_t6"
+    parts.append(part)
 result = Compound(label="Plates", children=parts)
 """, "utf-8")
             state = server.ok("/api/open", {"path": str(model), "wait": 120})
             self.assertEqual(state["build"]["status"], "ok", state["build"])
             answer = server.ok("/api/export", {"path": str(Path(folder, "out")), "each": True, "format": "dxf", "sheets": True})
             self.assertEqual([(f["count"], Path(f["path"]).name) for f in answer["files"]],
-                         [(3, "Routed_plate_Aluminum_6061-T6_10_mm_Sheet_1.dxf")], answer)
+                         [(3, "Laser_cut_Aluminum_6061-T6_2.3813_mm_Sheet_1.dxf"), (3, "Routed_plate_Aluminum_6061-T6_10_mm_Sheet_1.dxf")], answer)
+            self.assertEqual([side in " ".join(answer["left"]) for side in ("Left Side", "Right Side")], [True, True], answer["left"])
 
     def test_drawings_of_a_machine_in_little_memory(self):
         """All sheets of a gearbox with 66 parts, or a plain word that the memory was too small: never a crash."""

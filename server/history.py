@@ -268,11 +268,12 @@ class History:
             for name in ("activity.jsonl", "views.jsonl", "record.jsonl"):
                 (self.data / name).unlink(missing_ok=True)
             used = {s.get("field") for s in (self.checks or {}).get("strength", ())} | {(self.simulation or {}).get("id")}
-            for file in (f for name in ("kept", "sheets", "fields", "runs") for f in (self.data / name).glob("*")):
-                if file.name.split(".")[0] not in used:
-                    with contextlib.suppress(OSError):  # a worker may be reading it
-                        file.unlink()
+            files = [f for name in ("kept", "sheets", "fields", "runs") for f in (self.data / name).glob("*")
+                     if f.name.split(".")[0] not in used]
             self.activity.clear()
             self.viewed = None
             self.touch()
+        for file in files:  # there can be thousands, and nobody has to wait for them
+            with contextlib.suppress(OSError):  # a worker may be reading it
+                file.unlink()
         self.collect(age=600)

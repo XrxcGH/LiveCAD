@@ -274,21 +274,29 @@ def nested(job):
     from cad_making import LIMITS
     from cad_nest import nest
 
-    model, stocks, files, left = titled(job), {}, [], []
+    def named(refs):
+        return ", ".join(name + f" ({n})" * (n > 1) for name, n in Counter(model.part(r)["label"] for r in refs).items())
+
+    model, flats, stocks, files, left = titled(job), [], [], [], []
     with captured(job["log"]):
         for refs in job["parts"]:  # each a list of equal parts
             part = model.part(refs[0])
             try:
                 *flat, t = flattened(model, refs[0])
             except ValueError as e:
-                left.append(f"{part['label']}: {e}")
+                left.append(f"{named(refs)}: {e}")
                 continue
-            stocks.setdefault((part["process"], part["material"] or "", round(t, 4)), []).append((refs, flat))
-        for (process, material, t), pieces in sorted(stocks.items(), key=lambda s: s[0]):
+            flats.append(((part["process"], part["material"] or ""), t, refs, flat))
+        for kind, t, refs, flat in sorted(flats, key=lambda f: f[:2]):
+            if not stocks or stocks[-1][0] != kind or t - stocks[-1][1] > 0.005:  # the same but for rounding is one stock
+                stocks.append((kind, t, []))
+            stocks[-1][2].append((refs, flat))
+        for (process, material), t, pieces in stocks:
+            t = round(t + 1e-6, 4)  # 3/32 in ends in a 5, which would round either way
             limits = {**LIMITS[process], **job["shop"].get(process, {})}
             gap = max(5, t, 2 * limits.get("tool", 0))  # for the heat of a cut, or for the cutter
             found = nest([(flat[0], len(refs)) for refs, flat in pieces], limits["sheet"], gap)
-            left += [f"{model.part(pieces[i][0][0])['label']}: too large for a sheet of {' x '.join(f'{v:g}' for v in limits['sheet'])} mm"
+            left += [f"{named(pieces[i][0])}: too large for a sheet of {' x '.join(f'{v:g}' for v in limits['sheet'])} mm"
                      for i in found["left"]]
             waiting = [iter(refs) for refs, _ in pieces]
             for n, sheet in enumerate(found["sheets"], 1):
@@ -325,6 +333,13 @@ def table(model, refs, path):
 SHEETS = 600  # kept answers
 
 
+def age(file):
+    try:
+        return os.path.getmtime(file)
+    except OSError:  # the history was just cleared
+        return 0
+
+
 def drawn(folder, item, make):
     """make(), or what it answered for the same shapes, words, and code before."""
     code = [Path(f).read_bytes() for f in sorted(Path(__file__).parent.glob("cad_*.py"))]
@@ -340,7 +355,7 @@ def drawn(folder, item, make):
         pass
     answer = make()
     write(str(file), json.dumps(answer, allow_nan=False).encode())
-    for old in sorted(place.iterdir(), key=os.path.getmtime)[:-SHEETS]:
+    for old in sorted(place.iterdir(), key=age)[:-SHEETS]:
         old.unlink(missing_ok=True)
     return answer
 

@@ -38,7 +38,7 @@ jobs:
           failed=""
           for test in ${{ matrix.tests }}; do
             echo "== $test"
-            uv run --no-project --python 3.13 --with-requirements requirements.txt --with pypdf python "$test" || failed="$failed $test"
+            uv run --no-project --python 3.13 --with-requirements requirements.txt --with pypdf python "$test" --durations 6 || failed="$failed $test"
           done
           test -z "$failed" || { echo "Failed:$failed"; exit 1; }
   plugin:

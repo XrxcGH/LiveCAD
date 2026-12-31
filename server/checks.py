@@ -3,6 +3,7 @@ import re
 
 SUFFIXES = (".py", ".step", ".stp", ".brep")
 EXPORTS = ("step", "stl", "3mf", "glb", "brep", "dxf", "csv", "pdf")
+NAMED = ("dxf", "csv", "pdf")  # those that say what a material is called
 FLAT = ("laser", "waterjet", "router", "bend")  # processes that start from a flat sheet
 COLOR = re.compile(r"#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,30}")
 CLIENT = re.compile(r"[A-Za-z0-9-]{1,40}")

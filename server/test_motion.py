@@ -153,9 +153,13 @@ pose({"Turn": 91})"""
         def wheel(teeth, root, top, width, first=0, odd=None):
             tooth = lambda i: b.Rot(0, 0, first + i * 360 / teeth) * b.Pos((root - 1 + top) / 2) * b.Box(top - root + 1, odd if odd and i == 6 else width, 6)
             return b.Cylinder(root, 6) + [tooth(i) for i in range(teeth)] - b.Pos(root / 2) * b.Cylinder(3, 6)  # and a hole that does not repeat
+        pin = b.Rot(0, 0, 250.5) * b.Pos(25.7) * b.Rot(0, 90, 0) * b.Cylinder(1, 11.4)
+        foot = b.Rot(0, 0, 180) * b.Pos(0, 0, -3) * b.extrude(b.Polygon((25, -3.5), (33, -2.5), (33, 2.5), (25, 3.5), align=None), 6)
         for what, small, large, once, whole in (
                 ("room enough", wheel(12, 26, 33, 5), wheel(24, 56, 63, 5, 7.5), 30, None),
                 ("teeth too long to pass", wheel(12, 26, 36, 5), wheel(24, 56, 66, 9, 7.5), 30, True),
+                ("a thin pin between two teeth, met once in a turn", wheel(12, 26, 33, 5) + pin, wheel(24, 56, 63, 5, 7.5), 360, False),
+                ("one tooth with a wider foot, in reach only between its corners", wheel(12, 26, 33, 5) + foot, wheel(24, 56, 63, 5, 7.5), 360, None),
                 ("one wide tooth, at the far side as built", wheel(12, 26, 33, 5), wheel(24, 56, 63, 5, 7.5, odd=14), None, False)):
             build = self.machine(b.Compound(label="M", children=[
                 hinge(part(small, "Small"), b.Axis.Z, "Motor"),

@@ -1435,14 +1435,16 @@ class Units(unittest.TestCase):
         self.show(1, str(self.folder / "a.py"))
         plain = {"density": None, "process": "laser", "mesh": "a", "matrix": None}
         app.parts = {"M/A": {**plain, "label": "A", "material": None}, "M/B": {**plain, "label": "B", "material": None},
-                     "M/C": {**plain, "label": "C", "material": "steel", "process": "router"}}
+                     "M/C": {**plain, "label": "C", "material": "steel", "process": "router"},
+                     "M/D": {**plain, "label": "D", "material": "steel", "process": "mill"}}
         app.catalog = {"list": [{"name": "steel", "title": "Steel"}, {"name": "alu", "title": "Aluminum"}]}
         app.part_looks = {"M/A": {"material": "alu"}, "M/B": {"material": "steel"}}  # set in the window
         sheets = []
 
         def laid(job, _):
-            self.assertEqual((job["parts"], job["materials"]), ([["M/A"], ["M/B"], ["M/C"]],
-                                                                {"M/A": "Aluminum", "M/B": "Steel", "M/C": "Steel"}))
+            if len(job["parts"]) > 1:
+                self.assertEqual((job["parts"], job["materials"]), ([["M/A"], ["M/B"], ["M/C"]],
+                                                                    {"M/A": "Aluminum", "M/B": "Steel", "M/C": "Steel", "M/D": "Steel"}))
             for n, _ in enumerate(sheets):
                 Path(job["out"], f"{n}.dxf").write_text(str(n))
             return {"left": [], "files": [{"path": str(Path(job["out"], f"{n}.dxf")), "refs": ["M/A"], "used": 0.5, "process": "laser",
@@ -1457,7 +1459,13 @@ class Units(unittest.TestCase):
             sheets = sheets[:5]
             old = app.nest(str(folder), [], True)["old"]
             self.assertEqual((len(old), old[0][-12:]), (1, "_Sheet_2.dxf"))
-            self.assertRaisesRegex(Bad, "one part", app.export, [("a.dxf", "dxf", ["M/A", "M/B"])], False)
+            only = app.nest(str(folder), ["M/A", "M/D"], True)  # one by one: say what is no flat part. In a group, it goes without saying.
+            self.assertEqual(only["left"], ["D: no process that starts from a flat sheet"])
+            self.assertEqual(app.nest(str(folder), ["M"], True)["left"], [])
+            sheets, nothing = [], self.folder / "nothing"
+            self.assertRaisesRegex(Bad, "nothing here can be laid out", app.nest, str(nothing), [], False, "claude")
+            self.assertFalse(nothing.exists())
+            self.assertRaisesRegex(Bad, "one part", app.exporting, [("a.dxf", "dxf", ["M/A", "M/B"])], False)
         self.assertEqual([a["text"] for a in app.activity if a["kind"] == "export"], ["Laid out 6 sheets in laid"])
 
     def test_clear_history_leaves_no_shapes_behind(self):

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from binder import parted
 from cad_processes import PROCESSES
-from checks import EXPORTS, FLAT, Bad, need
+from checks import EXPORTS, FLAT, NAMED, Bad, need
 from history import compare, few
 
 PRINTED = 8000  # characters of what `run` printed that go into an answer
@@ -118,25 +118,25 @@ class Queries:
                    "files": [{"path": str(path), "format": "pdf", "refs": [], "own": False, "drawing": what}]}
         return self.query(job, 900)["left"]
 
-    def export(self, targets, own):
-        """Write [(path, format, refs)]. Each file appears whole, under its final name, or not at all. The answer
-        names what a drawing lacks."""
-        if any(kind in ("pdf", "dxf", "csv") for _, kind, _ in targets):
-            self.materials()  # for their names
-        with self.cond:
-            for _, kind, refs in targets:
-                need(kind != "dxf" or len({self.flat(r) for r in refs}) == 1,
-                     "a DXF file takes one part: name it with refs, or use each")
-            drawings = {path: self.drawing(refs) for path, kind, refs in targets if kind == "pdf"}
-            named = {r for _, kind, refs in targets if kind in ("dxf", "csv") for r in refs}
-            colors = {r: v.get("color") or self.catalog["color"][v["material"]] for r, v in self.look().items()
-                      if ("color" in v or "material" in v) and "#" not in r}
-        job = {"job": "export", **self.shown(), "log": str(self.data / f"export-{secrets.token_hex(8)}.txt"),
-               "name": safe_name(Path(self.shown_path).stem),
-               "colors": colors, "materials": self.titles(named), "printer": self.shop().get("print") if own else None}
-        temporary = [Path(path).parent / f".{secrets.token_hex(8)}.{kind}" for path, kind, _ in targets]
-        job["files"] = [{"path": str(t), "format": kind, "refs": refs, "own": own, "drawing": drawings.get(path)}
-                        for t, (path, kind, refs) in zip(temporary, targets)]
+    def exporting(self, targets, own):
+        """The job that writes [(path, format, refs)]. Call with the lock held since the refs were chosen, so that all of
+        it is of one build, and for a format in NAMED after materials()."""
+        for _, kind, refs in targets:
+            need(kind != "dxf" or len({self.flat(r) for r in refs}) == 1,
+                 "a DXF file takes one part: name it with refs, or use each")
+        named = {r for _, kind, refs in targets if kind in ("dxf", "csv") for r in refs}
+        colors = {r: v.get("color") or self.catalog["color"][v["material"]] for r, v in self.look().items()
+                  if ("color" in v or "material" in v) and "#" not in r}
+        return {"job": "export", **self.shown(), "log": str(self.data / f"export-{secrets.token_hex(8)}.txt"),
+                "name": safe_name(Path(self.shown_path).stem),
+                "colors": colors, "materials": self.titles(named), "printer": self.shop().get("print") if own else None,
+                "files": [{"path": str(Path(path).parent / f".{secrets.token_hex(8)}.{kind}"), "format": kind, "refs": refs,
+                           "own": own, "drawing": self.drawing(refs) if kind == "pdf" else None} for path, kind, refs in targets]}
+
+    def export(self, targets, job):
+        """Do the job of `exporting`. Each file appears whole, under its final name, or not at all. The answer names what
+        a drawing lacks."""
+        temporary = [Path(f["path"]) for f in job["files"]]
         try:
             left = self.query(job, 600)["left"]
             for source, (path, kind, _) in zip(temporary, targets):
@@ -175,16 +175,23 @@ class Queries:
             targets.append((os.path.join(folder, f"{name}.{kind}"), kind, same))
         return targets
 
-    def nest(self, folder, refs, overwrite, by=None):
+    def not_flat(self, asked):
+        """What to say of parts that were asked for one by one and start from no flat sheet. Call with the lock held."""
+        return [f"{self.parts[r]['label']}: no process that starts from a flat sheet"
+                for r in dict.fromkeys(asked) if r in self.parts and self.parts[r].get("process") not in FLAT]
+
+    def nest(self, folder, asked, overwrite, by=None):
         """Write all flat patterns laid out on stock sheets, a DXF for each. Answers as export_to does, and with the
         sheets of an earlier layout that still lie there."""
         self.materials()  # for their names
         with tempfile.TemporaryDirectory(dir=self.data) as out:
             with self.cond:
-                refs = self.chosen(refs)
+                refs, left = self.chosen(asked), self.not_flat(asked)
                 job = {"job": "nest", **self.shown(), "log": str(Path(out, "log.txt")), "out": out, "shop": self.shop(),
                        "materials": self.titles(refs), "parts": [same for _, _, same in self.per_part("", refs, "dxf")]}
             answer = self.query(job, 900)
+            left += answer["left"]
+            need(answer["files"], "nothing here can be laid out: " + "; ".join(left[:5]))
             files, stems = [], {}
             for f in answer["files"]:
                 stock = f["process"], f["material"], f["thickness"]
@@ -210,7 +217,7 @@ class Queries:
                 self.say("export", f"Laid out {len(files)} sheet{'s' * (len(files) != 1)} in {os.path.basename(folder)}", by, refs,
                          detail=few(refs, 20))
                 self.touch()
-        return {"files": files, "left": answer["left"], "old": old}
+        return {"files": files, "left": left, "old": old}
 
     def material(self, ref):
         """The one set in the window, or the script's own."""
@@ -227,16 +234,19 @@ class Queries:
         return part["mesh"], part.get("k"), part.get("process"), self.material(ref)
 
     def export_to(self, path, refs, each, overwrite, kind, by):
+        if each:
+            need(kind in EXPORTS, "format must be one of " + ", ".join(EXPORTS))
+        else:
+            kind = os.path.splitext(path)[1][1:].lower()
+            need(kind in EXPORTS, "path must end in ." + ", .".join(EXPORTS))
+            need(os.path.isdir(os.path.dirname(path)), "the folder does not exist")
+        if kind in NAMED:
+            self.materials()
         with self.cond:  # one build's parts throughout
+            left = self.not_flat(refs) if each and kind == "dxf" else []
             refs = self.chosen(refs)
-            if each:
-                need(kind in EXPORTS, "format must be one of " + ", ".join(EXPORTS))
-                targets = self.per_part(path, refs, kind)
-            else:
-                kind = os.path.splitext(path)[1][1:].lower()
-                need(kind in EXPORTS, "path must end in ." + ", .".join(EXPORTS))
-                need(os.path.isdir(os.path.dirname(path)), "the folder does not exist")
-                targets = [(path, kind, refs)]
+            targets = self.per_part(path, refs, kind) if each else [(path, kind, refs)]
+            job = self.exporting(targets, each)
         existing = [t for t, _, _ in targets if os.path.lexists(t)]
         need(overwrite or not existing, f"the file exists, say overwrite: {', '.join(existing[:5])}")
         try:
@@ -244,7 +254,7 @@ class Queries:
                 os.makedirs(path, exist_ok=True)
         except OSError as e:
             raise Bad(f"could not make the folder: {e}")
-        left = self.export(targets, each)
+        left += self.export(targets, job)
         files = [{"path": t, "refs": r, "count": len(r), "size": os.path.getsize(t)} for t, _, r in targets]
         with self.cond:
             self.say("export", f"Exported {os.path.basename(path)}", by, refs, detail=few(refs, 20))

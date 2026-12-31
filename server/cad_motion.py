@@ -227,6 +227,14 @@ def repeats(points):
     return 1
 
 
+def outside(build, ref, shape, radius, least):
+    """The points of a part from a radius on, with the inner ends of the walls that reach there: a wide foot counts."""
+    triangles, out = solid(build, ref).index.reshape(-1, 3), radius > least
+    walls = triangles[out[triangles].any(axis=1) & (np.ptp(shape[triangles, 2], axis=1) > 0.01)]
+    out[walls] = True
+    return shape[out]
+
+
 def period(build, pair):
     """After how much of the joint's way two gears in mesh stand as before, tooth for tooth; None if they never do."""
     first, second = pair.own
@@ -240,7 +248,8 @@ def period(build, pair):
     radii = [np.hypot(s[:, 0], s[:, 1]) for s in shapes]
     margin = 1 + solid(build, pair.x).dev + solid(build, pair.y).dev
     # only what the other one can reach has to repeat: spokes and a keyway do not matter
-    near = [s[r > distance - other.max() - margin] for s, r, other in zip(shapes, radii, reversed(radii))]
+    near = [outside(build, ref, s, r, distance - other.max() - margin)
+            for ref, s, r, other in zip((pair.x, pair.y), shapes, radii, reversed(radii))]
     if not all(map(len, near)):
         return None
     turns = [repeats(s) * abs(rate[0]) / 360 for s, rate in zip(near, pair.rates)]
@@ -349,9 +358,9 @@ def collide(build, pair):
 
     if any(low <= 0 <= high for low, high in pair.spans) and cut(0.0, 0)[1]:
         return None  # it does so as built, which the overlaps say
-    def looked(spans, looks=LOOKS):
+    def looked(spans):
         hits = []
-        for low, high in spans:
+        for low, high, looks in spans:
             least = max(MOVE / pair.speed, (high - low) / looks)
             value, near = low, 2 * least * pair.speed + a.dev + b.dev
             far, blind = near, 0
@@ -371,9 +380,12 @@ def collide(build, pair):
         return hits
 
     once = period(build, pair)
-    hits = looked([(low, min(high, low + once)) for low, high in pair.spans], LOOKS // 4) if once else looked(pair.spans)
-    if once and hits:
-        hits = looked(pair.spans)  # to say from where to where
+    whole = [(low, high, LOOKS) for low, high in pair.spans]
+    # a quarter of the looks, where that is no coarser than all of them over the whole way
+    short = [(low, low + once, LOOKS // 4) if once and high - low >= 4 * once else (low, high, looks) for low, high, looks in whole]
+    hits = looked(short)
+    if hits and short != whole:
+        hits = looked(whole) or hits  # to say from where to where
     if not hits:
         return None
     worst, volume = max(hits, key=lambda h: h[1])

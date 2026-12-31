@@ -23,6 +23,7 @@ const STATE = {
 }
 const OK = { ...STATE, build: { ...STATE.build, status: 'ok', error: null } }
 const EXPORTED = { files: [{ path: '/work/out/Plate.pdf', refs: [], count: 4, size: 1500 }], left: ['Gear: too small'] }
+const LAID = { files: [{ path: '/work/out/Laser_Sheet_1.dxf', refs: [], count: 4, size: 1500, used: 0 }], left: [] }
 const PARTS = { parts: [{ ref: 'asm/base', mesh: 'a' }, { ref: 'asm/screw', mesh: 'b' }, { ref: 'asm/screw~2', mesh: 'b' }] }
 const MEASURE = {
   a: 'asm/base',
@@ -73,7 +74,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
     const port = Number(host.split(':').at(-1))
     sent.push({ path, port, token: e.init.headers['X-Token'], body: e.init.body && JSON.parse(e.init.body) })
     const own = port === 5 ? state : { ...state, model: { path: '/work/arm.py', name: 'arm.py', files: ['/work/arm.py', '/work/sizes.py'] } }
-    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'export' ? EXPORTED : own)
+    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'export' ? sent.at(-1)!.body?.sheets ? LAID : EXPORTED : own)
     if (path === refused) return { value: { status: 400, ok: false, headers: {}, text: '{"error":"no such part: asm/bolt"}' } }
     return { value: { status: 200, ok: true, headers: {}, text } }
   })
@@ -277,6 +278,12 @@ test('export says how many of each to make, and what could not be drawn', async 
   const answer = await $.tool.call({ tool: 'mcp__live-cad__export', path: 'out', each: true, format: 'pdf', agentId: 'a1' } as any)
   expect(sent.find(one => one.path === 'export')?.body).toEqual({ path: '/work/out', each: true, format: 'pdf' })
   expect(String(answer.result)).toContain('/work/out/Plate.pdf (2 KB), make 4\nNot drawn: Gear: too small')
+})
+
+test('a sheet of small parts is not told as one part to make', async ($, on) => {
+  await begin($, on)
+  const answer = await $.tool.call({ tool: 'mcp__live-cad__export', path: 'out', each: true, format: 'dxf', sheets: true, agentId: 'a1' } as any)
+  expect(String(answer.result)).toContain('Laser_Sheet_1.dxf (2 KB), 4 parts, 0% of the sheet')
 })
 
 test('film sends an absolute path and says that it goes on', async ($, on) => {

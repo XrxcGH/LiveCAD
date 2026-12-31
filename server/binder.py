@@ -305,7 +305,7 @@ class Binder:
                     undrawn = self.sheets(Path(folder, "sheets.json"))
                     facts["drawings"] = str(Path(folder, "sheets.json"))
                 except Bad as e:
-                    undrawn = [f"drawings ({e})"]
+                    undrawn = [f"none, {e}"]
             source = Path(folder, "report.json")
             source.write_text(json.dumps(facts), "utf-8")
             answer = self.printed("report.py", source, path)
@@ -314,8 +314,8 @@ class Binder:
             self.touch()
         lost = [what for what, there in (("requirements", notes["requirement"]), ("documents", notes["document"]),
                                          ("decisions", notes["decision"]), ("pictures", facts["pictures"]),
-                                         ("checks of this build", facts["checks"]), ("requests", told["requests"])) if not there] + undrawn
-        return {"path": path, "pages": answer["pages"], "missing": lost}
+                                         ("checks of this build", facts["checks"]), ("requests", told["requests"])) if not there]
+        return {"path": path, "pages": answer["pages"], "missing": lost, "undrawn": undrawn}
 
 
 def check_report(body):

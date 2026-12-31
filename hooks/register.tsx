@@ -639,7 +639,7 @@ export const register: Register = on => {
     const key = await pick($, e.model)
     const { older } = await settled($, key)
     const { files, left, old = [] } = await call<{ files: { path: string; count: number; size: number; used?: number }[]; left: string[]; old?: string[] }>($, key, 'export', request)
-    const lines = files.map(file => `${file.path} (${Math.ceil(file.size / 1024)} KB)${file.used ? `, ${partCount(file.count)}, ${Math.round(file.used * 100)}% of the sheet` : request.each && file.count > 1 ? `, make ${file.count}` : ''}`)
+    const lines = files.map(file => `${file.path} (${Math.ceil(file.size / 1024)} KB)${file.used !== undefined ? `, ${partCount(file.count)}, ${Math.round(file.used * 100)}% of the sheet` : request.each && file.count > 1 ? `, make ${file.count}` : ''}`)
     return { result: older + [...lines, ...left.map(line => `Not ${request.sheets ? 'laid out' : 'drawn'}: ${line}`),
       ...old.length ? [`Still there from an earlier layout, not part of this one: ${old.join(', ')}`] : []].join('\n') }
   }).catch(refuse)
@@ -657,8 +657,8 @@ export const register: Register = on => {
     if (older) return { deny: `${older}Fix the build first, so that the report describes the model as it is.` }
     await keep($, key, await call($, key, 'check', { wait: 300 }))
     await flush($, key)
-    const { path, pages, missing } = await call<{ path: string; pages: number; missing: string[] }>($, key, 'report', { ...words, path: absolute(String(words.path)), by: 'claude' })
-    return { result: `Saved ${path}, ${pages} pages.${missing.length ? ` Not in it, because there are none: ${missing.join(', ')}.` : ''}` }
+    const { path, pages, missing, undrawn = [] } = await call<{ path: string; pages: number; missing: string[]; undrawn?: string[] }>($, key, 'report', { ...words, path: absolute(String(words.path)), by: 'claude' })
+    return { result: `Saved ${path}, ${pages} pages.${missing.length ? ` Not in it, because there are none: ${missing.join(', ')}.` : ''}${undrawn.length ? ` Drawings: ${undrawn.join('; ')}.` : ''}` }
   }).catch(refuse)
 
   on('tool.run', { tool: 'mcp__live-cad__look' }, async ($, e) => {
