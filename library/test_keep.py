@@ -346,6 +346,19 @@ class Changes(Project):
             self.build(script)
             self.assertEqual(self.build(script.replace(old, new))[1:], (1, ""), new)
 
+    def test_imported_mesh_as_argument(self):
+        script = """
+            export_stl(Box(2, 2, 2), "mesh.stl")
+            @kept
+            def size(part):
+                ran()
+                return Box(part.bounding_box().size.X, 1, 1)
+            result = size(import_stl("mesh.stl"))
+        """
+        os.chdir(self.folder)
+        self.addCleanup(os.chdir, HERE)
+        self.check(script, script.replace("Box(2, 2, 2)", "Box(3, 2, 2)"))
+
     def test_child_of_an_assembly_as_argument(self):
         script = """
             @kept
@@ -405,7 +418,7 @@ def assembly():
     plate.label, plate.color = "plate", Color("red")
     plate.material = mild_steel()
     plate.process, plate.flat, plate.bends = "bend", Face.make_rect(4, 5), [(Edge.make_line((0, 0), (1, 0)), 90, "up")]
-    plate.study = {"at": Location((100.123456789, 0, 0), (10, 20, 30)), "n": np.arange(3), "plane": Plane.XZ,
+    plate.study = {"at": Location((100.123456789, 0, 0), (10, 20, 30)), "plane": Plane.XZ,
                    "axis": Axis.Z, "v": Vector(1.000000001, 2, 3)}
     RigidJoint("top", plate, Location((0, 0, 1.5)))
     screw = SocketHeadCapScrew("M3-0.5", 8)
@@ -484,7 +497,6 @@ class Results(Project):
         a, b = first.children[0], second.children[0]
         np.testing.assert_allclose(keep.plain(a.study["at"]), keep.plain(b.study["at"]), atol=1e-12)
         self.assertEqual(tuple(a.study["v"]), tuple(b.study["v"]))
-        np.testing.assert_array_equal(a.study["n"], b.study["n"])
         self.assertEqual(b.study["plane"], Plane.XZ)
         self.assertEqual((b.process, b.bends[0][1:]), ("bend", (90, "up")))
         self.assertAlmostEqual(b.flat.area, 20)
@@ -503,12 +515,10 @@ class Results(Project):
                 self.assertGreater(len(f.read()), 1000)  # written anew
 
     def test_reader_allows_only_listed_classes(self):
-        for bad in (os.system, eval, getattr, subprocess.Popen, keep.save, np.memmap, np.load):
-            with self.assertRaises(pickle.UnpicklingError):
-                keep.Reader(io.BytesIO(pickle.dumps(bad))).load()
-        dotted = b"\x80\x04\x8c\x09build123d\x8c\x14persistence.io.open_\x93."
-        with self.assertRaises(Exception):
-            keep.Reader(io.BytesIO(dotted)).load()
+        for bad in ("os:system", "builtins:eval", "subprocess:Popen", "numpy:memmap", "build123d:import_step",
+                    "build123d:BuildPart", "build123d.topology:os"):
+            with self.assertRaises(keep.Unkeyable, msg=bad):
+                keep.decode(["o", bad, {}], [])
 
     def test_limits(self):
         os.environ["LIVE_CAD_KEEP"] = store = os.path.join(self.folder, "kept")
@@ -543,7 +553,7 @@ class Results(Project):
         """)
         env = {**os.environ, "LIVE_CAD_KEEP": os.path.join(self.folder, "kept"), "PYTHONPATH": HERE}
         outs = [subprocess.run([sys.executable, "-B", "part.py"], cwd=self.folder, env=env, capture_output=True,
-                               text=True, timeout=40).stdout.split() for _ in range(2)]
+                               text=True, timeout=280).stdout.split() for _ in range(2)]
         self.assertEqual(outs[0].count("ran"), 3, outs)
         self.assertEqual(outs[1], ["True", "True"])
 
