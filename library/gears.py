@@ -184,6 +184,7 @@ def spur(module, teeth, width, bore=0, pressure_angle=20, shift=0, helix=0, back
                    backlash=backlash, internal=False, rack=False)
     pieces, ra, rf = hobbed(module, z, pressure_angle, helix, shift, backlash)
     r = mt * z / 2
+    reach = min(rf, hub[0] / 2) if hub else rf
     data |= {"pitch_diameter": 2 * r, "tip_diameter": 2 * ra, "root_diameter": 2 * rf,
              "base_diameter": 2 * r * math.cos(alpha)}
     gear = extruded(z, pieces, width, r, helix)
@@ -195,14 +196,14 @@ def spur(module, teeth, width, bore=0, pressure_angle=20, shift=0, helix=0, back
         gear = gear.fuse(Solid.make_cylinder(diameter / 2, length).moved(_up(width)))
         long += length
     if bore:
-        reach = min(rf, hub[0] / 2) if hub else rf
         if not 0 < bore / 2 < reach:
             raise ValueError(f"The bore is {bore}: keep it under {2 * reach:.3g}, inside the roots and the hub.")
         gear -= Solid.make_cylinder(bore / 2, long + 2).moved(_up(-1))
     if keyway:
         wide, deep = keyway
-        if not (bore and 0 < wide < bore and deep > 0 and math.hypot(bore / 2 + deep, wide / 2) < rf):
-            raise ValueError(f"The keyway {keyway} needs a bore wider than it and has to stay inside the roots.")
+        if not (bore and 0 < wide < bore and deep > 0 and math.hypot(bore / 2 + deep, wide / 2) < reach):
+            raise ValueError(f"The keyway {keyway} needs a bore wider than it and has to stay inside the roots "
+                             "and the hub.")
         slot = Solid.make_box(bore / 2 + deep, wide, long + 2)
         gear -= slot.translate((0, -wide / 2, -1))
     return finish(gear.solids()[0], data)
@@ -280,7 +281,8 @@ def rack(module, teeth, width, height=None, pressure_angle=20, helix=0, backlash
     data = checked(width, teeth=n, module=module, pressure_angle=pressure_angle, shift=0, helix=helix,
                    backlash=backlash, internal=False, rack=True)
     data["pitch"] = p
-    return finish(Solid.extrude(face, (width * math.tan(math.radians(helix)), 0, width)), data)
+    # right hand as on a gear seen from outside, teeth up: they lean toward -X with the height
+    return finish(Solid.extrude(face, (-width * math.tan(math.radians(helix)), 0, width)), data)
 
 
 def meshing(a, b):
@@ -321,7 +323,8 @@ def pair(a, b):
 def contact(a, b):
     """(contact ratio, warnings) of pinion `a` with a gear, a ring, or a rack `b`, at the distance of `pair`.
 
-    A warning says that the ratio is under 1.2 or that the pair interferes.
+    A warning says that the ratio is under 1.2, that it is lower than given because a gear is undercut, or that the
+    pair interferes.
     """
     mt, alpha, working, distance = meshing(a, b)
 
@@ -351,6 +354,12 @@ def contact(a, b):
                             "Use more teeth or profile shift.")
         if distance - a.tip_diameter / 2 < b.root_diameter / 2 or distance - b.tip_diameter / 2 < a.root_diameter / 2:
             warnings.append("Interferes: a tip reaches into the other's root. Use less shift.")
+    for gear in (a, b):
+        # a hob takes the flank away below where the line of action touches the base circle
+        need = ADDENDUM - gear.teeth * mt / a.module / 2 * math.sin(alpha) ** 2
+        if not (gear.internal or gear.rack) and need - gear.shift > 0.01:
+            warnings.append(f"The gear with {gear.teeth} teeth is undercut, so the contact ratio is lower than "
+                            f"given. Use a shift of {math.ceil(need * 100) / 100:g} or more, or more teeth.")
     ratio = length / (math.pi * mt * math.cos(alpha))
     if ratio < 1.2:
         warnings.append(f"The contact ratio is {ratio:.2f}, under 1.2: use more teeth or less shift.")

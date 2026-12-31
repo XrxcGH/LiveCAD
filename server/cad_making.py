@@ -373,7 +373,7 @@ class Edge:
 class Part:
     def __init__(self, shape):
         self.shape, self.blockers = shape, {}
-        self.cut = frozenset()  # faces that a gear cutter or a broach leaves: no end mill rules for them
+        self.cut = {}  # faces that a gear cutter or a broach leaves, by their row: no end mill rules for them
         found = submap(shape, Kind.TopAbs_FACE)
         self.faces = [Face(i, TopoDS.Face(f)) for i, f in enumerate(keys(found), 1)]
         self.solid = BRepClass3d_SolidClassifier(shape)
@@ -472,13 +472,16 @@ class Part:
                 best, below = (hit[0], hit[1]), hit[0]
         return best
 
+    def one_row(self, f, g):
+        return f in self.cut and self.cut[f] == self.cut.get(g)
+
     def thin(self, limit):
         plain = [f for f in self.faces if f.plane or f.cylinder]
         found = {f: hit for f in plain if (hit := self.across(f, -1, limit - 1e-4))
-                 and not {f, hit[1]} <= self.cut}  # a tooth is as thin as its module makes it
+                 and not self.one_row(f, hit[1])}  # a tooth is as thin as its module makes it
         # beside a round hole the sample points can miss the thinnest place: take the exact distance there
         for f, g in self.near_pairs([f for f in plain if f.concave], plain, limit):
-            if (frozenset((f.n, g.n)) not in self.touching and not {f, g} <= self.cut
+            if (frozenset((f.n, g.n)) not in self.touching and not self.one_row(f, g)
                     and (d := self.between(f, g, limit - 1e-4)) and (f not in found or d < found[f][0])):
                 found[f] = d, g
         if not found:
@@ -614,8 +617,9 @@ class Part:
         u = perpendicular(axis)
         frame = np.array([u, cross(axis, u), axis])
         for f in self.faces:
-            if not f.samples or (not straight and f.cylinder and f.turn > 2 * math.pi - 0.05):
-                continue
+            if not f.samples or (not straight and (f.cylinder and f.turn > 2 * math.pi - 0.05
+                                                   or all(abs(float(n @ axis)) > 0.9 for _, n in f.samples))):
+                continue  # the floors and tops of pockets and ribs around an axis are not part of teeth
             q = (f.points - origin) @ frame.T
             if straight:  # `axis` is the way the rack runs
                 along, one, two = q[:, 2], q[:, 0], q[:, 1]
@@ -1334,7 +1338,7 @@ def mill(part, five, lim):
     seen = {}
 
     clear = part.clear
-    exempt = part.threads | part.grooves | part.cut
+    exempt = part.threads | part.grooves | frozenset(part.cut)
     broached = part.broached(lim["max_broach"], lim["max_broach_width"])
 
     def reach():
@@ -1549,9 +1553,9 @@ def gear(part, lim):
         for direction in part.frame:
             if found := part.teeth(direction, np.zeros(3), straight=True):
                 break
-    part.cut = frozenset().union(*(row["faces"] for row in found))
+    part.cut = {f: i for i, row in enumerate(found) for f in row["faces"]}
     if found:
-        part.cut |= part.keyseats(lim["max_keyway"], lim["max_broach_width"])
+        part.cut |= dict.fromkeys(part.keyseats(lim["max_keyway"], lim["max_broach_width"]), "keyway")
 
     def ends(row):
         """+1 or -1 where the teeth are, and whether material lies outside them."""

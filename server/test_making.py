@@ -249,6 +249,20 @@ class Making(unittest.TestCase):
         self.assertGreater(len(gear.faces()), 200)
         self.assert_rules(gear, "gear", [])
 
+    def test_a_thin_wall_between_a_keyway_and_the_teeth(self):
+        self.assertNotIn("thin-wall", self.rules(spur(2, 24, 10, bore=12, keyway=(4, 1.8)), "gear"))
+        self.assertIn("thin-wall", self.rules(spur(2, 18, 10, bore=24, keyway=(6, 2.8)), "gear"))
+
+    def test_ribs_are_not_teeth(self):
+        def tube(z, height):
+            return rod(0, 0, z, 48, height) - rod(0, 0, z - 1, 20, height + 2)
+
+        ribs = [b.Rot(0, 0, 60 * i) * box(0, -3, 7, 60, 6, 11) for i in range(6)]
+        rules = self.rules((spur(3, 40, 20, bore=20) - tube(16, 5) - (tube(8, 8) - ribs)).solids()[0], "gear")
+        self.assertIn("inside-corner", rules)
+        self.assertNotIn("module", rules)
+        self.assertNotIn("no-teeth", rules)
+
     def test_gear_without_teeth(self):
         for part in (rod(0, 0, 0, 10, 10), b.extrude(b.RegularPolygon(10, 6), 5) - rod(0, 0, -1, 3, 9),
                      b.extrude(b.RegularPolygon(10, 8), 5)):

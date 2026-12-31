@@ -291,6 +291,7 @@ def fixed(page, api, load, picture, folder, errors):
     simulation = page.get_by_role("group", name="Simulation")
     simulation.get_by_role("button", name="Play the simulation").wait_for(timeout=30_000)
     simulation.get_by_role("slider").focus()
+    page.keyboard.press("Home")  # it plays by itself: at its end already, End alone would change nothing
     page.keyboard.press("End")
     assert abs(float(swing.get_by_role("spinbutton").input_value()) - 60) < 2, "the simulation does not move the joint"
     assert settle()["view"]["pose"] == {"Swing": 30}, "a simulation changes the pose"

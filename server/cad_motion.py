@@ -361,7 +361,7 @@ def collide(build, pair):
     def looked(spans):
         hits = []
         for low, high, looks in spans:
-            least = max(MOVE / pair.speed, (high - low) / looks)
+            least = max(min(MOVE / pair.speed, (high - low) / 12), (high - low) / looks)  # small teeth pass in less
             value, near = low, 2 * least * pair.speed + a.dev + b.dev
             far, blind = near, 0
             while True:

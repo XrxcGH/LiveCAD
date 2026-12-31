@@ -45,7 +45,7 @@ const PANE = {
 } as const
 
 // Stands for the engine and the server. Answers the requests the plugin sent.
-async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', clock = {} as any } = {}) {
+async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', clock = {} as any, stopped = new Promise<void>(() => {}) } = {}) {
   const sent: { path: string; port: number; token: string; body: any }[] = []
   Object.assign(clock, { advance: mock.clock(on).advance })
   on('command.register', () => ({ value: { command: 'cad' } }))
@@ -64,7 +64,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: '/data' } }))
   // The first server has port 5, the next one 6.
   on('process.read', (_: unknown, { token }: any) => {
-    if (said.has(token)) return new Promise(() => {})
+    if (said.has(token)) return stopped.then(() => ({ value: { exit: { code: 0, signal: null } } }))
     said.add(token)
     const port = 4 + said.size
     return { value: { stream: 'stdout', text: `{"url":"http://127.0.0.1:${port}/?t=k","port":${port},"token":"k"}\n` } }
@@ -411,6 +411,22 @@ const written = (sent: any[]) => sent.filter(one => one.path === 'record').map(o
   opened: one.body.entries.filter((e: any) => e.kind === 'opened').map((e: any) => e.what),
   seconds: Object.fromEntries(one.body.entries.filter((e: any) => e.kind === 'time').map((e: any) => [e.category, Math.round(e.seconds)])),
 }))
+
+test('a server that was stopped is not started again to write the record', async ($, on) => {
+  recording(on)
+  const started: any[] = [], clock: any = {}
+  let end = () => {}
+  const sent = await begin($, on, { started, clock, state: OK, stopped: new Promise<void>(resolve => { end = resolve }) })
+  await say($, 'A bracket')
+  await start($)
+  await show($, 'bracket.py')
+  end()
+  await clock.advance(5_000)
+  await stop($)
+  await say($, 'What changed?')
+  expect(started).toHaveLength(1)
+  expect(written(sent)).toHaveLength(0)
+})
 
 test('a slash command is a request, a later message keeps the first, and only the web is research', async ($, on) => {
   recording(on)

@@ -15,8 +15,8 @@ def radii(gear):
     return min(found), max(found)
 
 
-def end(gear):
-    return gear.faces().filter_by(b.Axis.Z).sort_by(b.Axis.Z)[0]
+def end(gear, which=0):
+    return gear.faces().filter_by(b.Axis.Z).sort_by(b.Axis.Z)[which]
 
 
 def span(gear, k):
@@ -55,9 +55,9 @@ def second(a, other, turn=0.0, apart=0.0):
     return other.moved(b.Location((x, 0, 0), (0, 0, angle + ratio * turn)))
 
 
-def overlap(x, y):
+def overlap(x, y, which=0):
     """The area that the two ends share. Straight gears overlap there if anywhere."""
-    found = end(x) & end(y)
+    found = end(x, which) & end(y, which)
     return sum(f.area for f in found.faces()) if found else 0
 
 
@@ -122,6 +122,8 @@ class Gears(unittest.TestCase):
         self.assertLess(ratio, 1.2)
         self.assertIn("under 1.2", " ".join(warnings))
         self.assertIn("Interferes", " ".join(contact(spur(1, 30, 4), ring(1, 34, 4))[1]))
+        self.assertIn("a shift of 0.24 or more", " ".join(contact(spur(1, 13, 4), spur(1, 40, 4))[1]))
+        self.assertEqual(contact(spur(1, 13, 4, shift=0.24), spur(1, 40, 4))[1], [])
 
     def test_rack(self):
         bar, pinion = rack(2, 12, 6, backlash=0.05), spur(2, 20, 6)
@@ -134,7 +136,16 @@ class Gears(unittest.TestCase):
             self.assertLess(overlap(moved, bar), 1e-3, shift)
             point = b.Vector(4 * bar.pitch + shift, 0, 0)
             self.assertLess(near(moved, point, 8).distance_to(near(bar, point, 8)), 0.06, shift)
-        self.assertTrue(rack(1, 10, 8, helix=20).is_valid)
+
+    def test_a_helical_rack_meshes_on_both_ends(self):
+        for helix in (20, -20):
+            pinion, bar = spur(2, 20, 6, helix=helix), rack(2, 12, 6, helix=-helix, backlash=0.05)
+            self.assertTrue(bar.is_valid)
+            self.assertEqual(contact(pinion, bar)[1], [])
+            moved = pinion.moved(b.Location((4 * bar.pitch, 20 / math.cos(math.radians(20)), 0), (0, 0, -90)))
+            for which in (0, -1):  # the wrong hand meshes at the lower end and cuts in at the upper
+                self.assertLess(overlap(moved, bar, which), 1e-3, (helix, which))
+        self.assertGreater(overlap(moved, rack(2, 12, 6, helix=-20, backlash=0.05), -1), 1)
 
     def test_bore_hub_and_keyway(self):
         gear = spur(2, 30, 10, bore=12, hub=(30, 8), keyway=(4, 1.8))
@@ -147,6 +158,7 @@ class Gears(unittest.TestCase):
         for wrong, text in ((lambda: spur(1, 5, 4), "at least 6"), (lambda: spur(1, 20.5, 4), "whole number"),
                             (lambda: spur(0, 20, 4), "module"), (lambda: spur(1, 20, 0), "width"),
                             (lambda: spur(1, 20, 4, shift=2), "pointed"), (lambda: spur(1, 20, 4, bore=19), "bore"),
+                            (lambda: spur(2, 30, 10, bore=12, hub=(16, 8), keyway=(4, 2.5)), "and the hub"),
                             (lambda: ring(1, 40, 4, outer=40), "outer"),
                             (lambda: pair(spur(1, 20, 4), spur(2, 20, 4)), "modules"),
                             (lambda: pair(spur(1, 20, 4, helix=10), spur(1, 20, 4, helix=10)), "-10 degrees")):

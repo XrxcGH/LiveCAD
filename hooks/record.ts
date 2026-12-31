@@ -59,7 +59,9 @@ async function spend($: EngineInterface, category: string): Promise<number> {
   return now
 }
 
+// A server that was stopped stays stopped: only work on its model starts it again, not what is written about it.
 export async function flush($: EngineInterface, key: string) {
+  if (!running.has(key)) return
   let all: Entry[] = []
   await update($, entries, now => ((all = now), []))
   if (all.length) await call($, key, 'record', { entries: all }).catch(() => update($, entries, now => now.reduce(add, all)))
@@ -82,7 +84,7 @@ export async function asked($: EngineInterface, e: PromptSubmitInput) {
     if (project) await flush($, project)
     await spend($, WAITING)
     // What had nothing to do with a project is not kept, nor the wait after it. CAD work with no model yet stays one turn.
-    if (project === undefined) await update($, entries, () => [])
+    if (project === undefined || !running.has(project)) await update($, entries, () => [])
     project = undefined
   }
   await log($, { kind: 'request', t: await $.clock.now(), text: e.text.slice(0, 100_000) })

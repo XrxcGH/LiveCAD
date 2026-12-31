@@ -655,7 +655,7 @@ export const register: Register = on => {
     const key = await pick($, name)
     const { older } = await settled($, key)
     if (older) return { deny: `${older}Fix the build first, so that the report describes the model as it is.` }
-    await keep($, key, await call($, key, 'check', { wait: 300 }))
+    await keep($, key, await call($, key, 'check', { wait: 300 })) // starts the server that the next line needs
     await flush($, key)
     const { path, pages, missing, undrawn = [] } = await call<{ path: string; pages: number; missing: string[]; undrawn?: string[] }>($, key, 'report', { ...words, path: absolute(String(words.path)), by: 'claude' })
     return { result: `Saved ${path}, ${pages} pages.${missing.length ? ` Not in it, because there are none: ${missing.join(', ')}.` : ''}${undrawn.length ? ` Drawings: ${undrawn.join('; ')}.` : ''}` }

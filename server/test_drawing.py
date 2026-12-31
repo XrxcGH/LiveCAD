@@ -565,6 +565,52 @@ class Faults(Check):
         round_floor = box(0, 40, 0, 40, 0, 10) - hole(20, 20, 10) - hole(20, 25, 3)
         self.assertIn("NOT DIMENSIONED", said(one(round_floor.solids()[0])))
 
+    def test_what_only_looks_like_a_keyway(self):
+        housing = box(0, 50, 0, 40, 0, 40) - box(10, 40, 10, 30, 4, 41) - hole(25, 20, 22)
+        self.assertEqual(calls(one(housing.solids()[0]), "keyway"), [])  # the bore opens into the pocket
+        blind = box(0, 40, 0, 40, 0, 20) - hole(20, 20, 10, 8, 21) - box(18.5, 21.5, 20, 26.4, 8, 21)
+        self.assertEqual(calls(one(blind.solids()[0]), "keyway"), ["KEYWAY 3 WIDE, 11.4 OVER BORE / 12 LONG"])
+
+    def test_flares_and_gussets_are_not_chamfers(self):
+        plate = box(0, 60, 0, 60, 0, 10) + b.Pos(30, 30, 15) * b.Cylinder(10, 10)
+        flare = plate + b.Pos(30, 30, 11.5) * b.Cone(13, 10, 3)
+        self.assertNotIn("CHAMFER", said(one(flare.solids()[0])))
+        wedge = b.extrude(b.Plane.XZ.offset(-32) * b.make_face(b.Polyline((39, 10), (44, 10), (39, 15), close=True)), 4)
+        gusset = one((plate + wedge).solids()[0])
+        self.assertNotIn("CHAMFER", said(gusset))
+        self.assertEqual(values(gusset, "chamfer"), [])
+
+    def test_gears_that_are_not_plain(self):
+        import gears
+        from bd_warehouse.gear import SpurGear
+
+        def notes(shape):
+            sheet = one(shape.solids()[0], process="gear")
+            self.assert_clean(sheet)
+            return said(sheet)
+
+        half = gears.spur(2, 24, 10, helix=20)
+        found = notes(half.fuse(half.mirror(b.Plane.XY)))  # herringbone
+        self.assertIn("HELIX: SEE CAD MODEL", found)
+        self.assertNotIn("STRAIGHT TEETH", found)
+        stub = notes(SpurGear(module=2.5, tooth_count=24, pressure_angle=20, thickness=10, addendum=2, dedendum=2.5))
+        self.assertIn("24 TEETH", stub)
+        self.assertNotIn("MODULE", stub)  # as deep as module 2
+        blank = b.Pos(0, 0, 5) * b.Cylinder(26.2, 10)
+        found = notes(gears.spur(2, 24, 10) & b.chamfer(blank.edges().filter_by(b.GeomType.CIRCLE), 0.7))
+        self.assertIn("52 OUTSIDE", found)
+        self.assertIn("24 TEETH, MODULE 2", found)
+        cluster = gears.spur(2, 48, 8).fuse(b.Solid.make_cylinder(10, 10).moved(b.Pos(0, 0, 8)),
+                                            gears.spur(2, 20, 10).moved(b.Pos(0, 0, 18)))
+        found = notes(cluster)
+        self.assertIn("48 TEETH", found)
+        self.assertIn("ANOTHER ROW OF 20 TEETH", found)
+        found = notes(gears.rack(2, 10, 20) - hole(10, -5, 3.3, -1, 8))  # it moves the center of one end only
+        self.assertIn("STRAIGHT TEETH", found)
+        self.assertIn("FACE WIDTH 20", found)
+        self.assertNotIn("NOT DIMENSIONED", notes(gears.ring(2, 60, 10)))
+        self.assertIn("NOT DIMENSIONED", notes(gears.ring(2, 60, 10) - box(66, 70, -3, 3, -1, 11)))
+
     def test_cut_gears(self):
         import gears
 
