@@ -177,7 +177,8 @@ def fixed(page, api, load, picture, folder):
     page.get_by_label("Length or speed").fill("1")
     page.get_by_label("Length or speed").press("Enter")
     assert page.locator("#dialog").is_visible(), "Enter closed the film dialog"
-    with page.expect_download(timeout=90_000):
+    # A full-size film takes minutes without a graphics card.
+    with page.expect_download(timeout=300_000):
         page.get_by_role("button", name="Save the film").click()
         assert page.get_by_label("Background").is_disabled(), "a setting can be changed during a film"
         assert page.get_by_role("button", name="Save the film").is_disabled(), "a second film can be started"

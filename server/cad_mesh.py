@@ -73,7 +73,8 @@ def triangles(face):
     BRepLib_ToolTriangulatedShape.ComputeNormals_s(face, mesh)
     normals = np.array([xyz(mesh.Normal(i)) for i in count]) @ turn.T
     normals /= np.maximum(np.linalg.norm(normals, axis=1), 1e-12)[:, None]
-    index = np.array([[t.Value(1), t.Value(2), t.Value(3)] for t in mesh.Triangles()], dtype=np.uint32) - 1
+    # by number: a loop over mesh.Triangles() takes 26 times as long
+    index = np.array([mesh.Triangle(i).Get() for i in range(1, mesh.NbTriangles() + 1)], dtype=np.uint32) - 1
     if face.Orientation() == TopAbs_Orientation.TopAbs_REVERSED:
         normals = -normals
         index = index[:, [0, 2, 1]]
@@ -221,15 +222,11 @@ def vertices(data, name):
 
 def mesh_of(shape, data):
     """The hash of a shape without place, meshing it only if no build has before. None if empty."""
-    box = bounds(shape)
-    if box is None:
-        return None
-    deflection = min(max(0.001 * math.dist(*box), 0.01), 0.5)
     text = io.BytesIO()
     BRepTools.Write_s(shape, text, False, False, TopTools_FormatVersion.TopTools_FormatVersion_VERSION_1)
     # The seven flags of each sub-shape record what was done to it, not what it is.
     stable = re.sub(rb"(?m)^[01]{7}\r?$", b"", text.getvalue())
-    name = hashlib.sha256(stable + f"{deflection:.6g}".encode()).hexdigest()[:32]
+    name = hashlib.sha256(stable).hexdigest()[:32]
     path = os.path.join(data, "mesh", name)
     if os.path.exists(path):
         try:
@@ -244,6 +241,10 @@ def mesh_of(shape, data):
             return name
         except (OSError, ValueError):
             pass  # damaged: write it again
+    box = bounds(shape)  # slow, so not for a shape that is known
+    if box is None:
+        return None
+    deflection = min(max(0.001 * math.dist(*box), 0.01), 0.5)
     write(path + ".brep", text.getvalue())
     positions, normals, indices, lines, faces, edges = mesh_part(shape, deflection)
     solids = [properties(s, BRepGProp.VolumeProperties_s) for s in keys(submap(shape, Kind.TopAbs_SOLID))]
@@ -253,7 +254,7 @@ def mesh_of(shape, data):
         "center": (weighted_center(solids, "volume") or weighted_center(faces, "area")
                    or weighted_center(edges, "length")
                    or [(p + q) / 2 for p, q in zip(*box)]),
-        "bbox": box, "valid": BRepCheck_Analyzer(shape).IsValid(),
+        "bbox": box, "valid": BRepCheck_Analyzer(shape, True, True).IsValid(),
         "positions": positions.size, "normals": normals.size, "lines": lines.size, "indices": indices.size,
         "faces": faces, "edges": edges,
     }
