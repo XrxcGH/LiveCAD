@@ -20,6 +20,35 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv run --no-project --python ">=3.12,<3.15" server/test_server.py
+      - run: uv run --no-project --python ">=3.12,<3.15" server/test_checks.py
+      - run: uv run --no-project --python ">=3.12,<3.15" --with "reportlab==5.2.*" --with pypdf python server/test_report.py
+  shapes:
+    strategy:
+      fail-fast: false
+      matrix:
+        tests: [library/test_*.py, server/test_fit.py server/test_flat.py server/test_making.py server/test_strength.py]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv export --quiet --script server/worker.py --output-file requirements.txt
+      - name: Run each test, also after one failed
+        run: |
+          failed=""
+          for test in ${{ matrix.tests }}; do
+            echo "== $test"
+            uv run --no-project --python 3.13 --with-requirements requirements.txt python "$test" || failed="$failed $test"
+          done
+          test -z "$failed" || { echo "Failed:$failed"; exit 1; }
+  plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm install --global @anthropic-ai/claude-code
+      - run: claude plugin validate .
+      - run: claude plugin test .
   page:
     runs-on: ubuntu-latest
     timeout-minutes: 20
