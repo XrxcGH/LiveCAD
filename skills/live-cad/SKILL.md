@@ -44,7 +44,7 @@ The labels are what the person reads in the tree, the parts list, the drawings, 
 - Use Title Case, and say what the part is and what tells it from its neighbors: `Front Plate`, `Stage 1 Pinion 16T`, `Left Motor Mount`. Not `plate2`, `gear_a`, or `part`.
 - In an assembly, put a part number before the name of everything that is made: `GBX-101 Front Plate`. The prefix is two to six capital letters for the machine. The whole model is `GBX-000 Gearbox`, each sub-assembly takes the next hundred (`GBX-100 Frame`, `GBX-200 Drive Train`), and its parts count up from there.
 - Keep a number for good. A changed part keeps its number, a new part takes the next free one, and the number of a removed part is not used again.
-- Bought parts take their standard designation and no number: `M4x10 Socket Head Screw`, `608 Ball Bearing`.
+- Bought parts take their standard designation and no number of the machine: `M4x10 Socket Head Screw`, `608 Ball Bearing`. A part chosen from a catalog ends with its number there, so that it can be ordered: `M4x10 Socket Head Screw 91290A140`. Take the number from the part's own page, never from memory.
 - Copies share one label. The window counts them.
 - A project's own scheme wins. Leave the names in a STEP file as they are.
 
@@ -83,7 +83,7 @@ Never guess, infer, or assume what the person wants or what a fact is. Every num
    - The loads, the surroundings (heat, water, dust, people), and the safety it needs.
    - The rules or standards that apply, and which version.
    - How it is made: machines, their limits, materials and stock on hand, metric or inch, how many.
-   - What is bought: from which supplier, parts already chosen or on hand, such as motors and controllers.
+   - What is bought: parts already chosen or on hand, such as motors and controllers, and other suppliers than McMaster-Carr, which is the default for hardware and stock.
    - Limits on mass, size, cost, and noise.
    - What the person wants at the end: a concept or parts ready to make, drawings (paper, projection, general tolerance), flat patterns, a cut list, a video, colors.
 2. **Sort it.** What an official source answers, look up. What follows from known numbers, calculate. All the rest, ask.
@@ -215,7 +215,7 @@ What the person selects, moves, or notes arrives with their next message, and in
 - Call `check` after each sub-assembly and at the end. It lists a finding in full once, and later only what is new. It answers with the parts that cut into each other or touch nothing, the parts that cannot be made as they are, and the stress studies. Do not write such checks yourself. Fix what it finds, or say why it is meant to be so.
 - Give the parts that carry the load a study, with the real loads and where they come from. A study is of one part, fixed and loaded by hand, and says nothing about buckling or fatigue.
 - Measure the rest with `run`: clearances of moving parts, hole spacing, and what the requirements ask for. Move a mechanism through its positions there.
-- For standard parts use `bought` and `bd_warehouse`, not a shape of your own. Do not download parts from a supplier's site for the person: many suppliers do not allow it. Ask them for the file.
+- For standard parts use `bought` and `bd_warehouse`, not a shape of your own. For what they lack, take the part from McMaster-Carr unless the person names another supplier, and use its STEP file: from the part's own page, one part at a time, only those the design needs, once the person allows the download. If the page does not let you, ask the person for the file. Keep these files in the project folder: they are the supplier's, so do not publish them or put them in a public repository. From other suppliers take files only where their terms allow it.
 - Say what you did not check.
 
 Only open a script you wrote or have read, because opening it runs it.
