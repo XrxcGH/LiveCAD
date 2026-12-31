@@ -52,7 +52,7 @@ The labels are what the person reads in the tree, the parts list, the drawings, 
 
 Set `part.process` on every part, last, with its label and material: a boolean, a fillet, or a mirror gives a new shape without them. It is `laser`, `waterjet`, `router`, `bend`, `tube`, `mill`, `mill5`, `turn`, `millturn`, `gear` (teeth that are hobbed, shaped, or broached), `print`, or `bought`. After each build the window checks by itself whether the part can be made that way, and what is wrong shows in its Checks panel.
 
-Build with the modules below. They come with the plugin, a script imports them by name, and they make shapes that the process can make. Read [library.md](library.md) once before the first part: it lists every function with its arguments.
+Build with the modules below. They come with the plugin, a script imports them by name, and they make shapes that the process can make. [library.md](library.md) lists every function with its arguments, in a section `## name` for each module. Before the first part, read the sections of the modules that you will use, all at once, and leave the others.
 
 | For | Use |
 | --- | --- |
@@ -184,7 +184,7 @@ When a design is done, or the person asks for a summary, write the project repor
 
 1. Run `check`, and fix or explain what it finds.
 2. Bring `Result` in `requirements.md` up to date.
-3. `export` the files to hand over: `.step`, the flat patterns, the drawings, the cut list, and the video.
+3. `export` the files to hand over: `.step`, the flat patterns, the drawings, the cut list, and the video with `film`. Ask for all of them in one message: the video is made in the window while the rest is written.
 
 Say plainly in `result` what falls short. Read its answer: it names what was missing.
 
