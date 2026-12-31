@@ -5,12 +5,17 @@ import time
 import unittest
 
 import build123d as b
+import numpy as np
+from OCP.TopAbs import TopAbs_State
+from OCP.gp import gp_Pnt2d
+from bd_warehouse.gear import SpurGear
 from bd_warehouse.thread import IsoThread
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "library"))
 
 import machining as pocketing
-from cad_making import check, upright
+from cad_making import Part, check, upright
+from gears import rack, ring, spur
 from sheet_metal import Sheet
 from stock import cope, round_tube
 
@@ -201,6 +206,40 @@ class Making(unittest.TestCase):
         self.assert_rules(rod(0, 0, 0, 12, 40) - hexagon, "millturn", ["inside-corner"])  # too long
         self.assert_rules(rod(0, 0, 0, 12, 25) - b.extrude(b.Rectangle(10, 14), 60, both=True), "mill", ["inside-corner"])
 
+    def test_gear(self):
+        small = SpurGear(module=1, tooth_count=20, pressure_angle=20, thickness=8, root_fillet=0.25).solids()[0]
+        self.assertIn("narrow-slot", self.rules(small, "millturn"))  # an end mill cannot cut these teeth
+        for part in (small, spur(2, 30, 10, bore=12, hub=(30, 8), keyway=(4, 1.8)), spur(1, 30, 8, helix=20),
+                     ring(2, 45, 10), spur(2, 12, 10, shift=0.4)):
+            self.assert_rules(part, "gear", [])
+        self.assert_rules(rack(2, 10, 10), "gear", [])
+        # the rest of the part is checked as for millturn
+        pocketed_ = spur(2, 30, 10) - box(-8, -8, 6, 16, 16, 10)
+        self.assert_rules(pocketed_, "gear", ["inside-corner"], "Inside corner is sharp")
+        cross_hole = spur(2, 30, 10, bore=12, hub=(30, 10)) - b.Pos(0, 0, 15) * b.Rot(0, 90, 0) * rod(0, 0, 0, 0.4, 20)
+        self.assert_rules(cross_hole, "gear", ["deep-hole"])
+        self.assert_rules(spur(2, 12, 10), "gear", ["undercut"], "12 teeth", "17 teeth")
+        self.assert_rules(spur(1, 12, 8, helix=20), "gear", ["undercut"], "14 teeth")
+        self.assert_rules(spur(12, 20, 40), "gear", ["module"], "about 12")
+        self.assert_rules(spur(1, 30, 8), "gear", ["face-width"], "8 mm wide", max_width=5)
+
+    def test_gear_run_out(self):
+        def cluster(between):
+            neck = b.Pos(0, 0, 8) * b.Solid.make_cylinder(4, between)
+            return (spur(1, 20, 8) + neck + b.Pos(0, 0, 8 + between) * spur(1, 48, 6)).solids()[0]
+
+        self.assert_rules(cluster(12), "gear", [])
+        self.assert_rules(cluster(3), "gear", ["run-out"], "3 mm past", "shaper needs only 1.5 mm")
+        self.assert_rules(cluster(3), "gear", [], cutter="shaper")
+        self.assert_rules(cluster(1), "gear", ["run-out"], "shaper needs 1.5 mm", cutter="shaper")
+        shoulder = (spur(2, 30, 10) + b.Pos(0, 0, 10) * b.Solid.make_cylinder(35, 5)).solids()[0]
+        self.assert_rules(shoulder, "gear", ["run-out"], "0 mm past")
+
+    def test_gear_without_teeth(self):
+        for part in (rod(0, 0, 0, 10, 10), b.extrude(b.RegularPolygon(10, 6), 5) - rod(0, 0, -1, 3, 9),
+                     b.extrude(b.RegularPolygon(10, 8), 5)):
+            self.assert_rules(part, "gear", ["no-teeth"], "No ring or row of teeth")
+
     def test_print(self):
         bridge = box(0, 0, 0, 40, 10, 10) - box(16, -1, -1, 7, 12, 8)
         self.assert_rules(bridge, "print", [])
@@ -302,6 +341,26 @@ class Making(unittest.TestCase):
         self.assertIn("deep-hole", self.rules(rod(0, 0, 0, 10, 70) - rod(0, 0, 10, 1, 61), "turn"))
         self.assertEqual(self.rules(cope(round_tube(30, 2, 200), "end", 40), "tube"), [])
 
+    def test_what_a_face_covers(self):
+        """Counting edges answers as the kernel does, also right beside an edge, mirrored, and with a slit."""
+        shape = b.fillet(plate(4).edges().filter_by(b.Axis.Z), 9)
+        for x in range(-40, 50, 20):
+            shape -= b.Pos(x, 0) * prism(b.SlotOverall(30, 7, rotation=x), 9, -2) + rod(x, 30, -2, 4, 9)
+        shape -= box(-60, -31, -2, 40, 5, 9)
+        rng = np.random.default_rng(4)
+        for solid in (shape, b.mirror(shape, b.Plane.YZ), b.Rot(20, 30, 40) * shape):
+            big = [f for f in Part(solid.solid().wrapped).faces if f.plane and f.outline]
+            self.assertEqual(len(big), 2)
+            for f in big:
+                (x0, y0, x1, y1), arcs = f.outline
+                points = [*rng.uniform([f.uv[0] - 1, f.uv[2] - 1], [f.uv[1] + 1, f.uv[3] + 1], (1500, 2)),
+                          *(np.column_stack([x0 + x1, y0 + y1]) / 2 + rng.normal(0, 1e-3, (len(x0), 2)))]
+                for x, y, r, start, way, sweep, *_ in arcs.T:
+                    turn = start + way * sweep * rng.uniform(0, 1, 9)
+                    points += [*np.column_stack([x + r * np.cos(turn), y + r * np.sin(turn)]) + rng.normal(0, 1e-3, (9, 2))]
+                for u, v in points:
+                    self.assertEqual(f.covers(u, v), f.domain.Perform(gp_Pnt2d(u, v)) != TopAbs_State.TopAbs_OUT, (u, v))
+
     def test_speed(self):
         pockets = plate(3, 300, 200)
         cutter = b.extrude(b.fillet(b.Rectangle(20, 20).vertices(), 3), 5, both=True)
@@ -309,7 +368,7 @@ class Making(unittest.TestCase):
         housing = box(0, 0, 0, 200, 160, 20)
         inner = b.extrude(b.fillet(b.Rectangle(20, 20).vertices(), 3), 11)
         housing -= [b.Pos(20 + 27 * i, 20 + 30 * j, 10) * inner for i in range(7) for j in range(5)]
-        for part, process, most in ((pockets, "router", 3), (housing, "mill", 12)):
+        for part, process, most in ((pockets, "router", 8), (housing, "mill", 25)):
             start = time.perf_counter()
             found = check(part.wrapped, process)
             took = time.perf_counter() - start

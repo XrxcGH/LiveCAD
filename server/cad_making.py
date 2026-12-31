@@ -11,11 +11,12 @@ from OCP.BRepGProp import BRepGProp
 from OCP.BRepLProp import BRepLProp_SLProps
 from OCP.BRepTools import BRepTools
 from OCP.BRepTopAdaptor import BRepTopAdaptor_FClass2d
-from OCP.GeomAbs import GeomAbs_SurfaceType as Surface
+from OCP.GeomAbs import GeomAbs_CurveType as Curve, GeomAbs_SurfaceType as Surface
 from OCP.Bnd import Bnd_Box
 from OCP.BRepBndLib import BRepBndLib
 from OCP.IntCurvesFace import IntCurvesFace_Intersector
 from OCP.TopAbs import TopAbs_Orientation, TopAbs_ShapeEnum as Kind, TopAbs_State
+from OCP.TopExp import TopExp_Explorer
 from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Ax3, gp_Dir, gp_Lin, gp_Pnt, gp_Pnt2d, gp_Trsf
@@ -63,8 +64,17 @@ LIMITS = {
 BRITTLE = {"6061_t6": ((0.9, 1.0), (1.7, 1.5), (math.inf, 2.5))}
 LIMITS["mill5"] = {k: v for k, v in LIMITS["mill"].items() if k != "max_setups"}
 LIMITS["millturn"] = {**LIMITS["mill5"], **LIMITS["turn"]}
+# A turned and milled blank with hobbed, shaped, or broached teeth
+LIMITS["gear"] = {**LIMITS["millturn"], "min_module": 0.3, "max_module": 10,  # mm; what common hobs cover
+                  "min_teeth": 17,  # at 20 degrees without profile shift; fewer are undercut
+                  "max_width": 150,  # mm face width, a common small hobbing machine
+                  "cutter": "hob",  # or "shaper"; a ring gear is always shaped
+                  "hob_diameter": 25,  # x module, of the hob that has to run out past the teeth
+                  "shaper_gap": 1.5,  # x module, past the teeth for a shaper's cutter
+                  "max_keyway": 12}  # x width, how long a broached keyway may be
 
-ORDER = ("reach", "cavity", "not-flat", "section", "needs-milling", "sharp-fold", "thickness", "ends", "second-operation",
+ORDER = ("no-teeth", "module", "undercut", "run-out", "face-width",
+         "reach", "cavity", "not-flat", "section", "needs-milling", "sharp-fold", "thickness", "ends", "second-operation",
          "relief", "bend-radius", "one-radius", "flange", "hole-near-bend", "cut-angle", "overhang", "bed-size",
          "sheet-size", "length", "thin-wall", "narrow-slot", "wall", "web", "hole-size", "hole-near-end", "inside-corner",
          "deep-pocket", "deep-hole", "setups", "slender")
@@ -163,6 +173,50 @@ class Face:
         return BRepTopAdaptor_FClass2d(self.shape, 1e-7)
 
     @cached_property
+    def outline(self):
+        """The lines and the arcs around a plane, for `covers`. None when there are other curves, or only a few."""
+        lines, arcs = [], []
+        around = TopExp_Explorer(self.shape, Kind.TopAbs_EDGE)
+        while around.More():
+            edge = TopoDS.Edge(around.Current())
+            curve = BRepAdaptor_Curve2d(edge, self.shape)
+            first, last, kind = curve.FirstParameter(), curve.LastParameter(), curve.GetType()
+            (x0, y0), (x1, y1) = ((p.X(), p.Y()) for p in (curve.Value(first), curve.Value(last)))
+            if edge.Orientation() not in (TopAbs_Orientation.TopAbs_FORWARD, TopAbs_Orientation.TopAbs_REVERSED):
+                return None  # it lies in the face and bounds nothing
+            if kind == Curve.GeomAbs_Line:
+                lines.append((x0, y0, x1, y1))
+            elif kind == Curve.GeomAbs_Circle:
+                circle = curve.Circle()
+                x, y, way = circle.Location().X(), circle.Location().Y(), 1 if circle.IsDirect() else -1
+                arcs.append((x, y, circle.Radius(), math.atan2(y0 - y, x0 - x), way, last - first, y0, y1))
+            else:
+                return None
+            around.Next()
+        return (np.reshape(lines, (-1, 4)).T, np.reshape(arcs, (-1, 8)).T) if len(lines) + len(arcs) > 12 else None
+
+    def covers(self, u, v):
+        """Is a point of the surface in the face or on its edge?
+
+        By counting the edges that a ray along U crosses. The kernel is slow beside an edge of a face with many, so it is
+        only asked about a point on an edge or level with a corner.
+        """
+        if self.plane and self.outline:
+            (x0, y0, x1, y1), (x, y, r, start, way, sweep, ya, yb) = self.outline
+            up = (y0 > v) != (y1 > v)
+            at = [x0[up] + (x1[up] - x0[up]) * (v - y0[up]) / (y1[up] - y0[up])]
+            cut = np.abs(v - y) < r
+            half = np.sqrt(r[cut] ** 2 - (v - y[cut]) ** 2)
+            for side in (half, -half):
+                turn = (np.arctan2(v - y[cut], side) - start[cut]) * way[cut] % (2 * math.pi)
+                at.append((x[cut] + side)[turn < sweep[cut]])
+            at = np.concatenate(at)
+            level = min(np.abs(a - v).min(initial=1) for a in (y0, y1, ya, yb, y + r, y - r))
+            if level > 1e-6 and np.abs(at - u).min(initial=1) > 1e-6:
+                return np.count_nonzero(at > u) % 2 == 1
+        return self.domain.Perform(gp_Pnt2d(u, v)) != TopAbs_State.TopAbs_OUT
+
+    @cached_property
     def placed(self):
         """Origin and three directions of a plane or a cylinder."""
         at = (self.surface.Plane() if self.plane else self.surface.Cylinder()).Position()
@@ -198,7 +252,7 @@ class Face:
                 else:
                     u = self.uv[0] + (math.atan2(at @ y, at @ x) - self.uv[0] + 1e-9) % (2 * math.pi) - 1e-9
                     v = float(at @ z)
-                if self.domain.Perform(gp_Pnt2d(u, v)) != TopAbs_State.TopAbs_OUT:
+                if self.covers(u, v):
                     found.append((w, u, v))
         return found
 
@@ -302,6 +356,7 @@ class Edge:
 class Part:
     def __init__(self, shape):
         self.shape, self.blockers = shape, {}
+        self.cut = frozenset()  # faces that a gear cutter or a broach leaves: no end mill rules for them
         found = submap(shape, Kind.TopAbs_FACE)
         self.faces = [Face(i, TopoDS.Face(f)) for i, f in enumerate(keys(found), 1)]
         self.solid = BRepClass3d_SolidClassifier(shape)
@@ -402,10 +457,12 @@ class Part:
 
     def thin(self, limit):
         plain = [f for f in self.faces if f.plane or f.cylinder]
-        found = {f: hit for f in plain if (hit := self.across(f, -1, limit - 1e-4))}
+        found = {f: hit for f in plain if (hit := self.across(f, -1, limit - 1e-4))
+                 and not {f, hit[1]} <= self.cut}  # a tooth is as thin as its module makes it
         # beside a round hole the sample points can miss the thinnest place: take the exact distance there
         for f, g in self.near_pairs([f for f in plain if f.concave], plain, limit):
-            if frozenset((f.n, g.n)) not in self.touching and (d := self.between(f, g, limit - 1e-4)) and (f not in found or d < found[f][0]):
+            if (frozenset((f.n, g.n)) not in self.touching and not {f, g} <= self.cut
+                    and (d := self.between(f, g, limit - 1e-4)) and (f not in found or d < found[f][0])):
                 found[f] = d, g
         if not found:
             return []
@@ -517,6 +574,114 @@ class Part:
             if (0 < min(away) <= widest / 2 + 1e-6 and np.ptp(away) < 1e-3 and all(abs(np.dot(f.samples[0][1], axis)) < 1e-6 for f in ring)
                     and max(np.ptp(f.points @ axis) for f in ring) <= 2 * away[0] * limit + 0.01
                     and all(self.clear(p, n, s * axis) for f in ring for p, n in f.samples[:1] for s in (1, -1))):
+                found |= ring
+        return found
+
+    def teeth(self, axis, origin, straight=False):
+        """Rows of teeth: the same faces repeated evenly around an axis, or along it for a rack (`straight`).
+
+        Each has its faces, their count, its frame, and the low and high of the radius and of the position along the
+        axis. For a rack these are the height and the position across, and `up` points from the back to the tips.
+        """
+        rows, found = [], []
+        u = perpendicular(axis)
+        frame = np.array([u, cross(axis, u), axis])
+        for f in self.faces:
+            if not f.samples or (not straight and f.cylinder and f.turn > 2 * math.pi - 0.05):
+                continue
+            q = (f.points - origin) @ frame.T
+            if straight:  # `axis` is the way the rack runs
+                along, one, two = q[:, 2], q[:, 0], q[:, 1]
+                box = np.array([one.min(), one.max(), two.min(), two.max()])
+                side = float(np.mean([n @ axis for _, n in f.samples]))
+                at = float(along.min() + along.max()) / 2
+            else:
+                rho = np.hypot(q[:, 0], q[:, 1])
+                if rho.min() < 1e-6:
+                    continue
+                box = np.array([rho.min(), rho.max(), q[:, 2].min(), q[:, 2].max()])
+                side = float(np.mean([n @ unit(cross(axis, p - origin)) for p, n in f.samples]))
+                at = float(np.angle(np.exp(1j * np.arctan2(q[:, 1], q[:, 0])).sum()))
+            sign, area = int(np.sign(side)) if abs(side) > 0.01 else 0, f.area_perimeter[0]
+            for row in rows:
+                kind, way, size, first, members = row
+                if kind == f.kind and way == sign and abs(area - size) < 2e-3 * size and np.abs(box - first).max() < 0.02:
+                    members.append((at, f, abs(side) > 0.4, box))
+                    break
+            else:
+                rows.append([f.kind, sign, area, box, [(at, f, abs(side) > 0.4, box)]])
+        counts = {}
+        for _, way, _, _, members in rows:
+            if len(members) < 5:
+                continue
+            steps = np.diff(sorted(m[0] for m in members))
+            if not straight:
+                places_ = sorted(m[0] for m in members)
+                steps = np.append(steps, places_[0] + 2 * math.pi - places_[-1])
+            pitch = float(np.median(steps))
+            if pitch < 1e-4 or np.abs(steps / pitch - np.round(steps / pitch)).max() > 0.02:
+                continue
+            # a rack is told by its pitch: between its teeth there is one root fewer than teeth
+            count = round(pitch, 2) if straight else round(2 * math.pi / pitch)
+            if straight or count >= 6 and len(members) >= count - 2:  # a hole through the rim may spoil a tooth or two
+                counts.setdefault(count, []).extend((way, m) for m in members)
+        for count, members in counts.items():
+            if straight:
+                count = max(sum(m[1][2] and m[0] == way for m in members) for way in (1, -1))
+                if count < 6:
+                    continue
+            left = {m[1]: (way, m) for way, m in members}
+            links = {}
+            for a, c in self.links:
+                a, c = self.faces[a - 1], self.faces[c - 1]
+                if a in left and c in left:
+                    links.setdefault(a, []).append(c)
+                    links.setdefault(c, []).append(a)
+            seen = set()
+            for first in left:
+                if first in seen:
+                    continue
+                ring, new = {first}, [first]
+                while new:
+                    new = [g for f in new for g in links.get(f, []) if g not in ring and not ring.add(g)]
+                seen |= ring
+                # teeth have flanks both ways, one of each to a tooth: a polygon or a circle of holes does not
+                if any(sum(left[f][1][2] and left[f][0] == way for f in ring) < count - 2 for way in (1, -1)):
+                    continue
+                boxes = np.array([left[f][1][3] for f in ring])
+                low, high = boxes.min(0), boxes.max(0)
+                row = {"faces": ring, "count": count, "axis": axis, "origin": origin, "rack": straight,
+                       "low": low[0], "high": high[1], "ends": (low[2], high[3])}
+                if straight:  # the tips face away from the back, and the height is the range across them
+                    tip = next((f for f in ring if left[f][0] == 0), None)
+                    if tip is None:
+                        continue
+                    two = int(abs(tip.samples[0][1] @ frame[1]) > abs(tip.samples[0][1] @ frame[0]))
+                    row |= {"low": low[2 * two], "high": high[2 * two + 1],
+                            "ends": (low[2 - 2 * two], high[3 - 2 * two])}
+                found.append(row)
+        return found
+
+    def keyseats(self, limit, widest):
+        """The faces of broached keyways: a floor and two parallel sides along a bore, through, up to `widest`."""
+        beside = {}
+        for e in self.edges:
+            for one, other in ((e.a, e.b), (e.b, e.a)):
+                beside.setdefault(one, []).append((other, e.concave))
+        found = set()
+        for floor, near in beside.items():
+            sides = [f for f, concave in near if concave and f.plane and f.samples]
+            if not floor.plane or len(sides) != 2 or not floor.samples:
+                continue
+            (p, n), (q, m), (r, k) = floor.samples[0], sides[0].samples[0], sides[1].samples[0]
+            if np.dot(m, k) > -0.999 or abs(np.dot(n, m)) > 1e-3:
+                continue
+            axis, width = unit(cross(n, m)), abs(float(np.dot(r - q, m)))
+            bores = [[c for c, _ in beside[side] if c.cylinder and c.concave and abs(np.dot(c.axis, axis)) > 0.9999
+                      and np.dot(c.origin - p, n) > 0] for side in sides]
+            ring = {floor, *sides}
+            if (width <= widest and all(bores) and max(np.ptp(f.points @ axis) for f in ring) <= limit * width + 0.01
+                    and all(self.clear(p, n, s * axis) for s in (1, -1))):
                 found |= ring
         return found
 
@@ -1136,7 +1301,7 @@ def mill(part, five, lim):
     seen = {}
 
     clear = part.clear
-    exempt = part.threads | part.grooves
+    exempt = part.threads | part.grooves | part.cut
     broached = part.broached(lim["max_broach"], lim["max_broach_width"])
 
     def reach():
@@ -1232,7 +1397,7 @@ def mill(part, five, lim):
     def pockets():
         deep = []
         for f in part.faces:
-            if not f.concave or f in part.drilled:
+            if not f.concave or f in part.drilled or f in part.cut:
                 continue
             depth = np.ptp(f.points @ f.axis)
             reachable = 2 * f.radius * lim["max_depth"]
@@ -1263,8 +1428,8 @@ def drills(part, lim):
 
 # Turned parts
 
-def turn(part, lim, milled=False):
-    """`milled`: on a lathe that also mills, or in two operations. Then the other faces have to suit an end mill."""
+def main_axis(part):
+    """((axis, origin) of the line that most of the surface turns around, or None, and whether a face turns around one)."""
     def on(f, axis, origin):
         if f.plane:
             return abs(np.dot(f.samples[0][1], axis)) > 0.9999
@@ -1272,13 +1437,25 @@ def turn(part, lim, milled=False):
             return False
         return f.axis is None or abs(np.dot(f.axis, axis)) > 0.9999
 
-    lines = [(f.axis, f.origin) for f in part.faces if f.axis is not None]
-    best = max(lines, key=lambda line: sum(f.area_perimeter[0] for f in part.faces if on(f, *line)), default=None)
+    lines = {}  # one of each line: a gear has hundreds of faces on the same one
+    for f in part.faces:
+        if f.axis is not None:
+            way = f.axis if f.axis[np.argmax(np.abs(f.axis) > 1e-6)] > 0 else -f.axis
+            foot = f.origin - way * np.dot(f.origin, way)
+            lines.setdefault(tuple(np.round([*way, *foot], 4) + 0.0), (f.axis, f.origin))
+    best = max(lines.values(), key=lambda line: sum(f.area_perimeter[0] for f in part.faces if on(f, *line)),
+               default=None)
+    return best, on
+
+
+def turn(part, lim, milled=False):
+    """`milled`: on a lathe that also mills, or in two operations. Then the other faces have to suit an end mill."""
+    best, on = main_axis(part)
 
     rest = [f.n for f in part.faces if f not in part.threads and (not best or not on(f, *best))]
     if best:  # the wall of a notch is square to the axis like a turned shoulder, and it borders on what is milled
         milled_too = {f.n for e in part.edges if e.concave or e.smooth for f, g in ((e.a, e.b), (e.b, e.a))
-                      if f.plane and f.n not in rest and g.n in rest}
+                      if f.plane and f.n not in rest and g.n in rest and g not in part.cut}
         rest += sorted(milled_too)
 
     def milling():
@@ -1323,6 +1500,121 @@ def turn(part, lim, milled=False):
 
     others = [of_rest(rule) for rule in mill(part, True, lim)[:-2]] if milled else [milling]  # the last two come below
     return [*others, cavity, slender, lambda: part.thin(lim["min_wall"]), lambda: drills(part, lim)]
+
+
+# Gears: a blank as for millturn, with teeth that a hob, a shaper, or a broach cuts
+
+def gear(part, lim):
+    best = main_axis(part)[0]
+    if best:
+        axis, origin = best
+    else:  # a helical gear without a bore has only its two flat ends to tell the axis
+        face = max((f for f in part.faces if f.plane and f.samples), key=lambda f: f.area_perimeter[0])
+        axis, origin = face.samples[0][1], np.array(properties(face.shape, BRepGProp.SurfaceProperties_s)[1])
+    found = part.teeth(axis, origin)
+    if not found:  # a rack: its teeth repeat along a straight line
+        for direction in part.frame:
+            if found := part.teeth(direction, np.zeros(3), straight=True):
+                break
+    part.cut = frozenset().union(*(row["faces"] for row in found))
+    if found:
+        part.cut |= part.keyseats(lim["max_keyway"], lim["max_broach_width"])
+
+    def ends(row):
+        """+1 or -1 where the teeth are, and whether material lies outside them."""
+        low, high = row["low"], row["high"]
+        u = perpendicular(row["axis"])
+        v = cross(row["axis"], u)
+        middle = row["origin"] + row["axis"] * np.mean(row["ends"])
+        around_ = [u * math.cos(a) + v * math.sin(a) for a in np.linspace(0, 2 * math.pi, 37)[:-1]]
+        internal = all(part.inside(middle + d * (high + 0.05)) for d in around_[::6]) \
+            and not any(part.inside(middle + d * (low - 0.05)) for d in around_[::6])
+        return internal, around_
+
+    def no_teeth():
+        if found:
+            return []
+        return [finding("no-teeth", "No ring or row of teeth was found. Give the part its teeth, or choose the "
+                        "process millturn.", [f.n for f in part.faces])]
+
+    def teeth():
+        result = []
+        for row in found:
+            faces = [f.n for f in row["faces"]]
+            depth = row["high"] - row["low"]
+            module = depth / 2.25  # the standard tooth: 1 above the pitch line and 1.25 below
+            width = row["ends"][1] - row["ends"][0]
+            if not lim["min_module"] * 0.98 <= module <= lim["max_module"] * 1.02:
+                result.append(finding("module", f"The teeth have a module of about {fmt(module)} and common cutters "
+                                      f"cover {fmt(lim['min_module'])} to {fmt(lim['max_module'])}. Change the module.",
+                                      faces))
+            if width > lim["max_width"] + 0.01:
+                result.append(finding("face-width", f"The teeth are {fmt(width)} mm wide and the limit is "
+                                      f"{fmt(lim['max_width'])} mm. Make them narrower.", faces))
+            if row["rack"]:
+                continue
+            internal, around_ = ends(row)
+            if not internal and (need := undercut(row, module, lim)):
+                result.append(finding("undercut", f"A gear with {row['count']} teeth is undercut at the roots, which "
+                                      f"weakens them. Use {need} teeth or more, or a positive profile shift.", faces))
+            result += run_out(row, module, internal, around_, faces)
+        return result
+
+    def undercut(row, module, lim):
+        """The least number of teeth without undercut, if this row has fewer; from the involute of its flanks."""
+        axis, origin = row["axis"], row["origin"]
+        samples = []
+        for f in sorted(row["faces"], key=lambda f: f.n)[:48]:  # every tooth is the same: a few are enough
+            for p, n in f.samples:
+                q = p - origin - axis * np.dot(p - origin, axis)
+                flat_ = n - axis * np.dot(n, axis)
+                rho, length = np.linalg.norm(q), np.linalg.norm(flat_)
+                if length > 0.5 and abs(np.dot(flat_, unit(cross(axis, q)))) > 0.4 * length:
+                    samples.append((rho, abs(float(np.dot(cross(q, flat_ / length), axis))),
+                                    math.atan2(abs(float(np.dot(n, axis))), length)))
+        z, tip = row["count"], row["high"]
+        base_helix, helix = float(np.median([s[2] for s in samples])), 0.0
+        for _ in range(4):
+            r = module * z / (2 * math.cos(helix))
+            near = sorted(samples, key=lambda s: abs(s[0] - r))[:max(len(samples) // 8, 8)]
+            cosine = min(float(np.median([s[1] for s in near])) / r, 1)
+            helix = math.atan(math.tan(base_helix) / cosine)
+        angle = math.acos(cosine)  # the pressure angle across the axis
+        normal = math.degrees(math.atan(math.tan(angle) * math.cos(helix)))
+        shift = tip / module - z / (2 * math.cos(helix)) - 1
+        if not (10 <= normal <= 32 and -1.5 <= shift <= 1.5):
+            return None  # not an involute that this can read
+        need = lim["min_teeth"] * (1 - shift) * math.cos(helix) * (math.sin(math.radians(20)) / math.sin(angle)) ** 2
+        return math.ceil(need - 0.5) if z < need - 0.5 else None
+
+    def run_out(row, module, internal, around_, faces):
+        """Is there room past the teeth, on both ends, for the cutter to leave them?"""
+        shaped = internal or lim["cutter"] == "shaper"
+        if not shaped and lim["cutter"] != "hob":
+            raise ValueError(f"The cutter is {lim['cutter']!r}: use \"hob\" or \"shaper\".")
+        depth = row["high"] - row["low"]
+        shaper = lim["shaper_gap"] * module
+        need = shaper if shaped else math.sqrt(depth * max(lim["hob_diameter"] * module - depth, depth))
+        radius = row["high"] - depth / 4 if internal else row["low"] + depth / 4
+        least = math.inf
+        for end, way in zip(row["ends"], (-1, 1)):
+            d = way * row["axis"]
+            for out in around_:
+                p = row["origin"] + row["axis"] * (end + way * 1e-3) + out * radius
+                if part.inside(p):
+                    least = 0
+                elif hit := part.ray(p, d, need):
+                    least = min(least, hit[0] + 1e-3)
+        if least >= need - 0.01:
+            return []
+        other = "" if shaped else f" A shop with a shaper needs only {fmt(shaper)} mm: set the limit cutter to shaper."
+        return [finding("run-out", f"A shoulder or a larger row of teeth is {fmt(least)} mm past the end of the teeth, "
+                        f"and the {'shaper' if shaped else 'hob'} needs {fmt(need)} mm to run out. Leave that gap."
+                        f"{other}", faces)]
+
+    if found and found[0]["rack"]:
+        return [no_teeth, teeth, *mill(part, True, lim)]
+    return [no_teeth, teeth, *turn(part, lim, milled=True)]
 
 
 # 3D printed parts
@@ -1425,6 +1717,8 @@ def check(shape, process, limits=None, material=None):
             rules = mill(part, process == "mill5", lim)
         elif process == "millturn":
             rules = turn(part, lim, milled=True)
+        elif process == "gear":
+            rules = gear(part, lim)
         else:
             if process == "bend" and "min_radius" not in (limits or {}):
                 lim["min_radius"] = next((rows for alloy, rows in BRITTLE.items() if alloy in (material or "")), lim["min_radius"])

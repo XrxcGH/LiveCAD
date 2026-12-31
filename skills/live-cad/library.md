@@ -17,6 +17,24 @@ Bent sheet metal parts for build123d scripts, with their flat pattern. Millimete
 - `Panel(sheet, outline, in_space, in_flat)`: A flat area of the part, in its own x and y. In a flange, y = 0 is the bend and "top" is away from it.
   - `.flange(edge, length=None, angle=90, up=True, start=0, end=0, outline=None)`: Bend a flange off an edge ("left", "right", "top", "bottom" or an Edge of the outline). The edge is the tangent line where the bend starts, so a 90 degree flange adds radius + thickness beyond it. length is the flat length after the bend. start and end are left free at the ends of the edge; start is the end with the smaller x (then y). An outline replaces length: x runs along the edge from the middle of that span, to the right as seen looking out over the edge, and y away from the bend. The bend is as wide as the outline's edge on y = 0.
 
+## bought
+
+Light stand-ins for bought parts: ball bearings, retaining rings, and dowel pins. Millimeters and degrees.
+
+Bearing sizes follow ISO 15 (radial) and ISO 104 (thrust), with common miniature, inch, and flanged ones; rings
+follow DIN 471 (shafts) and DIN 472 (bores). The numbers were checked against makers' tables. Every part is one
+solid on the Z axis with `label`, `material`, and `process = "bought"`. What is inside a bearing, and the width and
+lugs of a ring, are drawn simply. Parallel keys are in bd_warehouse: `ShaftKey(shaft_diameter, length)`.
+
+- `bearing(name, closed=True)`: A ball bearing centered on the origin. `closed` has shields; open shows the balls, as one faceted ring. Corner radii are drawn as chamfers of that size. "6004", "608", "R8", "F688" (flanged: the flange is flush with the -Z face), "51104" (thrust: two washers, `closed` changes nothing).
+- `bearing_size(name, closed=True)`: (bore, outer diameter, width) of a bearing in mm; a few are narrower when open (`closed=False`).
+- `bearings(bore=None, outer=None)`: Names of the bearings there are, of that bore and outer diameter if given.
+- `shaft_ring(d)`: DIN 471 ring as it sits in its groove on a shaft of `d` mm, centered on its thickness.
+- `bore_ring(D)`: DIN 472 ring as it sits in its groove in a bore of `D` mm, centered on its thickness.
+- `shaft_groove(d)`: Cutter for the groove of `shaft_ring(d)`, centered on z = 0: move both to the same place.
+- `bore_groove(D)`: Cutter for the groove of `bore_ring(D)`, centered on z = 0: move both to the same place.
+- `dowel_pin(d, length)`: ISO 8734 hardened dowel pin (m6, drawn at `d`) with small chamfers, from z = -length/2 to length/2.
+
 ## stock
 
 Plates and tubes that a shop can cut. Millimeters and degrees.
@@ -53,6 +71,20 @@ A cutter starts at Z=0 and goes down into the part: move it to the face, then su
 - `shaft(steps, chamfer=0.5, undercuts=False)`: Turned shaft from Z=0 up: `steps` is [(diameter, length), ...].
 - `groove(diameter, width, depth, z)`: Ring cutter from `z` to `z + width` on a shaft. For DIN 471 rings, bd_warehouse has RetainingRingGroove.
 - `keyway(width, depth, length, diameter, z)`: Keyseat cutter with round ends on the +X side of a shaft, `length` overall from `z` up. For DIN 6885 sizes, bd_warehouse has Keyway(ShaftKey(diameter, length)).
+
+## gears
+
+Involute gears for hobbing, shaping, or broaching. Millimeters and degrees.
+
+A gear lies from Z=0 to its width, its axis on Z, with a tooth centered on +X. A positive helix angle is a right
+hand; with a helix, the module and the pressure angle are those of the cutter. `backlash` thins each tooth by that
+much on the pitch circle. Each gear is one solid with the process "gear": give it a label and a material.
+
+- `spur(module, teeth, width, bore=0, pressure_angle=20, shift=0, helix=0, backlash=0, hub=None, keyway=None)`: External gear. `shift` is the profile shift x module; under 17 teeth at 0 shift are undercut, as hobbed. `hub` is (diameter, length) on the +Z face. `keyway` is (width, depth into the hub from the bore), on +X, to be broached: DIN 6885 has the sizes.
+- `ring(module, teeth, width, outer=None, pressure_angle=20, shift=0, helix=0, backlash=0)`: Ring gear, teeth inside, to be shaped or broached; a space is centered on +X. `outer` is the outside diameter.
+- `rack(module, teeth, width, height=None, pressure_angle=20, helix=0, backlash=0)`: Straight rack along +X from 0, pitch line on Y=0, teeth toward +Y, `height` from the back to the tips. A gear meshes with its axis at (n x pitch, pitch radius + shift x module), turned -90 degrees; the pitch is pi x module / cos(helix). With a helix the ends run along the teeth.
+- `pair(a, b)`: (center distance, angle) for gear `a` as built and `b`, a gear or a ring: move `b` to X = distance, or to X = -distance for a ring, and turn it by the angle about its own axis. No backlash but that of the teeth.
+- `contact(a, b)`: (contact ratio, warnings) of pinion `a` with a gear, a ring, or a rack `b`, at the distance of `pair`. A warning says that the ratio is under 1.2 or that the pair interferes.
 
 ## printing
 
@@ -166,3 +198,29 @@ random number is not noticed. What it does besides returning (printing, appendin
 again. Results stay in memory and, when LIVE_CAD_KEEP names a folder, on disk.
 
 - `kept(function)`: Call `function` again only when something it depends on has changed. See the module's docstring.
+
+## bd_warehouse
+
+Standard parts, millimeters. They count as bought. Cut their holes with `bore` and `tapped` of `machining`.
+
+- `bd_warehouse.fastener`, all with `(size, length, fastener_type)`:
+  - `SocketHeadCapScrew`: "asme_b18.3" #0-80 to 1-14; "iso4762" M1.6-0.35 to M64-6
+  - `ButtonHeadScrew`: "iso7380_1" M3-0.5 to M16-2
+  - `CounterSunkScrew`: "iso10642" M3-0.5 to M24-3; "iso14581" M2-0.4 to M10-1.5; "iso14582" M3-0.5 to M10-1.5; "iso2009" M1-0.25 to M20-2.5; "iso7046" M1.6-0.35 to M10-1.5
+  - `HexHeadScrew`: "din931" M1.6-0.35 to M36-4; "iso4014" M1.6-0.35 to M64-6; "iso4017" M1.6-0.35 to M64-6
+  - `PanHeadScrew`: "asme_b_18.6.3" #3-48 to 3/8-16; "iso14583" M2-0.4 to M10-1.5; "iso1580" M1.6-0.35 to M10-1.5
+  - `SetScrew`: "iso4026" M1.4-0.3 to M24-3
+  - `ShoulderScrew`: "iso7379" M5-0.8 to M20-2.5
+- `bd_warehouse.fastener`, all with `(size, fastener_type)`:
+  - `HexNut`: "iso4032" M1.6-0.35 to M64-6; "iso4033" M5-0.8 to M36-4; "iso4035" M1.6-0.35 to M52-5
+  - `HexNutWithFlange`: "din1665" M5-0.8 to M20-1.5
+  - `SquareNut`: "din557" M5-0.8 to M16-2
+  - `HeatSetNut`: "AE-SamZhihui" M1.4-0.3-H1.5-D2.3 to M6-1-H11-D8; "CNCKitchen" M2-0.4-3 to M4-0.7-4; "Hilitchi" M2-0.4-6 to M6-1-12; "McMaster-Carr" M2-0.4-Short to M5-0.8-Standard; "ruthex" M2-0.4-4 to M6-1-6.8
+  - `PlainWasher`: "iso7089" M1.6 to M36; "iso7091" M1.6 to M64; "iso7093" M2.5 to M36; "iso7094" M5 to M36
+  - `ChamferedWasher`: "iso7090" M5 to M160
+- `bd_warehouse.bearing`, all with `(size)`:
+  - `SingleRowDeepGrooveBallBearing`: M3-10-4 M4-9-2.5 M4-11-4 M4-12-4 M4-13-5 M4-16-5 M5-11-3 M5-13-4 M5-16-5 M5-19-6 M6-13-3.5 M6-15-5 M6-19-6 M7-14-3.5 M7-17-5 M7-19-6 M7-22-7 M8-16-4 M8-19-6 M8-22-7 M8-24-8 M9-17-4 M9-20-6 M9-24-7 M9-26-8 M10-19-5 M10-22-6 M10-26-8 M10-28-8 M10-30-9 M10-35-11
+  - `SingleRowAngularContactBallBearing`: M10-30-9 M12-32-10 M12-37-12 M15-35-11 M15-42-13 M17-40-12 M17-47-14 M20-52-15 M25-62-17
+- `bd_warehouse.shaft_key`: `ShaftKey(shaft_diameter, length)`, `Keyway(key, keyway_type="shaft" or "hub", fit="Loose", "Sliding", or "Tight")`.
+- `bd_warehouse.retaining_ring`: `ExternalSnapRing("10")` for a 10 mm shaft and `InternalSnapRing("26")` for a 26 mm bore, `RetainingRingGroove(ring)`. A ring is drawn as it is before it is fitted.
+- `bd_warehouse.sprocket`: `Sprocket(num_teeth, chain_pitch=12.7, roller_diameter=7.9375, thickness=2.1336, bore_diameter=0)`.

@@ -9,7 +9,9 @@ This version takes Live CAD from a window that shows a model to one that also ch
 ### New
 
 - **Checks after every build.** The Checks panel lists parts that cut into each other or touch nothing, what a shop could not make, what collides when a joint moves, and the stress in parts with a strength study. Select a finding to see its faces.
-- **Parts that can be made.** Modules for bent sheet metal, plates, tubes, milled, turned, and printed parts, joints, wiring, strength, and lightening. A part says how it is made, also when it is turned and then milled.
+- **Parts that can be made.** Modules for bent sheet metal, plates, tubes, gears, milled, turned, and printed parts, joints, wiring, strength, and lightening. A part says how it is made, also when it is turned and then milled.
+- **Gears that can be cut.** Spur, helical, ring, and rack, with the tooth form a hob leaves, the center distance of a pair, and its contact ratio. The checks look for undercut teeth and for room where the cutter runs out.
+- **Standard bearings and rings.** Ball bearings up to a 50 mm bore, retaining rings with their grooves, and dowel pins, in sizes checked against makers' tables.
 - **Joints.** Hinges, slides, and gears or belts that follow them, each with a slider in the Motion panel.
 - **Simulation by real physics.** Motors from their data sheets, gears, friction, loads, contact, and your own control code. A run plays in the window and can end a video.
 - **Engineering drawings as PDF.** The assembly with balloons and a parts list, and a dimensioned sheet for each part that is made.
@@ -22,14 +24,19 @@ This version takes Live CAD from a window that shows a model to one that also ch
 
 - Each model has its own window and its own history.
 - A part keeps its shape until its own source changes, so edits of a large model are faster.
-- Printed parts are exported with their best side up, on the bed.
+- With one file for each part, printed parts are exported as STL and 3MF with their best side up, on the bed.
+- The overlap and motion checks take less time on large machines and on gears.
+- A wrong material name is answered with the names that fit.
+- A long name in the parts list no longer hides how many there are.
+- **Clear history** also deletes the shapes, drawings, and results that were kept for speed.
 - A job that needs too much memory stops and says so.
 
 ### Not tested
 
 - The drawings, flat patterns, and sheet layouts have not been used in a real shop or a CAM program. Check them before you cut.
+- The limits for cutting gears, such as the size of the hob, are usual values and not those of your shop. Set yours in `shop.json`.
 - The strength results are compared with formulas, not with parts that were loaded until they failed.
-- The simulation does not run on Macs with an Intel processor.
+- The simulation does not run on Macs with an Intel processor, and strength studies do not run on Linux with an ARM processor.
 
 ## 0.1.0
 

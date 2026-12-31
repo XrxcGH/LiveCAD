@@ -104,7 +104,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `POST /api/simulate` | `{ "code": "...", "seconds": 3, "wait": 60 }` | Runs the shown build by real physics, then answers the state, see Simulation. It takes the place of one that still runs. |
 | `GET /api/simulation?id=ID` | | How everything moved, see Simulation. |
 | `POST /api/export` | `{ "path", "refs"?, "each"?, "format"?, "sheets"?, "overwrite"? }` | Writes a file, see Exporting. |
-| `GET /api/export?format=step&ref=..` | | The same as a download. `ref` may repeat; none means everything. With `each=1`, one `.zip` with a file per different part, named as `each` names them. |
+| `GET /api/export?format=step&ref=..` | | The same as a download. `ref` may repeat; none means everything. With `each=1`, one `.zip` with a file per different part, named as `each` names them, and with `sheets=1` as well, a file per stock sheet. The header `X-Left` names what a file lacks. |
 | `POST /api/activity` | `{ "text", "kind"?, "refs"?, "ok"?, "by"? }` | Adds a line to the activity, answers it. |
 | `GET /api/history` | | What playback and films need, see History. |
 | `POST /api/history/clear` | `{}` | Deletes every kept build but `shown` and `previous`, the recorded activity and view changes, and the project record. |
@@ -148,7 +148,7 @@ The server keeps every build, so that the page can play back how the model came 
 | `view(**keys)`, `look(refs, **keys)` | What `/api/view` and `/api/look` do, applied when the code ends without an error |
 | everything in `build123d` | |
 
-It answers `{ "output": "what it printed, last 20,000 characters", "error": null, "seconds": 0.1 }`. `error` is null or a string. When another build is shown by the time the code ends, changes that name a face or edge are not applied, because it may be numbered differently, and `error` says to run it again. A last line that is an expression is printed. Changing a shape there changes nothing in the model.
+It answers `{ "output": "what it printed, at most 8,000 characters", "error": null, "seconds": 0.1 }`. Of more output, the middle is left out, and a note says so. `error` is null or a string. When another build is shown by the time the code ends, changes that name a face or edge are not applied, because it may be numbered differently, and `error` says to run it again. A last line that is an expression is printed. Changing a shape there changes nothing in the model.
 
 ### Joints
 
@@ -189,7 +189,7 @@ A script says on the part itself how it is made and loaded. Set these last: a bo
 
 | Attribute | Value |
 | --- | --- |
-| `part.process` | `laser`, `waterjet`, `router`, `bend`, `tube`, `mill`, `mill5`, `turn`, `millturn`, `print`, `bought`, or `wire`. Without it a part is not checked for making, and the last two never are. |
+| `part.process` | `laser`, `waterjet`, `router`, `bend`, `tube`, `mill`, `mill5`, `turn`, `millturn`, `gear` (turned and milled, with cut teeth), `print`, `bought`, or `wire`. Without it a part is not checked for making, and the last two never are. |
 | `part.k` | The K-factor of a bent part, for its flat pattern, 0.44 when it sets none. `library/sheet_metal.py` sets it. |
 | `part.wire` | From `library/wiring.py`: name, gauge, color, ends, and cut length, for the cut list. |
 | `part.study` | From `strength.study(...)` in `library/`. Solved by `server/strength.py`, in a process of its own. |
@@ -201,7 +201,7 @@ They stand in `model.json` as `process` and `study`. An assembly that is `bought
 
 ### Exporting
 
-`path` is absolute, and its ending gives the format: `.step`, `.stl`, `.3mf`, `.glb`, `.brep`, `.dxf`, `.csv`, or `.pdf`. A `.dxf` is the flat pattern of one part whose process starts from a sheet, in mm, with the layers `CUT`, `BEND`, and `MARK`. A `.csv` is the cut list: what to make, buy, and wire. A `.pdf` holds the drawings, see Drawings. With `each`, `path` is a folder, `format` is needed, and every different part becomes one file. Printed parts go into those `.stl` and `.3mf` files as they lie on the printer: on the side that leaves the least hanging, on z = 0, in the middle. With `sheets` as well, and the format `dxf`, all flat parts are laid out on stock sheets, for each process, material, and thickness, and every sheet becomes one file, with its outline on the layer `SHEET`. The size of a sheet is the `sheet` of the process, which `shop.json` can set. Parts keep 5 mm, their thickness, or two cutters between them, whichever is most, and 10 mm to the border. Each of those files also says how much of the sheet is `used`, and `left` names what does not fit on one. The answer is `{ "files": [ { "path", "refs", "count", "size" } ], "left": [text] }`, where `left` names what a drawing lacks and why. A file that exists answers 400 without `overwrite`.
+`path` is absolute, and its ending gives the format: `.step`, `.stl`, `.3mf`, `.glb`, `.brep`, `.dxf`, `.csv`, or `.pdf`. A `.dxf` is the flat pattern of one part whose process starts from a sheet, in mm, with the layers `CUT`, `BEND`, and `MARK`. A `.csv` is the cut list: what to make, buy, and wire. A `.pdf` holds the drawings, see Drawings. With `each`, `path` is a folder, `format` is needed, and every different part becomes one file. Printed parts go into those `.stl` and `.3mf` files as they lie on the printer: on the side that leaves the least hanging, on z = 0, in the middle. With `sheets` as well, and the format `dxf`, all flat parts are laid out on stock sheets, for each process, material, and thickness, and every sheet becomes one file, with its outline on the layer `SHEET`. The size of a sheet is the `sheet` of the process, which `shop.json` can set. Parts keep 5 mm, their thickness, or two cutters between them, whichever is most, and 10 mm to the border. Each of those files also says how much of the sheet is `used`, `left` names what does not fit on one, and `old` the sheets of an earlier layout that still lie in the folder. The answer is `{ "files": [ { "path", "refs", "count", "size" } ], "left": [text] }`, where `left` names what a drawing lacks and why. A file that exists answers 400 without `overwrite`.
 
 ### Drawings
 

@@ -50,7 +50,7 @@ The labels are what the person reads in the tree, the parts list, the drawings, 
 
 ## Make it so that it can be made
 
-Set `part.process` on every part, last, with its label and material: a boolean, a fillet, or a mirror gives a new shape without them. It is `laser`, `waterjet`, `router`, `bend`, `tube`, `mill`, `mill5`, `turn`, `millturn`, `print`, or `bought`. After each build the window checks by itself whether the part can be made that way, and what is wrong shows in its Checks panel.
+Set `part.process` on every part, last, with its label and material: a boolean, a fillet, or a mirror gives a new shape without them. It is `laser`, `waterjet`, `router`, `bend`, `tube`, `mill`, `mill5`, `turn`, `millturn`, `gear` (teeth that are hobbed, shaped, or broached), `print`, or `bought`. After each build the window checks by itself whether the part can be made that way, and what is wrong shows in its Checks panel.
 
 Build with the modules below. They come with the plugin, a script imports them by name, and they make shapes that the process can make. Read [library.md](library.md) once before the first part: it lists every function with its arguments.
 
@@ -59,12 +59,14 @@ Build with the modules below. They come with the plugin, a script imports them b
 | Bent sheet metal | `sheet_metal`: panels and flanges with bends and reliefs |
 | Plates and tubes | `stock`: rounded inside corners, truss and isogrid pockets, gussets, box and round tube, miters, copes |
 | Milled and turned parts | `machining`: pockets a cutter can reach, bores with ISO fits, tapped holes, shafts, grooves, keyways |
+| Gears you make | `gears`: spur, helical, ring, and rack, the center distance of a pair, its contact ratio |
 | Printed parts | `printing`: teardrop holes, insert bosses, clearances, bridged counterbores |
 | Less weight | `lighten`: plate, tube, and pocket patterns sized by their loads |
 | Loads | `strength`: a stress study on a part |
 | What moves | `motion`: hinges, slides, and joints that follow others, such as gears, belts, and racks |
 | Wires and cables | `wiring`: routes with real bends, harnesses, cut lengths |
-| Screws, bearings, gears, keys, rings, sprockets | `bd_warehouse`: `fastener`, `bearing`, `gear`, `shaft_key`, `retaining_ring`, `bushing`, `sprocket` |
+| Ball bearings, retaining rings, dowel pins | `bought`: sizes by name or bore, rings as they sit, and the grooves for them |
+| Screws, nuts, washers, keys, bushings, sprockets | `bd_warehouse`: `fastener`, `shaft_key`, `bushing`, `sprocket` |
 
 - The limits of the person's own shop go into `shop.json` beside the model, such as `{"laser": {"max_thickness": 10}}`.
 - A turned shaft with a keyway, a hexagon, or a cross hole needs milling too: its process is `millturn`, not `turn`.
@@ -213,7 +215,7 @@ What the person selects, moves, or notes arrives with their next message, and in
 - Call `check` after each sub-assembly and at the end. It lists a finding in full once, and later only what is new. It answers with the parts that cut into each other or touch nothing, the parts that cannot be made as they are, and the stress studies. Do not write such checks yourself. Fix what it finds, or say why it is meant to be so.
 - Give the parts that carry the load a study, with the real loads and where they come from. A study is of one part, fixed and loaded by hand, and says nothing about buckling or fatigue.
 - Measure the rest with `run`: clearances of moving parts, hole spacing, and what the requirements ask for. Move a mechanism through its positions there.
-- For standard parts use `bd_warehouse`, not a shape of your own. Do not download parts from a supplier's site for the person: many suppliers do not allow it. Ask them for the file.
+- For standard parts use `bought` and `bd_warehouse`, not a shape of your own. Do not download parts from a supplier's site for the person: many suppliers do not allow it. Ask them for the file.
 - Say what you did not check.
 
 Only open a script you wrote or have read, because opening it runs it.

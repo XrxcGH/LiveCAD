@@ -142,7 +142,7 @@ def gear(label, module, teeth, width, holes, material, spokes=0, window=0, web=N
     if web:
         with SkipClean():  # cleaning hundreds of tooth faces takes seconds and changes nothing
             body -= [rod(rim, 0, (width - web) / 2), rod(rim, (width + web) / 2, width)]
-    return named(body, label, material)
+    return named(body, label, material, "gear")
 
 
 def ball_bearing(catalog, label):
