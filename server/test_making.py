@@ -247,7 +247,7 @@ class Making(unittest.TestCase):
         outline = b.Wire([edge for turn in b.PolarLocations(0, 20) * tooth for edge in turn.edges()])
         gear = b.Rot(90, 0, 0) * b.Pos(30, 7, 3) * b.Solid.extrude(b.Face(outline, [b.Wire.make_circle(4)]), (0, 0, 8))
         self.assertGreater(len(gear.faces()), 200)
-        self.check(gear, "gear")
+        self.assert_rules(gear, "gear", [])
 
     def test_gear_without_teeth(self):
         for part in (rod(0, 0, 0, 10, 10), b.extrude(b.RegularPolygon(10, 6), 5) - rod(0, 0, -1, 3, 9),

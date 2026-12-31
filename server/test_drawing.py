@@ -607,7 +607,7 @@ class Ladder(Check):
         self.assertAlmostEqual(root, 54, delta=0.05)  # the flat flanks' chords dip a hair inside the circle
         self.assertAlmostEqual(outside, 60, delta=0.05)
         self.assertEqual(holes(sheet), {10.0: 1})
-        self.assertIn("KEYWAY 3 WIDE", texts)
+        self.assertIn("KEYWAY 3 WIDE, 11.4 OVER BORE", texts)
         self.assertEqual(values(sheet, "ordinate"), [])
         self.assert_clean(sheet)
 
