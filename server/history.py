@@ -13,8 +13,15 @@ NUMBERED = re.compile(r"^[A-Z][A-Z0-9]{1,5}-\d{2,5}\s+")  # the part number befo
 PUBLIC = ("id", "time", "path", "name", "seconds", "summary", "change", "mass")
 
 
-def lock(folder):
-    """A handle that holds the folder until this process ends, or None when another holds it."""
+def lock(folder, wait=0):
+    """A handle that holds the folder until this process ends, or None when another still holds it after `wait` s."""
+    deadline = time.monotonic() + wait
+    while not (handle := try_lock(folder)) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    return handle
+
+
+def try_lock(folder):
     handle = open(folder / "lock", "a+b")
     try:
         if os.name == "nt":
@@ -60,13 +67,21 @@ def add_line(path, record):
         print(f"could not write {path}: {e}", file=sys.stderr)
 
 
+def mesh_names(file):
+    return {p["mesh"] for p in json.loads(file.read_bytes())["parts"]}
+
+
 def read_entry(folder):
     """The history entry of a kept build, or None when it is damaged or half written."""
     try:
         entry = json.loads((folder / "entry.json").read_bytes())
-        meshes = {p["mesh"] for p in json.loads((folder / "model.json").read_bytes())["parts"]}
-        if (folder / "diff.json").exists():
-            meshes |= {p["mesh"] for p in json.loads((folder / "diff.json").read_bytes())["parts"]}
+        meshes = mesh_names(folder / "model.json")
+        try:
+            meshes |= mesh_names(folder / "diff.json")
+        except OSError:
+            pass  # none was made, or it is held
+        except (ValueError, KeyError, TypeError, RecursionError):
+            (folder / "diff.json").unlink(missing_ok=True)  # the next request makes it again
         if folder.name != f"b{int(entry['id'])}" or not all(k in entry for k in (*PUBLIC, "previous")):
             return None
         return {**entry, "meshes": meshes}
@@ -78,15 +93,15 @@ def facts(part, mesh):
     return [mesh["volume"], mesh["area"], *part["center"], *part["bbox"][0], *part["bbox"][1]]
 
 
-def placed_faces(part, mesh):
-    """The faces where they are, in an order that does not depend on how the shape was made."""
+def placed(part, mesh, table="faces"):
+    """The faces or edges where they are, in an order that does not depend on how the shape was made."""
     m = part["matrix"] or [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
 
     def turn(v, move):
         return [m[row] * v[0] + m[row + 4] * v[1] + m[row + 8] * v[2] + move * m[row + 12] for row in range(3)]
 
-    found = [(f["type"], [f["area"], *turn(f["center"], 1), *(turn(f["normal"], 0) if f["normal"] else ()),
-                          f["radius"] or 0]) for f in mesh["faces"]]
+    found = [(f["type"], [f["area" if table == "faces" else "length"], *turn(f["center"], 1),
+                          *(turn(f["normal"], 0) if f.get("normal") else ()), f["radius"] or 0]) for f in mesh[table]]
     return sorted(found, key=lambda f: (f[0], [round(v, 4) for v in f[1]]))
 
 
@@ -102,24 +117,28 @@ def compare(old, new, mesh):
         if (a["mesh"], a["matrix"]) == (b["mesh"], b["matrix"]):
             return False
         # A moved hole keeps volume, area, center and box: only the faces show it.
-        x, y = placed_faces(a, meshes[0]), placed_faces(b, meshes[1])
-        return len(x) != len(y) or any(
-            p[0] != q[0] or len(p[1]) != len(q[1]) or any(abs(i - j) > 1e-3 for i, j in zip(p[1], q[1]))
-            for p, q in zip(x, y))
+        # A sheet's hole moves no face, only edges. A solid's edges also tell how it was made, so they are not asked.
+        for table in ("faces",) if meshes[0]["volume"] else ("faces", "edges"):
+            x, y = placed(a, meshes[0], table), placed(b, meshes[1], table)
+            if len(x) != len(y) or any(
+                    p[0] != q[0] or len(p[1]) != len(q[1]) or any(abs(i - j) > 1e-3 for i, j in zip(p[1], q[1]))
+                    for p, q in zip(x, y)):
+                return True
+        return False
 
     return {"added": [r for r in new if r not in old], "removed": [r for r in old if r not in new],
             "changed": [r for r in new if r in old and differs(old[r], new[r])]}
 
 
-def size(folder, top=True):
-    """Bytes of the kept builds and meshes. Logs do not count: they must never cost a build."""
+def size(folder, counted=None):
+    """Bytes of the meshes and of the folders in `counted`. Logs do not count: they must never cost a build."""
     total = 0
     with os.scandir(folder) as found:
         for item in found:
-            if top and not re.fullmatch(r"b\d+|mesh", item.name):
+            if item.name == "log.txt" or (counted is not None and item.name not in counted):
                 continue
             try:
-                total += size(item.path, False) if item.is_dir(follow_symlinks=False) else item.stat().st_size
+                total += size(item.path) if item.is_dir(follow_symlinks=False) else item.stat().st_size
             except OSError:
                 pass
     return total
@@ -180,7 +199,8 @@ class History:
 
     def tidy(self, age=600):
         """Keep the builds under the disk limit and remove meshes that no build uses."""
-        while size(self.data) > DISK_LIMIT:
+        # with `spared` unknown no mesh is removed, so removing builds would not end
+        while self.spared is not None and size(self.data, self.counted()) > DISK_LIMIT:
             with self.cond:
                 keep = (self.build["shown"], self.build["previous"])
                 oldest = next((n for n in self.history if n not in keep), None)
@@ -191,9 +211,16 @@ class History:
             self.collect(age=0)
         self.collect(age)  # younger ones may belong to a comparison still being made
 
+    def counted(self):
+        """What can be freed: the meshes and the listed builds."""
+        with self.cond:
+            return {"mesh", *(f"b{n}" for n in self.history)}
+
     def collect(self, age):
         with self.cond:
-            used = set().union(*(e["meshes"] for e in self.history.values()))
+            if self.spared is None:
+                return
+            used = set(self.spared).union(*(e["meshes"] for e in self.history.values()))
         for file in (self.data / "mesh").iterdir():
             try:
                 if file.name.split(".")[0] not in used and time.time() - file.stat().st_mtime >= age:
@@ -232,6 +259,9 @@ class History:
             for number_ in [n for n in self.history if n not in keep]:
                 del self.history[number_]
                 shutil.rmtree(self.data / f"b{number_}", ignore_errors=True)
+            for folder in self.unread:
+                shutil.rmtree(folder, ignore_errors=True)
+            self.unread, self.spared = [], set()
             for name in ("activity.jsonl", "views.jsonl"):
                 (self.data / name).unlink(missing_ok=True)
             self.activity.clear()

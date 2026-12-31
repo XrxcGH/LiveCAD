@@ -21,7 +21,7 @@ from OCP.BRepTools import BRepTools
 from OCP.TopAbs import TopAbs_ShapeEnum as Kind
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 
-from cad_mesh import HEADERS, Placer, keys, placement, properties, read_header, submap, write, xyz
+from cad_mesh import HEADERS, Placer, bounds, keys, placement, properties, read_header, submap, write, xyz
 from cad_script import captured
 
 # build123d passes labels without the multi-byte flag, so STEP and GLB get accented names encoded twice.
@@ -47,6 +47,12 @@ class Lazy(Mapping):
 
     def __len__(self):
         return len(self.names)
+
+
+def within(inner, outer):
+    """Is one box of `bounds` inside another?"""
+    return all(o - 1e-6 <= i for i, o in zip(inner[0], outer[0])) and all(
+        i <= o + 1e-6 for i, o in zip(inner[1], outer[1]))
 
 
 class Build:
@@ -151,8 +157,11 @@ class Build:
 
             gap = between(first, second)
             if gap.Value() > 1e-7:  # OpenCascade sees that one is inside the other only between bare solids
-                sides = [list(keys(submap(s, Kind.TopAbs_SOLID))) or [s] for s in (first, second)]
-                gap = next((g for x in sides[0] for y in sides[1] if (g := between(x, y)).Value() <= 1e-7), gap)
+                sides = [[(s, bounds(s)) for s in list(keys(submap(side, Kind.TopAbs_SOLID))) or [side]]
+                         for side in (first, second)]
+                # their surfaces do not touch, so one is inside the other only if its box is
+                gap = next((g for x, p in sides[0] for y, q in sides[1]
+                            if (within(p, q) or within(q, p)) and (g := between(x, y)).Value() <= 1e-7), gap)
             answer["distance"] = gap.Value()
             answer["points"] = [xyz(gap.PointOnShape1(1)), xyz(gap.PointOnShape2(1))]
             if d1 and d2 and d1[1] and d2[1]:

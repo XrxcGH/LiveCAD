@@ -5,6 +5,7 @@ import io
 import itertools
 import json
 import os
+import queue
 import re
 import shutil
 import socket
@@ -242,7 +243,7 @@ class Tests(unittest.TestCase):
         for name, length in (("b1/log.txt", 10), ("mesh/a", 5), ("views.jsonl", 1000), ("tmp1/x", 100)):
             (data / name).parent.mkdir(parents=True, exist_ok=True)
             (data / name).write_bytes(b"x" * length)
-        self.assertEqual(size(data), 15)
+        self.assertEqual(size(data, {"mesh", "b1"}), 5)  # no log, and nothing that cannot be freed
 
     def test_0e_saves_and_late_answers(self):
         import builder
@@ -303,6 +304,125 @@ class Tests(unittest.TestCase):
         q.data = self.folder
         self.assertRaisesRegex(Exception, "no comparison", q.diff, 2)
         self.assertFalse((self.folder / "b2" / "diff.json").exists())
+
+        # a damaged comparison is refused, and removed so that the next request makes it again
+        for text in (bytes(20), b'{"parts": 3}'):
+            (self.folder / "b2" / "diff.json").write_bytes(text)
+            self.assertRaisesRegex(Exception, "no comparison", q.diff, 2)
+            self.assertFalse((self.folder / "b2" / "diff.json").exists())
+
+        # run code that names a face changes nothing once another build is shown
+        q.build, q.shown_path, applied = {"shown": 1}, "a.py", []
+        q.set_look, q.set_view = lambda *a: applied.append(a), lambda *a: applied.append(a)
+        q.materials = lambda: None
+
+        def during(action):
+            def query(job, timeout):
+                q.build["shown"] += 1
+                return {"ran": None, "actions": [action]}
+            q.query = query
+            return q.run("", 30)["error"]
+
+        for action in (["look", ["box#face2"], {"color": "#f00"}], ["view", {"selection": ["box#edge1"]}]):
+            self.assertIn("rebuilt during this run", during(action))
+        self.assertEqual(applied, [])
+        self.assertIsNone(during(["look", ["box"], {"color": "#f00"}]))
+        self.assertEqual(len(applied), 1)
+
+    def test_0f_a_color_never_moves_to_a_face_that_was_there(self):
+        from look import follow_faces
+
+        def face(normal, center, area, kind="plane"):
+            return {"type": kind, "center": list(center), "normal": normal and list(normal), "area": area}
+
+        def box(x, y, z):
+            return [face((s, 0, 0), (s * x / 2, 0, 0), y * z) for s in (-1, 1)] + [
+                face((0, s, 0), (0, s * y / 2, 0), x * z) for s in (-1, 1)] + [
+                face((0, 0, s), (0, 0, s * z / 2), x * y) for s in (-1, 1)]
+
+        def mesh(faces, size=(40, 40, 10)):
+            return {"bbox": [[-v / 2 for v in size], [v / 2 for v in size]], "faces": faces}
+
+        def record(of):
+            return {"ref": "p#face1", "color": "#f00", **of, "origin": [0, 0, 0]}
+
+        def follow(colored, old, new):
+            colored = record(colored) if "ref" not in colored else colored
+            follow_faces([colored], lambda ref: new, lambda ref: old)
+            return colored["on"] and new["faces"][int(colored["ref"].split("#face")[1]) - 1]
+
+        # a face that grows as it moves keeps its color: a larger cube, a box of another shape
+        for size in ((30, 30, 30), (50, 40, 30)):
+            old = mesh(box(20, 20, 20) if size[0] == 30 else box(40, 40, 20))
+            new = mesh(box(*size), size)
+            for i, was in enumerate(old["faces"]):
+                self.assertEqual(follow(was, old, new), new["faces"][i], (size, i))
+
+        # a removed hole leaves its twin alone, and gets its color back
+        hole, twin = (face(None, (x, 0, 0), 90, "cylinder") for x in (-10, 10))
+        both, one = mesh([hole, twin]), mesh([twin])
+        colored = record(hole)
+        self.assertFalse(follow(colored, both, one))
+        self.assertFalse(follow(colored, one, one))
+        self.assertEqual(follow(colored, one, both), hole)
+
+        # a removed boss leaves the plate under it alone, though that face changed
+        boss, under = face((0, 0, 1), (0, 0, 6), 400), face((0, 0, 1), (0, 0, 5), 1200)
+        self.assertFalse(follow(boss, mesh([boss, under]), mesh([face((0, 0, 1), (0, 0, 5), 1600)])))
+        # a narrower bore keeps its color, which does not go to the outer wall of the same size
+        bore, outer, narrow = (face(None, (0, 0, 0), a, "cylinder") for a in (500, 628, 377))
+        self.assertEqual(follow(bore, mesh([bore, outer]), mesh([outer, narrow])), narrow)
+        self.assertFalse(follow(bore, mesh([bore, outer]), mesh([outer])))
+
+    def test_0g_following_300_colors_on_5000_faces_is_quick(self):
+        from look import follow_faces
+
+        def face(i, z):
+            return {"type": "plane", "center": [i % 100, i // 100, z], "normal": [0, 0, 1], "area": 1.0}
+
+        old, new = ({"bbox": [[0, 0, 0], [100, 50, 20]], "faces": [face(i, z) for i in range(5000)]} for z in (1, 1.5))
+        records = [{"ref": f"p#face{i + 1}", "color": "#f00", **face(i, 1), "origin": [50, 25, 10]} for i in range(150)]
+        records += [{**r, "area": 1e9} for r in records[:75]] + [{**r, "center": [r["center"][0], -900, 1]}
+                                                               for r in records[:75]]
+        start = time.monotonic()
+        follow_faces(records, lambda ref: new, lambda ref: old)
+        self.assertLess(time.monotonic() - start, 1)
+        self.assertEqual([r["on"] for r in records], [True] * 150 + [False] * 150)
+
+    def test_0h_workers_and_the_folder_lock(self):
+        import pool
+        from cad_memory import memory
+        from checks import Bad
+        from history import lock
+
+        with mock.patch.object(pool.subprocess, "Popen", side_effect=OSError("no")) as started:
+            pool.Worker()
+        self.assertIn("--frozen", started.call_args[0][0])  # the lock file binds
+
+        # a worker still importing is not waited for when the server stops
+        worker = pool.Worker.__new__(pool.Worker)
+        worker.pid, worker.process = None, mock.Mock()
+        worker.kill(now=True)
+        worker.process.kill.assert_called()
+        worker.process.wait.assert_not_called()
+
+        # a job that takes too much memory is stopped
+        self.assertGreater(memory(os.getpid()), 1_000_000)
+        worker.pid, worker.replies = os.getpid(), queue.Queue()
+        worker.process.poll.return_value = 0  # or kill would end this process
+        with mock.patch.object(pool, "MEMORY_LIMIT", 1000):
+            self.assertRaisesRegex(Bad, "too much memory", worker.ask, {}, 30)
+        self.assertRaises(queue.Empty, worker.ask, {}, 1.2)
+
+        # a lock that an old server lets go of in a moment is waited for
+        folder = self.folder / "locked"
+        folder.mkdir()
+        held = lock(folder)
+        self.assertIsNone(lock(folder))
+        threading.Timer(0.5, held.close).start()
+        taken = lock(folder, 5)
+        self.assertIsNotNone(taken)
+        taken.close()
 
     def test_1_refusals(self):
         server = self.server
@@ -474,6 +594,60 @@ class Tests(unittest.TestCase):
                           "os.makedirs(os.path.join(os.path.dirname(sys.pycache_prefix), 'entry.part'))\n")
         self.assertEqual(state["build"]["status"], "ok", state["build"])
         self.assertIn(state["build"]["shown"], [b["id"] for b in self.server.ok("/api/history")["builds"]])
+
+    def test_6h_a_save_just_made_is_built_before_the_answer(self):
+        self.open("saved.py", "from build123d import *\nresult = Box(1, 1, 1)\n")
+        self.write("saved.py", "from build123d import *\nresult = Box(2, 2, 2)\n")
+        build = self.server.ok("/api/state?wait=60")["build"]  # at once: the watcher has not seen it
+        self.assertEqual((build["status"], round(build["summary"]["volume"])), ("ok", 8), build)
+
+    def test_6i_many_solids_nested_builders_and_long_refs(self):
+        state = self.open("solids.py", """from build123d import *
+balls = Compound([Pos(x * 5, y * 5, 0) * Solid.make_sphere(1) for x in range(12) for y in range(12)])
+pins = Compound([Pos(x * 5, y * 5, 10) * Solid.make_cylinder(1, 3) for x in range(12) for y in range(12)])
+show(balls, pins, names=["balls", "pins"])
+""")
+        self.assertEqual(state["build"]["status"], "ok", state["build"])
+        answer = self.server.ok("/api/measure", {"a": "balls", "b": "pins"})
+        self.assertAlmostEqual(answer["distance"], 9, places=6)
+
+        state = self.open("nested.py", """from build123d import *
+with BuildPart() as body:
+    Box(40, 40, 10)
+    with BuildSketch() as sk:
+        Circle(2)
+    with Locations((0, 0, 5)):
+        with BuildPart() as boss:
+            Cylinder(5, 10)
+""")
+        self.assertEqual(list(self.parts(state)), ["body"], state["build"])
+
+        state = self.open("deep.py", """from build123d import *
+def nest(n, leaves):
+    group = leaves
+    for i in range(n):
+        group = [Compound(label=f"level{i:02}" + "x" * 60, children=group)]
+    return group[0]
+show(*[nest(12, [Box(1, 1, 1)]) for _ in range(2)])
+""")
+        refs = list(self.parts(state))
+        self.assertEqual(len(set(refs)), 2, state["build"])
+        self.assertLessEqual(max(map(len, refs)), 310)
+        self.assertTrue(all("level00" in r for r in refs), refs)  # the last levels are kept
+
+    def test_6j_a_resized_face_keeps_its_color_in_the_file_too(self):
+        script = "from build123d import *\nbox = Box({0}, {0}, {0})\n"
+        state = self.open("grows.py", script.format(20))
+        parts = self.parts(state)
+        top = lambda parts: next(f"box#face{i}" for i, f in enumerate(parts["box"]["faces"], 1) if f["normal"][2] > 0.9)
+        self.assertEqual(self.look([top(parts)], color="#f00")[0], 200)
+        for side in (30, 44):
+            self.write("grows.py", script.format(side))
+            state = self.after(state["build"]["id"])
+            self.assertEqual(state["look"], {top(self.parts(state)): {"color": "#f00"}}, side)
+        stored = json.loads((self.folder / "grows.look.json").read_text())["faces"]
+        self.assertAlmostEqual(stored[0]["area"], 44 * 44, places=6)
+        self.assertEqual(self.open("grows.py")["look"], state["look"])
 
     def test_6a_what_a_script_shows(self):
         script = """from build123d import *
@@ -660,6 +834,13 @@ result = Box(1, 1, 1)
         diff = self.server.ok(f"/api/diff.json?b={state['build']['shown']}")["parts"]
         self.assertEqual(sorted(p["side"] for p in diff if p["ref"] == "loose"), ["added", "removed"])
 
+        sheets = ("plate = Rectangle(80, 20) - [Pos(x) * Circle(3) for x in (-{0}, {0})]\n"
+                  "wire = Pos(0, 40) * Polyline((0, 0), ({1}, 5), ({2}, 5), (10, 0))\n")
+        state = self.open("sheets.py", "from build123d import *\n" + sheets.format(30, 2, 8))
+        self.write("sheets.py", "from build123d import *\n" + sheets.format(35, 3, 7))
+        state = self.after(state["build"]["id"])
+        self.assertEqual(sorted(state["build"]["change"]["changed"]), ["plate", "wire"])
+
         state = self.open("diff.py", "from build123d import *\nbox = Box(10, 10, 10)\ngone = Pos(30) * Box(2, 2, 2)\n")
         self.assertEqual(self.server.request(f"/api/diff.json?b={state['build']['shown']}")[0], 404)
         self.write("diff.py", "from build123d import *\nbox = Box(12, 10, 10)\n")
@@ -697,6 +878,17 @@ result = Box(1, 1, 1)
         for body in ({"hidden": ["nope"]}, {"selection": ["cube", "nope#face1"]}, {"highlight": {"nope": "#f00"}}):
             self.assertEqual(self.server.request("/api/view", {**body, "by": "claude"})[0], 400, body)
         self.assertEqual(self.server.ok("/api/view", {"ghost": [], "by": "claude"})["view"]["ghost"], [])
+        move = {"position": [1, 0, 0], "rotation": [0, 0, 0]}
+        for body in ({"highlight": {"cube#face99": "#f00"}}, {"highlight": {"cube#nonsense": "#f00"}},
+                     {"selection": ["cube#edge500"]}, {"moves": {"cube#face1": move}}, {"goto": {"fit": ["nope"]}},
+                     {"goto": {"fit": ["cube#face7"]}}):
+            status, answer = self.server.request("/api/view", {**body, "by": "claude"})
+            self.assertEqual(status, 400, body)
+            self.assertIn("no such", answer["error"])
+        good = {"selection": ["cube#face6", "cube#edge12"], "goto": {"fit": ["cube", "ball#face1"]}, "by": "claude"}
+        self.assertEqual(self.server.ok("/api/view", good)["view"]["goto"], {"fit": ["cube", "ball#face1"]})
+        self.server.ok("/api/view", {"selection": ["cube#face99"]})  # the page's own are not refused
+        self.server.ok("/api/view", {"selection": [], "goto": None})
 
         # questions at the same time share the warm workers
         pids = []
@@ -917,17 +1109,28 @@ result = Box(1, 1, 1)
         with open(data / "activity.jsonl", "ab") as f:
             f.write(b'{"id": 99, "te')
         (data / "b50").mkdir()
-        (data / "b50" / "entry.json").write_text('{"id": 50')
+        (data / "b50" / "entry.json").write_text('{"id": 50')  # damaged, so it is kept
+        (data / "b50" / "model.json").write_text('{"parts": [{"mesh": "' + "a" * 32 + '"}]}')
+        (data / "mesh" / ("a" * 32)).write_bytes(b"x")
+        os.utime(data / "mesh" / ("a" * 32), (0, 0))
+        (data / "b51").mkdir()  # cut off before it had an entry
+        newest = max((f for f in data.glob("b*") if (f / "diff.json").exists() or (f / "entry.json").exists()
+                      and f.name != "b50"), key=lambda f: int(f.name[1:]))
+        (newest / "diff.json").write_bytes(bytes(100))
+        self.assertEqual(list(data.glob("b*/log.txt")), [])  # read and removed
         (data / "tmp1").mkdir()
         held, taken = open(data / "run-held.txt", "w"), socket.socket()  # an open log, and a port in use
         taken.bind(("127.0.0.1", 0))
         taken.listen()
         port = taken.getsockname()[1]
-        third = Server("--data", str(data), "--port", str(port))
+        third = Server("--data", str(data), "--port", str(port), env={**os.environ, "LIVE_CAD_TOKEN": "old"})
         held.close()
         taken.close()
         self.assertNotEqual(third.port, port)
-        self.assertEqual([(data / "tmp1").exists(), (data / "b50").exists()], [False, False])
+        self.assertNotEqual(third.token, "old")  # whoever holds the old port may be sent the old one
+        self.assertEqual([(data / "tmp1").exists(), (data / "b50").exists(), (data / "b51").exists()],
+                         [False, True, False])
+        self.assertTrue((data / "mesh" / ("a" * 32)).exists())
         state = third.ok("/api/state")
         self.assertEqual((state["build"]["shown"], state["model"]), (None, None))
         kept = third.ok("/api/history")
@@ -939,6 +1142,8 @@ result = Box(1, 1, 1)
         meshes = {n: data / "mesh" / third.ok(f"/api/model.json?b={b['id']}")["parts"][0]["mesh"]
                   for n, b in zip(("old", "new"), kept["builds"])}
         os.utime(meshes["old"], (0, 0))
+        brep = Path(f"{meshes['old']}.brep")  # its mesh file is good: only the shape file is damaged
+        brep.write_bytes(bytes(brep.stat().st_size))
         meshes["new"].write_bytes(bytes(meshes["new"].stat().st_size))  # as after a power cut
         state = third.ok("/api/open", {"path": path, "wait": 600})
         self.assertEqual(state["build"]["status"], "ok", state["build"])
@@ -949,7 +1154,10 @@ result = Box(1, 1, 1)
         self.write("kept.py", "from build123d import *\nresult = Box(1, 1, 1)\n")
         state = third.ok("/api/saved", {"path": path, "wait": 600})
         self.assertGreater(meshes["old"].stat().st_mtime, 1e9)  # used again, so tidy leaves it
+        answer = third.ok("/api/run", {"code": "round(parts['result'].volume)"})
+        self.assertEqual((answer["output"], answer["error"]), ("1\n", None))
         cleared = third.ok("/api/history/clear", {})
+        self.assertFalse((data / "b50").exists())
         after = third.ok("/api/history")
         self.assertEqual([b["id"] for b in after["builds"]], [state["build"]["previous"], state["build"]["shown"]])
         self.assertEqual((cleared["activity"], after["activity"], after["views"]), ([], [], []))

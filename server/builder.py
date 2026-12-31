@@ -7,9 +7,9 @@ import subprocess
 import sys
 import time
 
-from checks import failure, need, new_view, part_of
+from checks import Bad, failure, need, new_view, part_of
 from history import built_text, compare
-from look import follow_faces, look_file, read_look
+from look import look_file, read_look
 from pool import Worker
 
 BUILD_LIMIT = 300
@@ -82,6 +82,13 @@ class Builder:
                 self.request()
             return self.wanted
 
+    def catch_up(self):
+        """Ask for the build of a save that the watcher has yet to notice."""
+        with self.cond:
+            watched = list(self.watched)
+        for path in watched:
+            self.saved(path)
+
     def builder(self):
         while True:
             with self.cond:
@@ -138,6 +145,8 @@ class Builder:
             reply = worker.ask(job, BUILD_LIMIT, progress)
         except queue.Empty:
             reply = {"error": failure(f"the build took longer than {BUILD_LIMIT} s and was stopped"), "retire": True}
+        except Bad as e:  # it took too much memory
+            reply = {"error": failure(str(e)), "retire": True}
         seconds = round(time.monotonic() - start, 2)
         if reply is None:
             try:
@@ -158,6 +167,10 @@ class Builder:
             text = log.read_bytes()[-16000:].decode("utf-8", "replace").replace("\r\n", "\n")[-4000:]
         except OSError:
             text = ""
+        try:
+            log.unlink()  # nothing else reads it, and a script can print gigabytes
+        except OSError:
+            pass
         with self.cond:
             if generation != self.wanted:
                 shutil.rmtree(out, ignore_errors=True)
@@ -194,7 +207,7 @@ class Builder:
         old = self.parts
         if path != self.shown_path:
             old, self.view = {}, new_view()
-        previous, change = None, None
+        previous, change, before = None, None, {}
         prior = next((e for e in reversed(self.history.values()) if e["path"] == path), None)
         if prior:  # also the last one of an earlier session
             try:
@@ -213,7 +226,7 @@ class Builder:
         view["highlight"] = {r: c for r, c in view["highlight"].items() if keep(r)}
         view["moves"] = {r: m for r, m in view["moves"].items()
                          if r in parts and (r not in old or same_box(old[r], parts[r]))}
-        self.parts, self.measure = parts, None
+        self.parts, self.measure, self.before = parts, None, before
         if self.reload_look or path != self.shown_path:
             try:
                 self.part_looks, self.face_looks = read_look(look_file(path), self.catalog)
@@ -221,7 +234,7 @@ class Builder:
                 self.part_looks, self.face_looks = {}, []
             self.reload_look = False
         self.shown_path = path
-        follow_faces(self.face_looks, self.part_mesh)
+        self.follow()
         self.weigh()
         self.build.update(status="ok", error=None, shown=number_, previous=previous, summary=summary, change=change)
         name = os.path.basename(path)

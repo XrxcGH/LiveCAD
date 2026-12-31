@@ -14,7 +14,7 @@ Units are millimeters, degrees, mm³, and mm². Z is up.
 
 ## Access
 
-The server listens on `127.0.0.1` only, on `--port` or a free port; when the port given stays taken for 5 s, it takes a free one. It prints one JSON line on stdout when it is ready: `{"url": "http://127.0.0.1:PORT/?t=TOKEN", "port": PORT, "token": "TOKEN"}`.
+The server listens on `127.0.0.1` only, on `--port` or a free port; when the port given stays taken for 5 s, it takes a free one and makes a new random token, because an open page would still send the old one to the old port. It prints one JSON line on stdout when it is ready: `{"url": "http://127.0.0.1:PORT/?t=TOKEN", "port": PORT, "token": "TOKEN"}`.
 
 - The token comes from the environment variable `LIVE_CAD_TOKEN`, or is random. It is not taken from the command line, which other users of the machine can read.
 - Every `/api/` request needs it, as an `X-Token` header or a `t` query value. Otherwise: 403.
@@ -90,7 +90,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 
 | Request | Body | Answer |
 | --- | --- | --- |
-| `GET /api/state?wait=60` | | The state, after waiting up to `wait` seconds for a running build to end. |
+| `GET /api/state?wait=60` | | The state, after waiting up to `wait` seconds for a running build to end. With a wait above 0, the watched files are looked at first, so that a save just made is built before the answer. |
 | `POST /api/open` | `{ "path": "...", "wait": 60 }` | Opens a `.py`, `.step`, `.stp` or `.brep` file, builds it and watches it. Waits up to `wait` seconds for the build to end, then answers the state. |
 | `POST /api/saved` | `{ "path": "...", "wait": 20 }` | Says that a file was just saved. When it is watched, builds at once instead of waiting for the watcher, then answers the state. Otherwise answers `null`. |
 | `POST /api/rebuild` | `{ "wait": 60 }` | Builds again in a new process, then answers the state. |
@@ -102,7 +102,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `POST /api/history/clear` | `{}` | Deletes every kept build but `shown` and `previous`, and the recorded activity and view changes. |
 | `POST /api/film` | See Films | Starts a film, answers the state. |
 | `POST /api/film/cancel` | `{}` | Stops it and deletes the unfinished file. |
-| `POST /api/view` | Any keys of `view`; optional `"by"` | Replaces those keys. An unknown key or a wrong type changes nothing and answers 400. So does, with `by` `claude`, a ref in `selection`, `highlight`, or `moves` that is no part, or one in `hidden` or `ghost` that is neither a part nor a group; a group there stands for its parts. Answers the state. |
+| `POST /api/view` | Any keys of `view`; optional `"by"` | Replaces those keys. An unknown key or a wrong type changes nothing and answers 400. So does, with `by` `claude`, a ref in `selection` or `highlight` that is no part and no face or edge that a part has, one in `moves` that is no whole part, or one in `hidden`, `ghost`, or `goto.fit` that is neither a part nor a group (`goto.fit` also takes faces and edges); a group there stands for its parts. Answers the state. |
 | `POST /api/measure` | `{ "a": ref, "b": ref }`, `b` optional | See Measuring. |
 | `POST /api/notes` | `{ "text", "ref"?, "point"?, "by"? }` | Adds a note, answers it. |
 | `POST /api/notes/done` | `{ "id": 3 }` | Marks it done, answers it. |
@@ -118,7 +118,8 @@ The server keeps every build, so that the page can play back how the model came 
 ### Speed
 
 - One warm worker always waits. A build, a measurement, a question, or an export takes an idle worker, the last used first. When none is left idle, the server starts another in the background. At most two measurements, questions, or exports run at a time; the rest wait their turn, and a build never waits.
-- A worker goes back to idle after its job. It first forgets the modules it loaded from the person's folders and undoes what a script commonly leaves behind. It is replaced after a crash, a timeout, a thread left running, 100 builds, or 1.5 GB.
+- A worker goes back to idle after its job. It first forgets the modules it loaded from the person's folders and undoes what a script commonly leaves behind. It is replaced after a crash, a timeout, a thread left running, 100 builds, or 1.5 GB. A worker that passes 4 GB during a job is stopped, and the job fails.
+- A worker runs with the versions in `server/worker.py.lock`, and no other.
 - A save during a build stops that build and starts the new one.
 - A mesh is named by a hash of its exact shape, without its place. A shape that was meshed before, in this build or an earlier one, is not meshed again. Copies of a screw are one mesh.
 - On an edit of one part, the page fetches that part's mesh and nothing else.
@@ -135,7 +136,7 @@ The server keeps every build, so that the page can play back how the model came 
 | `view(**keys)`, `look(refs, **keys)` | What `/api/view` and `/api/look` do, applied when the code ends without an error |
 | everything in `build123d` | |
 
-It answers `{ "output": "what it printed, last 20,000 characters", "error": null, "seconds": 0.1 }`. `error` is null or a string. A last line that is an expression is printed. Changing a shape there changes nothing in the model.
+It answers `{ "output": "what it printed, last 20,000 characters", "error": null, "seconds": 0.1 }`. `error` is null or a string. When another build is shown by the time the code ends, changes that name a face or edge are not applied, because it may be numbered differently, and `error` says to run it again. A last line that is an expression is printed. Changing a shape there changes nothing in the model.
 
 ### Exporting
 
@@ -156,7 +157,7 @@ Front looks along +Y (seen from -Y). Right is seen from +X.
 
 ### History
 
-The server keeps its data in `--data`: every build, the activity, and how the view moved. It is there again after a restart, so that a design made over many days is one history. The plugin gives each working folder its own. When another server already uses that folder, this one uses a temporary folder instead. Without `--data`, the folder is temporary too. Above 1 GB the oldest builds go first, but never `shown` or `previous`.
+The server keeps its data in `--data`: every build, the activity, and how the view moved. It is there again after a restart, so that a design made over many days is one history. The plugin gives each working folder its own. When another server already uses that folder, this one uses a temporary folder instead. Without `--data`, the folder is temporary too. Above 1 GB the oldest builds go first, but never `shown` or `previous`. A build with a damaged or locked file is left on disk and not listed; `history/clear` deletes it.
 
 ```jsonc
 {
@@ -221,13 +222,13 @@ A part's material, density, and color come from the script (`part.material`, `pa
 - `null` clears one key. When no key is left, the ref leaves `look`.
 - An unknown material, a face that does not exist, or a density that is not above 0 answers 400 and changes nothing.
 
-The server keeps `look` in `NAME.look.json` beside the model, written only when someone sets something, and reads it when the model is opened. A script and a STEP file work alike. For each face the file also keeps its type, center, normal, and area, so that its color follows it when a rebuild numbers it differently. A change that follows one by the same person on the same parts, or on some of them, within 60 seconds and with no other line between, is one activity line with it; when it puts the looks back as they were, the line is removed. A change reads the file again, so that what another session or a person wrote is kept. A damaged file, one over 1 MB, or one with more than 300 colored faces shows no looks, and a change answers 400 and leaves it as it is. A face that is gone leaves `look` but stays in the file, and comes back if the face does.
+The server keeps `look` in `NAME.look.json` beside the model, written when someone sets something, and reads it when the model is opened. A script and a STEP file work alike. For each face the file also keeps its type, center, normal, and area, so that its color follows it when a rebuild numbers it differently, moves it, or resizes it; the file is then updated. A color never moves to a face that was there, unchanged, in the build before. Not followed: a flat face that ends up in the plane of another face of the build before, a face that changes both place and area a lot when more than one changed face of its type faces the same way, a round face that does so, a face that moved far among more than 100 of its area, and any change made while the model was not open that is more than a small move or the same area elsewhere. A change that follows one by the same person on the same parts, or on some of them, within 60 seconds and with no other line between, is one activity line with it; when it puts the looks back as they were, the line is removed. A change reads the file again, so that what another session or a person wrote is kept. The file is not locked: of changes that two sessions make in the same instant, some can be lost or refused. A damaged file, one over 1 MB, or one with more than 300 colored faces shows no looks, and a change answers 400 and leaves it as it is. A face that is gone leaves `look` but stays in the file, and comes back if the face does.
 
 `mass` is the sum of volume times density. `missing` lists parts without a density. They count as nothing, so the page must say so beside the total.
 
 ### Compare
 
-`diff.json` has the form of `model.json`. Each changed part gives up to two entries with the same `ref`, and `"side": "added"` or `"removed"`, made by subtracting the exact shapes. Added and removed parts are there whole. The server makes it at the first request and keeps it with the build. 404 without a build before it of the same file.
+`diff.json` has the form of `model.json`. Each changed part gives up to two entries with the same `ref`, and `"side": "added"` or `"removed"`, made by subtracting the exact shapes. Added and removed parts are there whole. The server makes it at the first request and keeps it with the build. 404 without a build before it of the same file, or when a kept file is damaged.
 
 ## Build files
 
@@ -275,7 +276,7 @@ A script is ordinary build123d. The worker runs it as `__main__` in its own fold
 2. A top-level variable called `result`.
 3. Every top-level build123d shape or builder that is not already inside another one.
 
-A shape with children becomes a tree of parts. A shape without a label takes its variable's name. In a ref, `/`, `#`, and characters that do not print become `_`, and a name is cut at 80 characters.
+A builder inside another builder is not shown by itself, unless its mode is `PRIVATE`. A shape with children becomes a tree of parts. A shape without a label takes its variable's name. In a ref, `/`, `#`, and characters that do not print become `_`, and a name is cut at 80 characters. A ref over 300 characters loses its first levels.
 
 A STEP file that refers to other files is not opened.
 

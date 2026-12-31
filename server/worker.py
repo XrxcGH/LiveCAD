@@ -27,6 +27,7 @@ from bd_warehouse import fastener  # noqa: F401  (imported here so scripts do no
 from OCP.STEPConstruct import STEPConstruct_ExternRefs
 
 from cad_materials import catalog
+from cad_memory import memory
 from cad_mesh import HEADERS, Placer, hex_color, write
 from cad_query import diff, export, measure, run
 from cad_script import SHOWN, Empty, captured, collect, described, imported, parts_of, run_script
@@ -100,27 +101,6 @@ def save(parts, data, out, build_id):
 
 
 # ---------- the process ----------
-
-def memory():
-    """Bytes of memory in use (the peak, where only that is known)."""
-    if os.name == "nt":
-        import ctypes
-
-        class Counters(ctypes.Structure):
-            _fields_ = [("cb", ctypes.c_ulong), ("faults", ctypes.c_ulong)] + [
-                (n, ctypes.c_size_t) for n in ("peak", "used", "a", "b", "c", "d", "e", "f")]
-
-        counters = Counters(cb=ctypes.sizeof(Counters))
-        process = ctypes.windll.kernel32.GetCurrentProcess
-        process.restype = ctypes.c_void_p
-        ok = ctypes.windll.psapi.GetProcessMemoryInfo
-        ok.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
-        return counters.used if ok(process(), ctypes.byref(counters), counters.cb) else 0
-    import resource
-
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return peak if sys.platform == "darwin" else peak * 1024
-
 
 class Clean:
     """What a script commonly changes, to be put back after each job."""

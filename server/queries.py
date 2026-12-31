@@ -40,12 +40,17 @@ class Queries:
                "folder": os.path.dirname(self.shown_path), "script": self.shown_path.lower().endswith(".py")}
         try:
             reply = self.query(job, timeout)
-            error = reply["ran"]
-            for action in reply["actions"]:
-                if action[0] == "view":
-                    self.set_view(action[1], "claude")
-                else:
-                    self.set_look(action[1], action[2], "claude")
+            error, actions = reply["ran"], reply["actions"]
+            if any(a[0] == "look" for a in actions):
+                self.materials()  # may ask a worker, so before the lock
+            with self.cond:  # no build ends between the check and the changes
+                need(self.build["shown"] == job["build"] or not re.search(r"#(face|edge)\d", json.dumps(actions)),
+                     "the model was rebuilt during this run, run it again")
+                for action in actions:
+                    if action[0] == "view":
+                        self.set_view(action[1], "claude")
+                    else:
+                        self.set_look(action[1], action[2], "claude")
         except (Bad, TypeError, AttributeError) as e:  # a timeout, a crash, or a bad view() or look()
             error = str(e)
         try:
@@ -146,9 +151,15 @@ class Queries:
                 self.query({"job": "diff", "data": str(self.data), "new": build, "old": entry["previous"],
                             **compare(old, new, self.mesh)}, 120)
             data = file.read_bytes()
+            meshes = {p["mesh"] for p in json.loads(data)["parts"]}
         except (OSError, Bad):
             raise gone
-        meshes = {p["mesh"] for p in json.loads(data)["parts"]}
+        except (ValueError, KeyError, TypeError, RecursionError):
+            try:
+                file.unlink(missing_ok=True)  # damaged: the next request makes it again
+            except OSError:
+                pass
+            raise gone
         with self.cond:
             entry["meshes"].update(meshes)
         if not all((self.data / "mesh" / name).exists() for name in meshes):

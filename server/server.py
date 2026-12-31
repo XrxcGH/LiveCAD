@@ -124,6 +124,8 @@ class Handler(Routes, BaseHTTPRequestHandler):
         if path == "/api/state":
             wait = query.get("wait", ["0"])[0]
             need(re.fullmatch(r"\d{1,9}(\.\d{1,9})?", wait), "wait must be a number of seconds")
+            if float(wait) > 0:
+                app.catch_up()  # or the build before a save passes as the current one
             return self.send(200, app.wait(lambda: app.build["status"] not in ("setup", "building"),
                                            min(float(wait), 300)))
         if path == "/api/events":
@@ -286,12 +288,15 @@ def main():
             break
         except OSError:
             time.sleep(0.25)
-    server = server or Server(("127.0.0.1", 0), Handler)  # the caller reads the port from the line printed
+    if not server:
+        server = Server(("127.0.0.1", 0), Handler)  # the caller reads the port and token from the line printed
+        if args.port:  # an open page still sends the old token to whoever holds the old port
+            Handler.token = token = secrets.token_urlsafe(24)
     data, held, temporary = None, None, None
     if args.data:
         data = Path(args.data).resolve()
         data.mkdir(parents=True, exist_ok=True)
-        held = lock(data)  # kept open: the system releases it when this process dies
+        held = lock(data, 2)  # kept open: the system releases it when this process dies
     if not held:  # no folder was given, or another server uses it
         data = temporary = Path(tempfile.mkdtemp(prefix="cad-view-")).resolve()
     for left in [*data.glob("run-*.txt"), *data.glob("export-*.txt")]:

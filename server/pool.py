@@ -10,10 +10,12 @@ import time
 from collections import deque
 from pathlib import Path
 
+from cad_memory import memory
 from checks import Bad, need
 
 HERE = Path(__file__).resolve().parent
 IDLE = 2  # warm workers kept
+MEMORY_LIMIT = 4_000_000_000  # of a worker at its job; a file can ask for any amount
 
 
 class Worker:
@@ -34,7 +36,8 @@ class Worker:
         env.pop("PYTHONDONTWRITEBYTECODE", None)
         try:
             self.process = subprocess.Popen(
-                [uv, "run", "--script", str(HERE / "worker.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                [uv, "run", "--frozen", "--script", str(HERE / "worker.py")], stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, env=env)
         except OSError as e:
             self.errors.append(f"could not start uv: {e}")
@@ -82,9 +85,20 @@ class Worker:
             self.process.stdin.flush()
         except (OSError, ValueError, AttributeError):
             return None
-        deadline = time.monotonic() + timeout
+        deadline, look = time.monotonic() + timeout, time.monotonic() + 1
         while True:
-            reply = self.replies.get(timeout=max(0, deadline - time.monotonic()))
+            now = time.monotonic()
+            if now >= look:
+                look = now + 1
+                if self.pid and memory(self.pid) > MEMORY_LIMIT:
+                    self.kill(now=True)
+                    raise Bad("this model needs too much memory, so it was stopped")
+            try:
+                reply = self.replies.get(timeout=max(0, min(look, deadline) - now))
+            except queue.Empty:
+                if time.monotonic() >= deadline:
+                    raise
+                continue
             if reply is None or "progress" not in reply:
                 return reply
             if progress:
@@ -103,8 +117,11 @@ class Worker:
             self.process.stdin.close()
         except OSError:
             pass
-        if not self.pid and not now:
-            return  # still importing: it exits by itself when it sees its stdin closed
+        if not self.pid:
+            # still importing: it exits by itself when it sees its stdin closed
+            if now:
+                self.process.kill()  # no wait: a new server may want this one's port and folder
+            return
         try:
             self.process.wait(2)
         except subprocess.TimeoutExpired:
@@ -179,6 +196,9 @@ class Pool:
             except queue.Empty:
                 self.drop(worker)
                 raise Bad(f"timed out after {timeout:g} s", 504)
+            except Bad:
+                self.drop(worker)
+                raise
             self.done_with(worker, reply)
             need(reply is not None, "the CAD process crashed; the geometry may be at fault")
             need("error" not in reply, reply.get("error"))

@@ -1,4 +1,5 @@
 """Materials and colors set in the window, face following, and mass."""
+import bisect
 import json
 import math
 import os
@@ -9,7 +10,8 @@ from checks import FACE, LOOK_CHECKS, Bad, keys, need, number, vector
 from history import few, named
 
 LOOK_LIMIT = 1_000_000
-FACE_LIMIT = 300  # colored faces; each one is matched against every face of its part at every build
+ALIKE = 100  # faces of one area among which a color that moved far is still looked for
+FACE_LIMIT = 300  # colored faces; each one is followed at every build
 
 
 def look_file(model_path):
@@ -83,44 +85,124 @@ def signature(mesh, number_):
             "origin": middle(mesh)}
 
 
-def follow_faces(records, meshes):
+def rounded(*values):
+    return tuple(round(v, 4) for v in values)
+
+
+def surface(face):
+    """Equal for a face and for the same face, unchanged, in another build."""
+    return (face["type"], *rounded(*face["center"], *(face["normal"] or ()), face["area"]))
+
+
+def plane(face):
+    return rounded(*face["normal"], sum(c * n for c, n in zip(face["center"], face["normal"])))
+
+
+class Faces:
+    """A part's faces, found by area or by place, and what the build before had of them."""
+
+    def __init__(self, mesh, before):
+        self.faces, self.known = mesh["faces"], before is not None
+        old = before["faces"] if before else []
+        was = {surface(f) for f in old}
+        self.kept = {i for i, f in enumerate(self.faces, 1) if surface(f) in was}
+        self.planes = {}  # plane -> the old flat faces in it
+        for face in old:
+            if face["normal"]:
+                self.planes.setdefault(plane(face), set()).add(surface(face))
+        self.turned = {}  # normal -> flat faces that are not as they were
+        columns = {}  # type -> area, x, y and z, each with the face's number
+        for i, face in enumerate(self.faces, 1):
+            for column, value in zip(columns.setdefault(face["type"], ([], [], [], [])), (face["area"], *face["center"])):
+                column.append((value, i))
+            if face["normal"] and i not in self.kept:
+                self.turned.setdefault(rounded(*face["normal"]), []).append(i)
+        self.columns = {kind: [sorted(c) for c in four] for kind, four in columns.items()}
+
+    def near(self, kind, windows):
+        """Numbers of one type's faces, from whichever column narrows them most. `windows[c]` are its ranges."""
+        found = None
+        for column, ranges in zip(self.columns.get(kind, ()), windows):
+            cuts = [(bisect.bisect_left(column, (low,)), bisect.bisect_right(column, (high, math.inf)))
+                    for low, high in ranges]
+            if cuts and (found is None or sum(z - a for a, z in cuts) < found[0]):
+                found = sum(max(0, z - a) for a, z in cuts), column, cuts
+        return [i for a, z in found[2] for _, i in found[1][a:z]] if found else []
+
+    def may_take(self, i, own):
+        """May a color move to face `i`? Not to one that was there, nor into the plane of another old face."""
+        face = self.faces[i - 1]
+        return i not in self.kept and (not face["normal"] or self.planes.get(plane(face), own) <= own)
+
+
+def follow_faces(records, meshes, before=lambda ref: None):
     """Point each face record at the face it describes now; `on` says whether it has one."""
-    taken = set()
+    taken, found = set(), {}
     for record in records:
         record["on"] = False
     # (how far the face may have moved, as a share of the part's diagonal; how much its area may differ).
-    # Exact faces first, so a moved one cannot take another's place; then near ones; then the same area anywhere.
-    for share, spread in ((1e-6, 1e-6), (0.05, 0.8), (math.inf, 0.01)):
+    # Exact faces first, so a moved one cannot take another's place; then near ones; then the same area anywhere;
+    # then the only changed flat face that faces the same way.
+    for share, spread in ((1e-6, 1e-6), (0.05, 0.8), (math.inf, 0.01), (None, None)):
         for record in records:
             ref, number_ = FACE.fullmatch(record["ref"]).groups()
             mesh = meshes(ref)
             if record["on"] or not mesh:
                 continue
-            here = middle(mesh)
-            offset = [c - o for c, o in zip(record["center"], record["origin"])]
             own, count = int(number_), len(mesh["faces"])
-            reach = share * math.dist(*mesh["bbox"]) + 1e-6
+            exact, same = share == 1e-6, {surface(record)}
 
-            def rank(i):
-                face = mesh["faces"][i - 1]
-                a, b = face["normal"], record["normal"]
-                differs = abs(face["area"] - record["area"]) / max(face["area"], record["area"], 1e-9)
-                if (ref, i) in taken or face["type"] != record["type"] or (a is None) != (b is None):
-                    return None
-                if differs > spread or (a and sum(x * y for x, y in zip(a, b)) < 0.999):
-                    return None
+            def index():  # made only when a record needs more than its own face
+                if ref not in found:
+                    found[ref] = Faces(mesh, before(ref))
+                return found[ref]
+
+            def free(i):
+                return (ref, i) not in taken and (exact or index().may_take(i, same))
+
+            if share is None:
+                if record["normal"] is None or not index().known:
+                    continue
+                only = []
+                for i in index().turned.get(rounded(*record["normal"]), ()):
+                    if mesh["faces"][i - 1]["type"] == record["type"] and free(i):
+                        only.append(i)
+                        if len(only) > 1:
+                            break
+                best = only[0] if len(only) == 1 else None
+            else:
+                here = middle(mesh)
                 # Unmoved in the part, or unmoved from the middle of a part that grew.
-                gap = min(math.dist(face["center"], record["center"]),
-                          math.dist([c - m for c, m in zip(face["center"], here)], offset))
-                return None if gap > reach else (round(differs, 3), gap, i != own, i)
+                grown = [h + c - o for h, c, o in zip(here, record["center"], record["origin"])]
+                reach = share * math.dist(*mesh["bbox"]) + 1e-6
 
-            # An unchanged face keeps its number, so most records cost one look.
-            best = rank(own) if share == 1e-6 and own <= count else None
-            best = best or min(filter(None, map(rank, range(1, count + 1))), default=None)
+                def rank(i):
+                    face = mesh["faces"][i - 1]
+                    gap = min(math.dist(face["center"], record["center"]), math.dist(face["center"], grown))
+                    if gap > reach:  # the cheapest test first: most faces fail it
+                        return None
+                    a, b = face["normal"], record["normal"]
+                    differs = abs(face["area"] - record["area"]) / max(face["area"], record["area"], 1e-9)
+                    if face["type"] != record["type"] or (a is None) != (b is None):
+                        return None
+                    if differs > spread or (a and sum(x * y for x, y in zip(a, b)) < 0.999):
+                        return None
+                    return None if not free(i) else (round(differs, 3), gap, i != own, i)
+
+                # An unchanged face keeps its number, so most records cost one look.
+                best = rank(own) if exact and own <= count else None
+                if not best:
+                    areas = [(record["area"] * (1 - spread) - 1e-6, record["area"] / (1 - spread) + 1e-6)]
+                    places = [[(at - reach, at + reach) for at in (record["center"][k], grown[k])]
+                              if share < math.inf else [] for k in range(3)]
+                    near = index().near(record["type"], [areas, *places])
+                    if share == math.inf and len(near) > ALIKE:
+                        near = []  # anywhere among so many of one area would be a guess
+                    best = min(filter(None, map(rank, near)), default=None)
+                best = best and best[3]
             if best:
-                i = best[3]
-                taken.add((ref, i))
-                record.update(signature(mesh, i), ref=f"{ref}#face{i}", on=True)
+                taken.add((ref, best))
+                record.update(signature(mesh, best), ref=f"{ref}#face{best}", on=True)
 
 
 class Looks:
@@ -130,6 +212,31 @@ class Looks:
         looks = {ref: v for ref, v in self.part_looks.items() if ref in self.parts}
         looks.update({r["ref"]: {"color": r["color"]} for r in self.face_looks if r["on"]})
         return looks
+
+    def before_mesh(self, ref):
+        """The mesh a part had in the build before, or None."""
+        try:
+            return self.mesh(self.before[ref]["mesh"]) if ref in self.before else None
+        except (OSError, ValueError):
+            return None
+
+    def follow(self):
+        """Follow the colored faces into a new build, and note in the look file where they went."""
+        def stored(record):
+            return json.dumps([record[k] for k in FACE_KEYS])
+
+        was = [stored(r) for r in self.face_looks]
+        follow_faces(self.face_looks, self.part_mesh, self.before_mesh)
+        moved = {old: r for old, r in zip(was, self.face_looks) if old != stored(r)}
+        if not moved or self.catalog is None:  # without the catalog, reading the file would drop its materials
+            return
+        path = look_file(self.shown_path)
+        try:
+            parts, records = read_look(path, self.catalog)  # another session may have written it
+            if any(stored(r) in moved for r in records):
+                write_look(path, parts, [moved.get(stored(r), r) for r in records])
+        except (ValueError, OSError):
+            pass  # the file stays as it is
 
     def weigh(self):
         total, moment, missing = 0.0, [0.0, 0.0, 0.0], []
@@ -172,7 +279,7 @@ class Looks:
                 parts, records = read_look(look_file(self.shown_path), self.catalog)
             except ValueError as e:
                 raise Bad(f"the look file is damaged, so it is left as it is: {e}")
-            follow_faces(records, self.part_mesh)
+            follow_faces(records, self.part_mesh, self.before_mesh)
             before = dict(parts), {r["ref"]: r["color"] for r in records}
             for ref in refs:
                 face = FACE.fullmatch(ref)

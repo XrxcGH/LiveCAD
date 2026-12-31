@@ -35,6 +35,7 @@ def captured(path):
 
 
 SHOWN = []
+REF_LIMIT = 300  # characters of a ref
 
 
 def show(*objects, names=None, colors=None, **ignored):
@@ -138,6 +139,9 @@ def collect(namespace):
             return found
     found = []
     for name, value in variables.items():
+        # a builder inside another has given its shape to that one already
+        if isinstance(value, b.Builder) and value.builder_parent is not None and value.mode != b.Mode.PRIVATE:
+            continue
         if isinstance(value, (b.Shape, b.Builder)):
             found += [(s, name, None) for s, _, _ in shapes(value, name, None) if s._wrapped is not None]
     ids = {id(s) for s, _, _ in found}
@@ -175,7 +179,7 @@ def shown_color(shape, name, color):
 
 def parts_of(roots):
     """Walk the trees. Returns (ref, label, color, material, shape in global position) per part."""
-    used, parts = set(), []
+    used, given, parts = set(), set(), []
 
     def walk(shape, parent, fallback, color, forced):
         # a name from a file reaches Claude: no line breaks of any kind, and no essay
@@ -194,7 +198,16 @@ def parts_of(roots):
         elif shape._wrapped is not None and not shape.wrapped.IsNull():
             placed = shape.wrapped.Located(shape.global_location.wrapped)
             material = material_of(shape)
-            parts.append((ref, label, shown_color(shape, material[0], color), material, placed))
+            # nested levels add up to a text of any length: keep the last ones
+            short, n = ref, 1
+            while len(short) > REF_LIMIT and "/" in short:
+                short = short.split("/", 1)[1]
+            base = short
+            while short in given:
+                n += 1
+                short = f"{base}~{n}"
+            given.add(short)
+            parts.append((short, label, shown_color(shape, material[0], color), material, placed))
 
     # a color given to show() wins over the shapes' own, as in ocp_vscode
     for shape, name, color in roots:

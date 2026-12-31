@@ -182,6 +182,7 @@ def hex_color(rgb):
 
 
 HEADERS = {}  # hash -> the JSON of its mesh
+CHECKED = set()  # shape files that this process found whole: reading each one at every build would be slow
 
 
 def placement(matrix):
@@ -233,6 +234,11 @@ def mesh_of(shape, data):
     if os.path.exists(path):
         try:
             HEADERS[name] = HEADERS.get(name) or read_header(path)
+            if name not in CHECKED:
+                with open(path + ".brep", "rb") as f:  # measuring and export read this one
+                    if re.sub(rb"(?m)^[01]{7}\r?$", b"", f.read()) != stable:
+                        raise ValueError("the shape file is damaged")
+                CHECKED.add(name)
             for file in (path, path + ".brep"):  # in use again, so the next tidy leaves it
                 os.utime(file)
             return name

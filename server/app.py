@@ -1,14 +1,15 @@
 """The state the page and the plugin share."""
 import json
+import re
 import shutil
 import threading
 import time
 from collections import deque
 
 from builder import Builder
-from checks import CLIENT, RECORDED, VIEW_CHECKS, need, new_view, part_of
+from checks import CLIENT, RECORDED, VIEW_CHECKS, need, new_view
 from films import Films
-from history import History, read_entry, read_lines
+from history import History, mesh_names, read_entry, read_lines
 from look import Looks
 from pool import Pool
 from queries import Queries
@@ -35,7 +36,8 @@ class App(Pool, Builder, Looks, History, Films, Queries):
         self.activity = deque(said, maxlen=200)
         self.said = max((int(a["id"]) for a in said), default=0)
         folders = [f for f in data.glob("b*") if f.name[1:].isdigit()]
-        entries = filter(None, map(read_entry, folders))
+        read = {f: read_entry(f) for f in folders}
+        entries = filter(None, read.values())
         self.history = {e["id"]: e for e in sorted(entries, key=lambda e: e["id"])}  # oldest first
         self.viewed = None  # when the view last changed, until that is recorded
         self.film = None  # {id, path, done, error}
@@ -44,6 +46,7 @@ class App(Pool, Builder, Looks, History, Films, Queries):
         self.parts = {}  # ref -> model.json entry of the shown build
         self.headers = {}  # mesh hash -> its JSON
         self.shown_path = None
+        self.before = {}  # like parts, of the build before the shown one
         self.part_looks = {}  # part ref -> look, including parts this build no longer has
         self.face_looks = []  # records, see follow_faces
         self.reload_look = False
@@ -53,8 +56,17 @@ class App(Pool, Builder, Looks, History, Films, Queries):
         self.done = 0
         self.last_id = max((int(f.name[1:]) for f in folders), default=0)
         self.build["id"] = self.last_id
+        # A damaged or held file may be the person's work: such a build is not listed, but it and its meshes stay.
+        self.unread = [f for f, entry in read.items() if not entry and (f / "entry.json").exists()]
+        self.spared = set()  # their meshes, or None when one of them cannot say which
+        for folder in self.unread:
+            try:
+                self.spared |= mesh_names(folder / "model.json")
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                self.spared = None
+                break
         # A build cut off by the end of its session, or a download's folder: nothing would ever remove them.
-        for left in [*(f for f in folders if int(f.name[1:]) not in self.history), *data.glob("tmp*")]:
+        for left in [*(f for f, entry in read.items() if not entry and f not in self.unread), *data.glob("tmp*")]:
             shutil.rmtree(left, ignore_errors=True)
         self.by = "server"  # who asked for the wanted build
         self.fresh = False  # the wanted build must not reuse a process
@@ -97,13 +109,33 @@ class App(Pool, Builder, Looks, History, Films, Queries):
                 for key in ("hidden", "ghost"):
                     if changes.get(key):
                         changes = {**changes, key: self.chosen(changes[key])}
-                for ref in [*changes.get("selection", ()), *changes.get("highlight", ()), *changes.get("moves", ())]:
-                    need(part_of(ref) in self.parts, f"no such part: {ref}")
+                for ref in [*changes.get("selection", ()), *changes.get("highlight", ())]:
+                    self.need_ref(ref)
+                for ref in changes.get("moves", ()):
+                    need(ref in self.parts, f"no such part: {ref}")
+                fit = (changes.get("goto") or {}).get("fit")
+                if fit:
+                    parts = []
+                    for ref in fit:
+                        if "#" in ref:
+                            self.need_ref(ref)
+                            parts.append(ref)
+                        else:
+                            parts += self.chosen([ref])
+                    changes = {**changes, "goto": {**changes["goto"], "fit": parts}}
             if changes:
                 self.view.update(changes, by=by)
                 if set(changes) & set(RECORDED):
                     self.viewed = time.time()
                 self.touch()
+
+    def need_ref(self, ref):
+        """Refuse what is no part, and no face or edge of one."""
+        part, mark, item = ref.partition("#")
+        need(part in self.parts, f"no such part: {ref}")
+        if mark:
+            found = re.fullmatch(r"(face|edge)([1-9][0-9]{0,8})", item)
+            need(found and int(found[2]) <= len(self.part_mesh(part)[found[1] + "s"]), f"no such face or edge: {ref}")
 
     def shutdown(self):
         self.record_view()
