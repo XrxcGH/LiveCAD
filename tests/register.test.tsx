@@ -45,7 +45,7 @@ const PANE = {
 } as const
 
 // Stands for the engine and the server. Answers the requests the plugin sent.
-async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', clock = {} as any, stopped = new Promise<void>(() => {}) } = {}) {
+async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', exported = EXPORTED as any, clock = {} as any, stopped = new Promise<void>(() => {}) } = {}) {
   const sent: { path: string; port: number; token: string; body: any }[] = []
   Object.assign(clock, { advance: mock.clock(on).advance })
   on('command.register', () => ({ value: { command: 'cad' } }))
@@ -74,7 +74,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
     const port = Number(host.split(':').at(-1))
     sent.push({ path, port, token: e.init.headers['X-Token'], body: e.init.body && JSON.parse(e.init.body) })
     const own = port === 5 ? state : { ...state, model: { path: '/work/arm.py', name: 'arm.py', files: ['/work/arm.py', '/work/sizes.py'] } }
-    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'export' ? sent.at(-1)!.body?.sheets ? LAID : EXPORTED : own)
+    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'export' ? sent.at(-1)!.body?.sheets ? LAID : exported : own)
     if (path === refused) return { value: { status: 400, ok: false, headers: {}, text: '{"error":"no such part: asm/bolt"}' } }
     return { value: { status: 200, ok: true, headers: {}, text } }
   })
@@ -248,6 +248,14 @@ test('a finding comes in full once, then as a number, and all lists it again', a
   expect(await check({ all: true })).toContain('- asm/base and asm/lid')
 })
 
+test('a strength study tells buckling and the lowest frequency', async ($, on) => {
+  const one = { refs: ['asm/post'], ok: false, safety: 10.8, needs: 2, stress: 25, where: [0, 0, 0], deflection: 0.1, limit: null, buckling: 1.4, frequency: 202.7, above: 250, notes: [] }
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [one] }
+  await begin($, on, { state: { ...OK, checks } })
+  const answer = String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1' } as any)).result)
+  expect(answer).toContain('bends 0.1 mm, buckles at 1.4 times the loads of 2 needed, 202.7 Hz of 250 needed')
+})
+
 test('simulate runs the code and says what each joint did, or why it stopped', async ($, on) => {
   const simulation: Record<string, unknown> = {
     build: 1, seconds: 2, running: false, done: 1, error: null, output: 'note\n',
@@ -278,6 +286,12 @@ test('export says how many of each to make, and what could not be drawn', async 
   const answer = await $.tool.call({ tool: 'mcp__live-cad__export', path: 'out', each: true, format: 'pdf', agentId: 'a1' } as any)
   expect(sent.find(one => one.path === 'export')?.body).toEqual({ path: '/work/out', each: true, format: 'pdf' })
   expect(String(answer.result)).toContain('/work/out/Plate.pdf (2 KB), make 4\nNot drawn: Gear: too small')
+})
+
+test('a cut list says how many bought parts have no vendor', async ($, on) => {
+  await begin($, on, { exported: { files: [{ path: '/work/parts.csv', refs: [], count: 2, size: 1500 }], left: [], unsourced: 3 } })
+  const answer = await $.tool.call({ tool: 'mcp__live-cad__export', path: 'parts.csv', agentId: 'a1' } as any)
+  expect(String(answer.result)).toContain('Different bought parts with no vendor yet: 3,')
 })
 
 test('a sheet of small parts is not told as one part to make', async ($, on) => {

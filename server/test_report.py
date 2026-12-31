@@ -91,7 +91,8 @@ def example(folder):
                    "making": [{"name": "GBX-101 Front Plate", "quantity": 2, "process": "Laser cut",
                                "findings": ["A hole is 2.5 mm from the edge."]}], "fits": 14,
                    "strength": [{"name": "GBX-101, motor torque", "ok": True, "safety": 2.4, "needs": 2, "stress": 61.0,
-                                 "yield": 276, "deflection": 0.58, "limit": None, "notes": ["Fixed at the four corner holes."]},
+                                 "yield": 276, "deflection": 0.58, "limit": None, "buckling": 5.2, "frequency": 210.0, "above": 120,
+                                 "notes": ["Fixed at the four corner holes."]},
                                 {"name": "GBX-210 Shaft, stall", "ok": False, "safety": 1.96, "needs": 2.5, "stress": 141.3,
                                  "yield": 276, "deflection": 0.004, "limit": 0.05, "notes": []}]},
         "files": [{"file": "gearbox.step", "what": "Whole model"}, {"file": "drawings/GBX-101.pdf", "what": "Drawing"}],
@@ -242,7 +243,7 @@ class Report(unittest.TestCase):
                        "4 min", "1 h 13 min", "10 min", "12,040", "45,120", "1,203,400", "88,000", "3,900", "1,348,560",
                        "81,000", "412,000", "23,000", "7.5 points", "37.5 %", "7.5 %", "1.2 points", "6 %",
                        "0.6 %", "3.2", "120.0", "5,120.2", "8.4", "2026-12-31", "74.4", "56",
-                       "6000 Ball Bearing, 4 of these", "Time (UTC-8)", "2026-12-31 05:00 UTC-8"]:
+                       "6000 Ball Bearing, 4 of these", "Time (UTC-8)", "2026-12-31 05:00 UTC-8", "5.2", "210.0", "at least 120"]:
             self.assertIn(number, flat)
         self.assertEqual(flat.count("Picture missing or damaged"), 2)
         for absent in ["~2", "cost", "Cost", "Requirements not checked: 0"]:
@@ -301,6 +302,31 @@ class Report(unittest.TestCase):
         time.sleep(1.1)
         self.make(data, "b")
         self.assertEqual((self.folder / "a.pdf").read_bytes(), (self.folder / "b.pdf").read_bytes())
+
+    def test_what_to_order(self):
+        link = "https://example.com/91290A140"
+        line = {"part": "Socket screw", "number": "91290A140", "needed": 120, "pack": 100, "packs": 2, "price": 14.25,
+                "total": 28.5, "currency": "USD", "link": link}
+        reader, text = self.make({
+            "buy": [{"name": "Socket screw", "quantity": 120, "order": {"vendor": "Acme"}}, {"name": "Loose clip", "quantity": 3}],
+            "order": {"vendors": [{"vendor": "Acme", "lines": [line, {**line, "part": "=Pin", "price": None, "total": None},
+                                                             {**line, "part": "Washer", "price": 0.0825}],
+                                   "totals": [["USD", 28.5]], "note": "1 line has no price"}]}})
+        flat = " ".join(text.split())
+        for said in ("Acme", "91290A140", "14.25 USD", "0.0825 USD", "No price", "Subtotal: 28.50 USD. 1 line has no price.",
+                     "No vendor yet", "Loose clip", "=Pin"):
+            self.assertIn(said, flat)
+        self.assertEqual(flat.count("Socket screw"), 1)  # not again among those with no vendor
+        self.assertIn(link, self.links(reader))
+
+    def test_lengths_and_supplies_to_order(self):
+        from cad_orders import listed, supplied
+        order = {"vendor": "Acme", "name": "Square tube", "stock": 2438.4, "cut": 200.0, "pack": 1, "currency": "USD"}
+        _, text = self.make({"order": listed([{"label": "Post", "process": "tube", "order": order}] * 8, supplied(
+            [{"name": "Tape roll", "needed": 12.5, "vendor": "Acme", "pack": 100}]))})
+        flat = " ".join(text.split())
+        for said in ("Square tube", "2438.4", "Tape roll", "12.5"):
+            self.assertIn(said, flat)
 
     def test_bad_input(self):
         source = self.folder / "bad.json"

@@ -69,6 +69,9 @@ class Tests(unittest.TestCase):
             self.assertTrue(strong["ok"], strong)
             self.assertAlmostEqual(strong["stress"], 60, delta=8)
             self.assertAlmostEqual(strong["deflection"], 0.58, delta=0.04)
+            # (1.875^2 / (2 pi L^2)) sqrt(E I / (rho A)): 811 Hz. It buckles sideways far above the loads, if at all.
+            self.assertAlmostEqual(strong["frequency"], 811, delta=25)
+            self.assertGreater(strong["buckling"] or 1000, 2)
             self.assertLess(strong["where"][0], 30)  # in place, near the fixed end at x = 10
             self.assertGreater(strong["where"][2], 17)
             field = server.ok(f"/api/field?key={strong['field']}")

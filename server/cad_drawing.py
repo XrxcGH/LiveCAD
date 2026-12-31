@@ -3196,10 +3196,11 @@ def assembly(parts, options=None):
         views_top = max(views_top, MARGIN + 4 + reach[3] - reach[1])
 
     # the picture as large as the sheet allows: left of the table, or over all of the sheet above it
+    wires = options.get("wires")
     ew, eh = max(extent[2] - extent[0], 1e-6), max(extent[3] - extent[1], 1e-6)
 
     def room(area):
-        return min((area[2] - area[0] - 30) / (1.2 * ew), (area[3] - area[1] - 36) / (1.2 * eh))
+        return min((area[2] - area[0] - 30) / (1.2 * ew), (area[3] - area[1] - 36 - 4.5 * bool(wires)) / (1.2 * eh))
 
     area = max(((MARGIN + 4, views_top + 4, edge - 6, height - MARGIN - 2),
                 (MARGIN + 4, max(views_top, table_top) + 4, width - MARGIN - 4, height - MARGIN - 2)), key=room)
@@ -3212,11 +3213,10 @@ def assembly(parts, options=None):
     box = [v * larger for v in extent]
     _balloons(picture, {i: anchors[i] for i in chosen}, box, larger)
     reach = picture.extents()
-    under = reach[1] - 5
-    picture.text(((box[0] + box[2]) / 2, under), "ISOMETRIC, NOT TO SCALE", SMALL, "center")
-    if len(chosen) < len(rows):
-        picture.text(((box[0] + box[2]) / 2, under - 4.5), "PARTS HIDDEN OR TOO SMALL HAVE NO BALLOON", SMALL,
-                     "center")
+    under = ["ISOMETRIC, NOT TO SCALE", *["PARTS HIDDEN OR TOO SMALL HAVE NO BALLOON"] * (len(chosen) < len(rows)),
+             *[f"{wires} WIRE{'S' * (wires != 1)} NOT SHOWN, SEE THE CUT LIST"] * bool(wires)]
+    for n, line in enumerate(under):
+        picture.text(((box[0] + box[2]) / 2, reach[1] - 5 - 4.5 * n), line, SMALL, "center")
     reach = picture.extents()
     drawn.put(picture, (area[0] + area[2] - reach[0] - reach[2]) / 2, (area[1] + area[3] - reach[1] - reach[3]) / 2)
 

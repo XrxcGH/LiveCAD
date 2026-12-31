@@ -13,6 +13,7 @@ from binder import parted
 from cad_processes import PROCESSES
 from checks import EXPORTS, FLAT, NAMED, Bad, need
 from history import compare, few
+from cad_orders import listed
 
 PRINTED = 8000  # characters of what `run` printed that go into an answer
 
@@ -108,7 +109,9 @@ class Queries:
                           "drawing": {**usual, **part.get("drawing", {})}})
         whole = posixpath.commonpath(refs).split("/")[-1] or Path(self.shown_path).stem
         number, name = parted(re.sub(r"~\d+$", "", whole))
-        return {"items": items, "options": {**settings, "number": number, "name": name, "date": time.strftime("%Y-%m-%d"), "drawing": usual}}
+        wires = sum(bool(self.parts[r].get("wire")) and self.parts[r].get("process") != "bought" for r in refs)
+        return {"items": items, "options": {**settings, "number": number, "name": name, "date": time.strftime("%Y-%m-%d"),
+                                            "drawing": usual, "wires": wires}}
 
     def sheets(self, path):
         """Write the sheets of the whole model as JSON for drawing.py. The answer names what could not be drawn."""
@@ -128,6 +131,7 @@ class Queries:
         colors = {r: v.get("color") or self.catalog["color"][v["material"]] for r, v in self.look().items()
                   if ("color" in v or "material" in v) and "#" not in r}
         return {"job": "export", **self.shown(), "log": str(self.data / f"export-{secrets.token_hex(8)}.txt"),
+                "supplies": self.supplies() if any(kind == "csv" for _, kind, _ in targets) else [],
                 "name": safe_name(Path(self.shown_path).stem),
                 "colors": colors, "materials": self.titles(named), "printer": self.shop().get("print") if own else None,
                 "files": [{"path": str(Path(path).parent / f".{secrets.token_hex(8)}.{kind}"), "format": kind, "refs": refs,
@@ -247,6 +251,7 @@ class Queries:
             refs = self.chosen(refs)
             targets = self.per_part(path, refs, kind) if each else [(path, kind, refs)]
             job = self.exporting(targets, each)
+            unsourced = len(listed(self.parts[r] for r in refs)["without"]) if kind == "csv" else 0
         existing = [t for t, _, _ in targets if os.path.lexists(t)]
         need(overwrite or not existing, f"the file exists, say overwrite: {', '.join(existing[:5])}")
         try:
@@ -259,7 +264,7 @@ class Queries:
         with self.cond:
             self.say("export", f"Exported {os.path.basename(path)}", by, refs, detail=few(refs, 20))
             self.touch()
-        return {"files": files, "left": left}
+        return {"files": files, "left": left} | ({"unsourced": unsourced} if unsourced else {})
 
     def diff(self, build):
         """diff.json of a kept build, made at the first request."""

@@ -20,7 +20,7 @@ The shared 3D window, with failed builds shown in place, compare, exact measurin
 
 ## 3. Checks
 
-- Strength: static stress and deflection, shown as colors on the model.
+- Strength: static stress and deflection, shown as colors on the model, with linear buckling and the lowest natural frequency (built).
 - Fit: parts that overlap or are too close, and tolerance stacks.
 - Making it: rules for 3D printing, machining, laser cutting, and bending. Selecting a finding lights up its faces and says how to fix it. These run on your computer.
 - Hardware: tap drill and thread engagement, clearance and counterbore sizes, heat-set and pressed-in inserts, with sizes from [bd_warehouse](https://github.com/gumyr/bd_warehouse).
@@ -56,5 +56,5 @@ It covers only the loads you give it. Fatigue, impact, and vibration need a marg
 
 - Physics with MuJoCo: motors with their real torque and speed, gears, friction, loads, gravity, contact, and loose parts. Each run plays in the window and can end a film (built).
 - Your own control code driving the motors in the simulation (built).
-- Vibration and heat.
+- Vibration and heat. The strength study already gives the lowest natural frequency, not the response to shaking.
 - Loads from a simulation, used in a stress study or for lightening. Claude does that by hand for now.

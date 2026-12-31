@@ -1,10 +1,12 @@
-"""Static stress of one part for build123d scripts. Millimeters, N, MPa, degrees.
+"""Stress, buckling, and natural frequency of one part for build123d scripts. Millimeters, N, MPa, degrees.
 
     study(part, fixed=part.faces().sort_by(Axis.X)[0], loads=[force(end, (0, 0, -100))])
     print(solve(part).safety)
 
 One part at a time: nothing is assembled, so give what the neighbors do to it as loads by hand. Fixed faces
-are clamped, which is stiffer than any real bolt or weld. Buckling is not checked.
+are clamped, which is stiffer than any real bolt or weld. Every study also gives the factor on the loads at which
+the part buckles, which must reach safety, and its lowest natural frequency as it is held, with what carried()
+puts on it. Buckling is the linear kind, of a perfect shape: a real part buckles sooner.
 
 E, nu, yield, and density come from material=dict(E=, nu=, yield_=, density=) (MPa, MPa, g/cm3), else from
 the name in material= or part.material. PLA, PETG, ABS, and ASA take the printed strength across layers, the
@@ -64,8 +66,19 @@ def torque(faces, nmm, axis):
 
 
 def acceleration(vector):
-    """A pull on the whole mass in g, like gravity: (0, 0, -1) is the part's own weight."""
+    """A pull on the whole mass in g, like gravity: (0, 0, -1) is the part's own weight and that of what it carries."""
     return {"acceleration": tuple(vector)}
+
+
+def carried(faces, kg):
+    """A mass that the part carries on these faces, such as a motor, spread evenly over them.
+
+    It lowers the natural frequency, often many times, and acceleration() pulls on it too, so do not give its
+    weight as a force as well. Its center counts as on the faces: one that stands far out swings slower still.
+    """
+    if not kg > 0:
+        raise ValueError(f"A carried mass is above 0 kg, not {kg}.")
+    return {"faces": faces, "mass": float(kg)}
 
 
 def properties(material):
@@ -107,11 +120,14 @@ def properties(material):
             "yield": value("yield_strength", min), "density": value("density", middle) / 1000}
 
 
-def study(part, fixed, loads, safety=2, deflection=None, material=None):
+def study(part, fixed, loads, safety=2, deflection=None, material=None, above=None):
     """Put the study on the part and return it. fixed and the faces of loads are faces of this part.
 
     Vectors are given as the part stands now. They are kept in the part's own frame, so the study still holds
     after the part is moved or turned. A boolean makes a new part without a study.
+
+    safety is also the least buckling factor. above is in Hz: the study fails when the lowest natural frequency
+    is under it. Give the mass of what the part carries with carried(), or the frequency comes out too high.
     """
     if part.children:
         raise ValueError("This is an assembly; study one solid at a time.")
@@ -144,7 +160,7 @@ def study(part, fixed, loads, safety=2, deflection=None, material=None):
         kept.append(load)
     part.study = {"fixed": numbers(fixed), "loads": kept,
                   **properties(material if material is not None else getattr(part, "material", None)),
-                  "safety": safety, "deflection": deflection}
+                  "safety": safety, "deflection": deflection, "above": above}
     return part
 
 
@@ -192,9 +208,11 @@ def solver():
 
 
 def solve(part):
-    """The answer for the study on the part: safety, stress, peak, where, deflection, ok, notes and more.
+    """The answer for the study on the part: safety, stress, peak, where, deflection, buckling, frequency, ok,
+    notes and more.
 
-    where is in the part's own frame. Answers are kept in the folder LIVE_CAD_KEEP when that is set.
+    buckling is the factor on the loads, None when they do not make the part buckle below 1000 times; frequency
+    is in Hz, lowered for loads that press the part. where is in the part's own frame. Answers are kept in the folder LIVE_CAD_KEEP when that is set.
     """
     if not getattr(part, "study", None):
         raise ValueError("Call study(part, fixed, loads) on this part first.")

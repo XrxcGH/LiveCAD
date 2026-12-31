@@ -1,6 +1,6 @@
 {
   "name": "live-cad",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "A live CAD window for Claude Code: you and Claude look at, move, section, measure, and mark up the same 3D model while Claude edits it.",
   "author": { "name": "Eric Dean" },
   "repository": "https://github.com/XrxcGH/LiveCAD",

@@ -30,6 +30,7 @@ from cad_materials import helped
 from cad_mesh import HEADERS, Placer, bounds, keys, placement, properties, read_header, submap, there, write, xyz
 from cad_motion import Joints
 from cad_script import LIBRARY, captured
+from cad_orders import listed
 
 # build123d passes labels without the multi-byte flag, so STEP and GLB get accented names encoded twice.
 _extended = build123d.exporters3d.TCollection_ExtendedString
@@ -309,7 +310,7 @@ def nested(job):
     return {"files": files, "left": left}
 
 
-def table(model, refs, path):
+def table(model, refs, path, supplies=()):
     """What to cut, print, and buy, as CSV."""
     rows = cut_list([(p["label"], p.get("process") or "", p["material"] or "", b.Compound.cast(model.raw(r)), p.get("k", 0.44))
                      for r, p in ((r, model.part(r)) for r in refs) if not p.get("wire") and not p.get("unit")])
@@ -323,6 +324,21 @@ def table(model, refs, path):
             out.writerow([text(r["label"]), r["count"], r["process"], r["material"], by(r["section"]),
                           by(r.get("flat") or r.get("size") or [r["length"]]), r.get("bends", ""), by(r.get("ends", ()))])
         out.writerows([text(name), count, "bought"] + [""] * 5 for name, count in sorted(units.items()))
+        order = listed((model.part(r) for r in refs), supplies)
+        # shortcut: a spreadsheet may reread a number such as 00570 or 1E5; an apostrophe would become part of it,
+        # so write an .xlsx if that bites
+        for section in order["vendors"]:
+            out.writerows([[], ["Vendor", text(section["vendor"])], ["Part", "Number", "Needed", "Pack", "Packs to order",
+                                                                    "Price of a pack", "Total", "Currency", "Link"]])
+            for line in section["lines"]:
+                out.writerow([text(line["part"]), text(line["number"]), line["needed"], line["pack"], line["packs"],
+                              line["price"], line["total"], line["currency"], text(line["link"])])
+            out.writerows(["Subtotal", "", "", "", "", "", total, currency] for currency, total in section["totals"])
+            if section["note"]:
+                out.writerow([section["note"]])
+        if order["without"]:
+            out.writerows([[], ["No vendor yet"], ["Part", "Needed"]])
+            out.writerows([text(name), count] for name, count in order["without"])
         wires = [w for r in refs if (w := model.part(r).get("wire"))]
         if wires:
             out.writerow([])
@@ -366,6 +382,7 @@ def drawing(model, work, path, folder):
     from cad_drawing import assembly, sheets  # only drawings need it
 
     items, left, out = [], [], []
+    whole, options = work["options"], {k: v for k, v in work["options"].items() if k != "wires"}  # only the assembly names them
     says = [{**{k: v for k, v in item.items() if k != "refs"},  # all that a sheet depends on
              "shapes": [[model.part(r)["mesh"], model.part(r)["matrix"]] for r in item["refs"][0]]} for item in work["items"]]
     for item in work["items"]:
@@ -376,12 +393,12 @@ def drawing(model, work, path, folder):
                       "places": [model.part(refs[0])["matrix"] for refs in item["refs"]]})
     if len(items) > 1:
         places = [i["places"] for i in items]
-        out += drawn(folder, [says, places, work["options"]], lambda: assembly(items, work["options"]))
+        out += drawn(folder, [says, places, whole], lambda: assembly(items, whole))
     for item, said in zip(items, says):
         if item["made"]:
             try:
                 own = [[mesh, matrix if len(said["shapes"]) > 1 else 0] for mesh, matrix in said["shapes"]]
-                out += drawn(folder, [{**said, "shapes": own}, work["options"]], lambda: sheets([item], work["options"]))
+                out += drawn(folder, [{**said, "shapes": own}, options], lambda: sheets([item], options))
             except ValueError as e:
                 left.append(str(e))
     if not out:
@@ -446,7 +463,7 @@ def export(job):
             elif kind == "dxf":
                 pattern(model, refs, path)
             elif kind == "csv":
-                table(model, refs, path)
+                table(model, refs, path, job["supplies"])
             elif kind == "pdf":
                 left += drawing(model, item["drawing"], path, job["data"])
             else:

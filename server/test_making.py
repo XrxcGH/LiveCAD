@@ -1,7 +1,10 @@
 """Makeability rules on parts with one known fault each. Run: python server/test_making.py"""
+import csv
 import os
 import sys
+import tempfile
 import time
+import types
 import unittest
 
 import build123d as b
@@ -101,6 +104,164 @@ class Making(unittest.TestCase):
             setattr(part, key, value)
             self.assertRaisesRegex(ValueError, f"a {key} that lacks", extra_of, part, "p")
             delattr(part, key)
+
+    def test_an_order_is_checked_and_stands_on_bought_parts(self):
+        from cad_script import extra_of, parts_of
+        part = b.Box(1, 1, 1)
+        part.process, part.order = "bought", {"vendor": " Acme ", "price": 2}
+        self.assertEqual(extra_of(part, "p")["order"], {"vendor": "Acme", "price": 2.0, "currency": "USD"})
+        for wrong, said in (("Acme", "not a dict"), ({}, "without a vendor"), ({"vendor": "A", "sku": 1}, "unknown key 'sku'"),
+                            ({"vendor": "A\nB"}, "whose vendor"), ({"vendor": "A", "number": 5}, "whose number"),
+                            ({"vendor": "A", "price": -1}, "whose price"), ({"vendor": "A", "price": float("nan")}, "whose price"),
+                            ({"vendor": "A", "price": float("inf")}, "whose price"), ({"vendor": "A", "pack": 0}, "whose pack"), ({"vendor": "A", "pack": 10**400}, "whose pack"), ({"vendor": "A", "price": 1e300}, "whose price"),
+                            ({"vendor": "A", "pack": 2.5}, "whose pack"), ({"vendor": "A", "currency": "usd"}, "whose currency"),
+                            ({"vendor": "A", "link": "=1+1"}, "whose link")):
+            part.order = wrong
+            self.assertRaisesRegex(ValueError, f"{said}.*Write it as part.order", extra_of, part, "p")
+        part.process, part.order = "mill", {"vendor": "A"}
+        self.assertRaisesRegex(ValueError, "not bought", extra_of, part, "p")
+
+        # What comes in one piece carries the order of the assembly.
+        inside = b.Box(1, 1, 1)
+        inside.label, inside.order = "Ball", {"vendor": "Elsewhere"}
+        unit = b.Compound(label="Bearing", children=[inside])
+        unit.process, unit.order = "bought", {"vendor": "A", "number": "7"}
+        found, _ = parts_of([(unit, "Model", None)])
+        self.assertEqual([(extra["unit"], extra["order"]["vendor"]) for *_, extra in found], [("Bearing", "A")])
+        bare = b.Compound(label="Bearing", children=[inside])
+        bare.process = "bought"
+        self.assertRaisesRegex(ValueError, "on that assembly", parts_of, [(bare, "Model", None)])
+        loose = b.Compound(label="Frame", children=[b.Box(1, 1, 1)])
+        loose.order = {"vendor": "A"}
+        self.assertRaisesRegex(ValueError, "not bought", parts_of, [(loose, "Model", None)])
+
+    def test_the_order_list_of_a_cut_list(self):
+        from cad_query import table
+        def bought(label, **order):
+            return {"label": label, "process": "bought", "material": None,
+                    **({"order": {"pack": 1, "currency": "USD", **order}} if order else {})}
+
+        screw = bought("=Screw", vendor="beta", number="-1", price=2.5, pack=4)
+        ball = {**bought("Ball", vendor="Acme", number="7"), "unit": "M/=Bearing~1"}
+        parts = [screw] * 4 + [{**screw, "label": "Same screw"}] + [
+            bought("Nut", vendor="beta", price=1.0, currency="EUR"), bought("Pin", vendor="beta"),
+            ball, ball, {**ball, "unit": "M/=Bearing~2"}, bought("=Clip"), bought("=Clip")]
+        model = types.SimpleNamespace(part=parts.__getitem__, raw=lambda ref: b.Box(1, 1, 1).wrapped)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "list.csv")
+            table(model, range(len(parts)), path)
+            with open(path, newline="", encoding="utf-8-sig") as f:
+                rows = list(csv.reader(f))
+        head = ["Part", "Number", "Needed", "Pack", "Packs to order", "Price of a pack", "Total", "Currency", "Link"]
+        self.assertEqual(rows[rows.index(["Vendor", "Acme"]) - 1:], [
+            [], ["Vendor", "Acme"], head, ["'=Bearing", "7", "2", "1", "2", "", "", "USD", ""], ["1 line has no price"],
+            [], ["Vendor", "beta"], head,
+            ["'=Screw", "'-1", "5", "4", "2", "2.5", "5.0", "USD", ""],
+            ["Nut", "", "1", "1", "1", "1.0", "1.0", "EUR", ""],
+            ["Pin", "", "1", "1", "1", "", "", "USD", ""],
+            ["Subtotal", "", "", "", "", "", "1.0", "EUR"], ["Subtotal", "", "", "", "", "", "5.0", "USD"],
+            ["1 line has no price"],
+            [], ["No vendor yet"], ["Part", "Needed"], ["'=Clip", "2"]])
+
+    def test_order_lines(self):
+        from cad_orders import listed
+        def bought(label, **order):
+            return {"label": label, "process": "bought", "order": {"vendor": "V", "pack": 1, "currency": "USD", **order}}
+
+        lead = {**bought("Lead", number="L"), "wire": {}}  # a bought wire is ordered too
+        found = listed([bought("Screw", price=1.0), bought("Screw", price=4.0), bought("Washer", number="1"),
+                        bought("Other", number="1", price=9.0, pack=50, link="https://v.com"), lead])
+        lines = [(line["part"], line["needed"], line["pack"], line["total"], line["link"])
+                 for line in found["vendors"][0]["lines"]]
+        self.assertEqual(lines, [("Lead", 1, 1, None, ""), ("Screw", 1, 1, 1.0, ""), ("Screw", 1, 1, 4.0, ""),
+                                 ("Washer", 2, 50, 9.0, "https://v.com")])
+
+    def test_a_price_goes_with_its_pack(self):
+        from cad_orders import checked, listed
+
+        def line(*orders):
+            parts = [{"label": "Screw", "process": "bought", "order": checked({"vendor": "V", "number": "1", **o}, "p")} for o in orders]
+            [one] = listed(parts)["vendors"][0]["lines"]
+            return one["pack"], one["packs"], one["total"]
+
+        self.assertEqual(line({"pack": 100}, {"pack": 100}, {"price": 9}), (100, 1, 9.0))
+        self.assertEqual(line({"price": 5}, {"pack": 100, "price": 9}), (100, 1, 9.0))
+        self.assertEqual(line({}, {"pack": 100}), (100, 1, None))
+        self.assertEqual(line({"price": 5}, {}), (1, 2, 10.0))
+
+    def test_a_made_part_may_order_the_length_it_is_cut_from(self):
+        from cad_script import extra_of
+        part = b.Box(1, 1, 1)
+        part.process, part.order = "tube", {"vendor": "A", "stock": 1000, "cut": 250, "name": "Tube"}
+        self.assertEqual(extra_of(part, "p")["order"], {"vendor": "A", "name": "Tube", "stock": 1000.0, "cut": 250.0,
+                                                        "currency": "USD"})
+        for wrong, said in (({"stock": 1000}, "only one of"), ({"cut": 5}, "only one of"),
+                            ({"stock": 0, "cut": 1}, "whose stock"), ({"stock": 9, "cut": True}, "whose cut"),
+                            ({"stock": float("inf"), "cut": 1}, "whose stock"), ({"stock": 9, "cut": 10}, "longer"),
+                            ({"stock": 9, "cut": 1, "pack": 1}, "with a pack"), ({"name": " "}, "whose name")):
+            part.order = {"vendor": "A", **wrong}
+            self.assertRaisesRegex(ValueError, f"{said}.*Write it as part.order", extra_of, part, "p")
+
+    def test_wrong_supplies(self):
+        from cad_orders import supplied
+        entry = {"name": "Glue", "needed": 1, "vendor": "A"}
+        for wrong, said in (({}, "not a list"), ([5], "not a dict"), ([{**entry, "stock": 9, "cut": 1}], "only a part"),
+                            ([{"needed": 1, "vendor": "A"}], "no name"), ([{**entry, "needed": 0}], "above 0"),
+                            ([{**entry, "needed": "2"}], "above 0"), ([{**entry, "needed": 1e300}], "above 0"), ([{**entry, "needed": 1.5}], "no pack"),
+                            ([entry, {**entry, "sku": 1}], "Entry 2 .*unknown key 'sku'"),
+                            ([{"name": "Glue", "needed": 1}], "without a vendor")):
+            self.assertRaisesRegex(ValueError, f"{said}.*Write supplies.json as", supplied, wrong)
+
+    def test_lengths_of_stock(self):
+        from cad_orders import bars, checked, listed
+        self.assertEqual(bars([200] * 8, 914.4), 2)
+        self.assertEqual(bars([600] * 3, 1000), 3)  # the sum, 1800, would say 2
+        self.assertEqual(bars([500, 497], 1000), 1)
+        self.assertEqual(bars([500, 498], 1000), 2)  # the saw takes 3 mm
+        self.assertEqual(bars([1000], 1000), 1)
+
+        def cut(label, length, stock=1000.0, **order):
+            return {"label": label, "process": "tube", "order": {"vendor": "V", "pack": 1, "currency": "USD",
+                                                                "stock": stock, "cut": length, **order}}
+
+        found = listed([cut("Post", 600.0, number="T"), cut("Rail", 300.0, number="T", price=10.0, name="Tube"),
+                        cut("Long", 600.0, stock=2000.0, number="T"), cut("Arm", 100.0, name="Bar"),
+                        cut("Leg", 200.0, name="Bar"), {"label": "Cover", "process": "print"}])
+        self.assertEqual([(x["part"], x["needed"], x["pack"], x["packs"], x["total"]) for x in found["vendors"][0]["lines"]],
+                         [("Bar", 2, "1000 mm", 1, None), ("Long", 1, "2000 mm", 1, None),
+                          ("Tube", 2, "1000 mm", 1, 10.0)])
+        self.assertEqual(found["without"], [])
+        # lengths calculated in two ways are one, and a given name is the same as a label
+        kept = [checked({"vendor": "V", "number": "T", "stock": s, "cut": 3 * 304.8}, "p") for s in (914.4, 3 * 304.8)]
+        [one] = listed({"label": "Post", "process": "tube", "order": o} for o in kept)["vendors"][0]["lines"]
+        self.assertEqual((one["pack"], one["packs"]), ("914.4 mm", 2))
+        tie = {"vendor": "V", "pack": 100, "currency": "USD"}
+        [one] = listed([{"label": "Strap", "process": "bought", "order": {**tie, "name": "Tie"}}],
+                       [({**tie, "name": "Tie"}, 4)])["vendors"][0]["lines"]
+        self.assertEqual((one["needed"], one["packs"]), (5, 1))
+
+    def test_supplies_in_the_order_list(self):
+        from cad_orders import listed, supplied
+        from cad_query import table
+        screw = {"label": "Screw", "process": "bought", "material": None,
+                 "order": {"vendor": "V", "number": "S", "pack": 100, "currency": "USD", "price": 5.0}}
+        supplies = supplied([{"name": "Spare screws", "needed": 4, "vendor": "V", "number": "S"},
+                             {"name": "=Tape", "needed": 12.5, "vendor": "W", "pack": 100, "price": 8},
+                             {"name": "Glue", "needed": 2.0, "vendor": "W"}])
+        self.assertEqual(listed([], []), {"vendors": [], "without": []})
+        unpriced = {**screw, "order": {key: value for key, value in screw["order"].items() if key != "price"}}
+        [line] = listed([unpriced] * 100, supplies[:1])["vendors"][0]["lines"]
+        self.assertEqual((line["needed"], line["pack"], line["packs"]), (104, 100, 2))
+        model = types.SimpleNamespace(part=[screw].__getitem__, raw=lambda ref: b.Box(1, 1, 1).wrapped)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "list.csv")
+            table(model, range(1), path, supplies)
+            with open(path, newline="", encoding="utf-8-sig") as f:
+                rows = list(csv.reader(f))
+        for row in (["Screw", "S", "5", "100", "1", "5.0", "5.0", "USD", ""],
+                    ["'=Tape", "", "12.5", "100", "1", "8.0", "8.0", "USD", ""],
+                    ["Glue", "", "2", "1", "2", "", "", "USD", ""]):
+            self.assertIn(row, rows)
 
     def test_names(self):
         with self.assertRaisesRegex(ValueError, "Known processes: laser"):
