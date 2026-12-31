@@ -11,7 +11,7 @@ import numpy as np
 
 sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "library"))
 import worker
-from cad_motion import Joints, harmless, pairs_of, sweep
+from cad_motion import Joints, harmless, pairs_of, period, sweep
 from cad_query import Build, run
 from cad_script import parts_of
 from motion import hinge, slide
@@ -147,6 +147,24 @@ pose({"Turn": 91})"""
                       hinge(part(b.Pos(30, 0, z) * b.Cylinder(18, 10), "Two"), b.Axis((30, 0, 0), (0, 0, -1)), "Two", follows=("One", 2))]
             build = self.machine(b.Compound(label="M", children=pieces))
             self.assertEqual([harmless(build, p) for p in pairs_of(build, build.joints)] or [True], [yes], (z, radius))
+
+    def test_wheels_in_mesh_are_looked_at_for_one_tooth(self):
+        """12 teeth drive 24. The answer of one tooth may stand for all only where all are alike."""
+        def wheel(teeth, root, top, width, first=0, odd=None):
+            tooth = lambda i: b.Rot(0, 0, first + i * 360 / teeth) * b.Pos((root - 1 + top) / 2) * b.Box(top - root + 1, odd if odd and i == 6 else width, 6)
+            return b.Cylinder(root, 6) + [tooth(i) for i in range(teeth)] - b.Pos(root / 2) * b.Cylinder(3, 6)  # and a hole that does not repeat
+        for what, small, large, once, whole in (
+                ("room enough", wheel(12, 26, 33, 5), wheel(24, 56, 63, 5, 7.5), 30, None),
+                ("teeth too long to pass", wheel(12, 26, 36, 5), wheel(24, 56, 66, 9, 7.5), 30, True),
+                ("one wide tooth, at the far side as built", wheel(12, 26, 33, 5), wheel(24, 56, 63, 5, 7.5, odd=14), None, False)):
+            build = self.machine(b.Compound(label="M", children=[
+                hinge(part(small, "Small"), b.Axis.Z, "Motor"),
+                hinge(part(b.Pos(94) * large, "Large"), b.Axis((94, 0, 0), (0, 0, 1)), "Shaft", follows=("Motor", -0.5))]))
+            pair, = pairs_of(build, build.joints)
+            way, hits = period(build, pair), sweep(build, {}, 120)["motion"]
+            self.assertEqual((way and round(way, 6), len(hits)), (once, whole is not None), what)
+            if hits:
+                self.assertEqual(hits[0]["to"] - hits[0]["from"] > 300, whole, (what, hits))
 
     def test_a_large_machine(self):
         """An arm with 200 screws in a cage of 1,000 posts."""

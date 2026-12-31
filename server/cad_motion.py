@@ -110,9 +110,10 @@ LAST = {}  # (folder, build) -> the pairs to look at
 class Pair:
     """Two parts that move against each other when one joint moves."""
 
-    def __init__(self, joint, x, y, speed, spans, places, own):
+    def __init__(self, joint, x, y, speed, spans, places, own, rates):
         self.joint, self.x, self.y, self.speed, self.spans, self.places = joint, x, y, speed, spans, places
         self.own = own  # the joints that move x and not y, and those that move y and not x
+        self.rates = rates  # how far each of those goes when `joint` goes by 1
 
     def between(self, value):
         """Where y is from x."""
@@ -191,10 +192,63 @@ def pairs_of(build, joints):
                 if b != a + 1:
                     spans.append((max(limits[0], values[first] - spread / 2), min(limits[1], values[a] + spread / 2)))
                     first = b
-            own = [[joints.all[s] for s, _ in moving[body[n]] if s not in shared] for n in (i, j)]
+            steps_ = [[s for s in moving[body[n]] if s[0] not in shared] for n in (i, j)]
+            own, rates = [[joints.all[s] for s, _ in part] for part in steps_], [[ratio for _, ratio in part] for part in steps_]
             place = lambda n, name=name: lambda value: (joints.matrix(body[n], {name: value}) if body[n] else np.eye(4)) @ homes[n]
-            found.append(Pair(name, refs[i], refs[j], speed, spans, (place(i), place(j)), own))
+            found.append(Pair(name, refs[i], refs[j], speed, spans, (place(i), place(j)), own, rates))
     return found
+
+
+def turned(build, ref, point, axis):
+    """The points of a part, seen along an axis: [x, y, height], the axis at 0, 0."""
+    points, matrix = solid(build, ref).points, build.parts[ref]["matrix"]
+    if matrix:
+        home = np.reshape(matrix, (4, 4)).T
+        points = points @ home[:3, :3].T + home[:3, 3]
+    first = np.linalg.svd(axis[None])[2][1]
+    return (points - point) @ np.stack([first, np.cross(axis, first), axis], axis=1)
+
+
+def repeats(points):
+    """How often a shape comes to lie on itself in one turn about its height axis, from its points."""
+    radius = np.hypot(points[:, 0], points[:, 1])
+    rim = points[(radius > radius.max() - 0.01) & (np.abs(points[:, 2] - points[radius.argmax(), 2]) < 0.01)]
+    count = len(np.unique(np.round(rim[:, :2], 2), axis=0))
+    cell = 0.02
+    keys_ = lambda p: (np.floor(p / cell).astype(np.int64) + 2**20) @ np.array([1, 2**21, 2**42])
+    # each point also in the cells next to it, so that rounding cannot part two that are the same
+    known = np.unique([keys_(points + np.array(s) * cell / 4) for s in np.ndindex(2, 2, 2)] +
+                      [keys_(points - np.array(s) * cell / 4) for s in np.ndindex(2, 2, 2)])
+    for n in range(count, 1, -1):
+        if count % n == 0:
+            c, s = math.cos(2 * math.pi / n), math.sin(2 * math.pi / n)
+            if np.isin(keys_(points @ np.array([[c, s, 0], [-s, c, 0], [0, 0, 1]])), known).all():
+                return n
+    return 1
+
+
+def period(build, pair):
+    """After how much of the joint's way two gears in mesh stand as before, tooth for tooth; None if they never do."""
+    first, second = pair.own
+    if len(first) != 1 or len(second) != 1 or first[0]["kind"] != "hinge" or second[0]["kind"] != "hinge":
+        return None
+    axis, between = np.array(first[0]["direction"], float), np.subtract(second[0]["point"], first[0]["point"])
+    if abs(axis @ second[0]["direction"]) < 1 - 1e-9:
+        return None
+    distance = np.linalg.norm(between - axis * (between @ axis))
+    shapes = [turned(build, ref, np.array(j["point"], float), axis) for ref, j in ((pair.x, first[0]), (pair.y, second[0]))]
+    radii = [np.hypot(s[:, 0], s[:, 1]) for s in shapes]
+    margin = 1 + solid(build, pair.x).dev + solid(build, pair.y).dev
+    # only what the other one can reach has to repeat: spokes and a keyway do not matter
+    near = [s[r > distance - other.max() - margin] for s, r, other in zip(shapes, radii, reversed(radii))]
+    if not all(map(len, near)):
+        return None
+    turns = [repeats(s) * abs(rate[0]) / 360 for s, rate in zip(near, pair.rates)]
+    for k in range(1, 13):
+        way = k / turns[0]
+        if abs(way * turns[1] - round(way * turns[1])) < 1e-6 and round(way * turns[1]):
+            return way
+    return None
 
 
 CELLS = 600
@@ -293,26 +347,33 @@ def collide(build, pair):
         common = a.manifold ^ moved_b
         return 0.0, sum(v for v, _, _ in thick_pieces(common, a, b)) if not common.is_empty() else 0.0
 
-    if any(low <= 0 <= high for low, high in pair.spans) and cut(0.0)[1]:
+    if any(low <= 0 <= high for low, high in pair.spans) and cut(0.0, 0)[1]:
         return None  # it does so as built, which the overlaps say
-    hits = []
-    for low, high in pair.spans:
-        least = max(MOVE / pair.speed, (high - low) / LOOKS)
-        value, near = low, 2 * least * pair.speed + a.dev + b.dev
-        far, blind = near, 0
-        while True:
-            # Looking far takes long between fine meshes, and only pays when there is nothing near.
-            gap, volume = cut(value, 0 if blind else far)
-            if blind:
-                blind -= 1
-            else:
-                far = min(FAR, 2 * far) if gap >= far else max(near, 1.5 * gap)
-                blind = BLIND if gap - a.dev - b.dev <= least * pair.speed else 0
-            if volume:
-                hits.append((value, volume))
-            if value >= high:
-                break
-            value = min(high, value + max(least, (gap - a.dev - b.dev) / pair.speed))
+    def looked(spans, looks=LOOKS):
+        hits = []
+        for low, high in spans:
+            least = max(MOVE / pair.speed, (high - low) / looks)
+            value, near = low, 2 * least * pair.speed + a.dev + b.dev
+            far, blind = near, 0
+            while True:
+                # Looking far takes long between fine meshes, and only pays when there is nothing near.
+                gap, volume = cut(value, 0 if blind else far)
+                if blind:
+                    blind -= 1
+                else:
+                    far = min(FAR, 2 * far) if gap >= far else max(near, 1.5 * gap)
+                    blind = BLIND if gap - a.dev - b.dev <= least * pair.speed else 0
+                if volume:
+                    hits.append((value, volume))
+                if value >= high:
+                    break
+                value = min(high, value + max(least, (gap - a.dev - b.dev) / pair.speed))
+        return hits
+
+    once = period(build, pair)
+    hits = looked([(low, min(high, low + once)) for low, high in pair.spans], LOOKS // 4) if once else looked(pair.spans)
+    if once and hits:
+        hits = looked(pair.spans)  # to say from where to where
     if not hits:
         return None
     worst, volume = max(hits, key=lambda h: h[1])

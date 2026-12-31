@@ -6,11 +6,13 @@ import time
 import unittest
 
 import build123d as b
+import manifold3d
+import numpy as np
 from bd_warehouse.fastener import SocketHeadCapScrew
 from bd_warehouse.gear import InvoluteToothProfile
 
 import worker
-from cad_fit import fit
+from cad_fit import TOUCH, fit, meet
 from cad_query import Build
 
 worker.send = lambda message: None  # its progress lines
@@ -151,6 +153,25 @@ class NotReported(Case):
         balls = {f"ball{a}": b.Rot(Z=a) * b.Pos(10, 0, 0) * b.Sphere(2) for a in (0, 90, 200)}
         found = self.fit(inner=inner, outer=outer, **balls)
         self.assertEqual((found["overlaps"], found["loose"]), ([], []), found)
+
+
+class Boxes(unittest.TestCase):
+    def test_only_boxes_that_are_apart_are_ruled_out(self):
+        """2,000 pairs of boxes, turned at random, against their true distance."""
+        rng, count = np.random.default_rng(3), 2000
+        size, matrices = rng.uniform(1, 40, (2 * count, 3)), np.tile(np.eye(4), (2 * count, 1, 1))
+        turns = np.linalg.qr(rng.normal(size=(2 * count, 3, 3)))[0]
+        matrices[:, :3, :3] = turns * np.linalg.det(turns)[:, None, None]
+        matrices[:, :3, 3] = rng.uniform(-22, 22, (2 * count, 3))
+        low = rng.uniform(-30, 30, (2 * count, 3))  # a part is seldom modeled around its origin
+        matrices[:, :3, 3] -= np.einsum("nij,nj->ni", matrices[:, :3, :3], low + size / 2)
+        first, second = np.arange(count), np.arange(count, 2 * count)
+        boxes = [manifold3d.Manifold.cube(s).translate(at).transform(m[:3]) for s, at, m in zip(size, low, matrices)]
+        gap = np.array([boxes[i].min_gap(boxes[j], 60) for i, j in zip(first, second)])
+        found = meet(low, low + size, matrices, first, second)
+        self.assertTrue(found[gap <= TOUCH].all())
+        self.assertFalse(found[gap > 0.5].any())
+        self.assertGreater(min((gap <= TOUCH).sum(), (gap > 0.5).sum()), 300)
 
 
 class Loose(Case):

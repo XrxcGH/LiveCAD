@@ -147,16 +147,19 @@ def smallest_side(shape, matrix):
     return min(q - p for p, q in zip(low, high))
 
 
-def crossed(a, b, rel):
+def crossed(a, b, rel, common):
     """Do parallel cylinders of the two reach into each other? Then a thin common volume is not faceting."""
     turn, shift = rel[:3, :3], rel[:3, 3]
+    corners, off = np.asarray(common.to_mesh().vert_properties)[:, :3], a.dev + b.dev + 0.02
+    on = lambda p, axis, r: np.abs(np.linalg.norm(np.cross(corners - p, axis), axis=1) - r) <= off
     for p, axis, r, hole in a.cylinders:
         for q, other, s, other_hole in b.cylinders:
             if (hole and other_hole) or np.linalg.norm(np.cross(turn @ other, axis)) >= 1e-3:
                 continue
             apart = np.linalg.norm(np.cross(turn @ q + shift - p, axis))
             into = apart + s - r if hole else apart + r - s if other_hole else r + s - apart
-            if into > 0.005 and apart < r + s:
+            # what they share reaches both: a bearing in its bore shares nothing with the outside of the boss
+            if into > 0.005 and apart < r + s and (on(p, axis, r) & on(turn @ q + shift, axis, s)).any():
                 return True
     return False
 
@@ -231,7 +234,7 @@ def look(build, x, y, rel, matrix):
         common = a.manifold ^ moved
         sliver = not common.is_empty() and common.volume() > 0
         thick = thick_pieces(common, a, b) if sliver else []
-        if not thick and not (sliver and crossed(a, b, rel)):
+        if not thick and not (sliver and crossed(a, b, rel, common)):
             return {"touch": near(build, x, y, a, b, moved, sliver), "hit": None}
     pieces = exact_common(build.placed(x), build.placed(y))
     back = np.linalg.inv(matrix)
@@ -265,6 +268,27 @@ def candidates(low, high):
     second = first + 1 + np.arange(counts.sum()) - np.repeat(counts.cumsum() - counts, counts)
     meets = ((low[first, 1:] <= high[second, 1:]) & (low[second, 1:] <= high[first, 1:])).all(axis=1)
     return order[first[meets]], order[second[meets]]
+
+
+def meet(low, high, matrices, first, second):
+    """Which pairs of parts can touch, by their boxes as modeled: those that no plane square to a side, or to two edges, parts.
+
+    A turned part fills little of its box along the world's axes, so this leaves far fewer pairs to look at.
+    """
+    size = np.linalg.norm(high - low, axis=1)
+    margin = (TOUCH + 0.01 + 0.001 * (np.maximum(size, 10)[first] + np.maximum(size, 10)[second]))[:, None]  # both as coarsely meshed as can be
+    turn, half = matrices[:, :3, :3], (high - low) / 2
+    middle = np.einsum("nij,nj->ni", turn, (low + high) / 2) + matrices[:, :3, 3]
+    between, a, b = middle[second] - middle[first], half[first] + margin, half[second]
+    rel = np.einsum("nki,nkj->nij", turn[first], turn[second])
+    wide, d = np.abs(rel) + 1e-9, np.einsum("nki,nk->ni", turn[first], between)
+    found = (np.abs(d) <= a + np.einsum("nij,nj->ni", wide, b)).all(1)
+    found &= (np.abs(np.einsum("nki,nk->ni", turn[second], between)) <= np.einsum("nij,ni->nj", wide, a) + b).all(1)
+    for i, j in np.ndindex(3, 3):
+        p, q, r, s = (i + 1) % 3, (i + 2) % 3, (j + 1) % 3, (j + 2) % 3
+        reach = a[:, p] * wide[:, q, j] + a[:, q] * wide[:, p, j] + b[:, r] * wide[:, i, s] + b[:, s] * wide[:, i, r]
+        found &= np.abs(d[:, q] * rel[:, p, j] - d[:, p] * rel[:, q, j]) <= reach
+    return found
 
 
 def pair_keys(names, matrices, first, second):
@@ -327,6 +351,9 @@ def fit(build, kept, seconds):
     unit = np.array([units.setdefault(p.get("unit") or -i, i) for i, p in enumerate(parts, 1)])
     apart = unit[first] != unit[second]
     first, second = first[apart], second[apart]
+    own = np.array([build.header(r)["bbox"] for r in refs], float)
+    near_ = meet(own[:, 0], own[:, 1], matrices, first, second)
+    first, second = first[near_], second[near_]
     pairs = pair_keys(np.array([p["mesh"] for p in parts]), matrices, first, second)
 
     results, waiting = {}, {}
