@@ -109,11 +109,11 @@ class Making(unittest.TestCase):
         from cad_script import extra_of, parts_of
         part = b.Box(1, 1, 1)
         part.process, part.order = "bought", {"vendor": " Acme ", "price": 2}
-        self.assertEqual(extra_of(part, "p")["order"], {"vendor": "Acme", "price": 2.0, "pack": 1, "currency": "USD"})
+        self.assertEqual(extra_of(part, "p")["order"], {"vendor": "Acme", "price": 2.0, "currency": "USD"})
         for wrong, said in (("Acme", "not a dict"), ({}, "without a vendor"), ({"vendor": "A", "sku": 1}, "unknown key 'sku'"),
                             ({"vendor": "A\nB"}, "whose vendor"), ({"vendor": "A", "number": 5}, "whose number"),
                             ({"vendor": "A", "price": -1}, "whose price"), ({"vendor": "A", "price": float("nan")}, "whose price"),
-                            ({"vendor": "A", "price": float("inf")}, "whose price"), ({"vendor": "A", "pack": 0}, "whose pack"),
+                            ({"vendor": "A", "price": float("inf")}, "whose price"), ({"vendor": "A", "pack": 0}, "whose pack"), ({"vendor": "A", "pack": 10**400}, "whose pack"), ({"vendor": "A", "price": 1e300}, "whose price"),
                             ({"vendor": "A", "pack": 2.5}, "whose pack"), ({"vendor": "A", "currency": "usd"}, "whose currency"),
                             ({"vendor": "A", "link": "=1+1"}, "whose link")):
             part.order = wrong
@@ -176,12 +176,25 @@ class Making(unittest.TestCase):
         self.assertEqual(lines, [("Lead", 1, 1, None, ""), ("Screw", 1, 1, 1.0, ""), ("Screw", 1, 1, 4.0, ""),
                                  ("Washer", 2, 50, 9.0, "https://v.com")])
 
+    def test_a_price_goes_with_its_pack(self):
+        from cad_orders import checked, listed
+
+        def line(*orders):
+            parts = [{"label": "Screw", "process": "bought", "order": checked({"vendor": "V", "number": "1", **o}, "p")} for o in orders]
+            [one] = listed(parts)["vendors"][0]["lines"]
+            return one["pack"], one["packs"], one["total"]
+
+        self.assertEqual(line({"pack": 100}, {"pack": 100}, {"price": 9}), (100, 1, 9.0))
+        self.assertEqual(line({"price": 5}, {"pack": 100, "price": 9}), (100, 1, 9.0))
+        self.assertEqual(line({}, {"pack": 100}), (100, 1, None))
+        self.assertEqual(line({"price": 5}, {}), (1, 2, 10.0))
+
     def test_a_made_part_may_order_the_length_it_is_cut_from(self):
         from cad_script import extra_of
         part = b.Box(1, 1, 1)
         part.process, part.order = "tube", {"vendor": "A", "stock": 1000, "cut": 250, "name": "Tube"}
         self.assertEqual(extra_of(part, "p")["order"], {"vendor": "A", "name": "Tube", "stock": 1000.0, "cut": 250.0,
-                                                        "pack": 1, "currency": "USD"})
+                                                        "currency": "USD"})
         for wrong, said in (({"stock": 1000}, "only one of"), ({"cut": 5}, "only one of"),
                             ({"stock": 0, "cut": 1}, "whose stock"), ({"stock": 9, "cut": True}, "whose cut"),
                             ({"stock": float("inf"), "cut": 1}, "whose stock"), ({"stock": 9, "cut": 10}, "longer"),
@@ -194,7 +207,7 @@ class Making(unittest.TestCase):
         entry = {"name": "Glue", "needed": 1, "vendor": "A"}
         for wrong, said in (({}, "not a list"), ([5], "not a dict"), ([{**entry, "stock": 9, "cut": 1}], "only a part"),
                             ([{"needed": 1, "vendor": "A"}], "no name"), ([{**entry, "needed": 0}], "above 0"),
-                            ([{**entry, "needed": "2"}], "above 0"), ([{**entry, "needed": 1.5}], "no pack"),
+                            ([{**entry, "needed": "2"}], "above 0"), ([{**entry, "needed": 1e300}], "above 0"), ([{**entry, "needed": 1.5}], "no pack"),
                             ([entry, {**entry, "sku": 1}], "Entry 2 .*unknown key 'sku'"),
                             ([{"name": "Glue", "needed": 1}], "without a vendor")):
             self.assertRaisesRegex(ValueError, f"{said}.*Write supplies.json as", supplied, wrong)

@@ -3,11 +3,11 @@ docs/protocol.md."""
 import json
 import math
 import re
-import sys
 from collections import Counter
 
 KEYS = ("vendor", "number", "price", "pack", "currency", "link", "name", "stock", "cut")
 KERF = 3  # mm that each saw cut takes from a length of stock
+MOST = 10**9  # of anything, so that every total is a number
 HOW = ('Write it as part.order = {"vendor": "McMaster-Carr", "number": "91290A140", "price": 14.25, "pack": 100, '
        '"currency": "USD", "link": "https://..."}. Only vendor is needed, and price is for one pack. For material cut '
        'from a length, add "stock" (the length sold, mm) and "cut" (the length this part takes, mm), without "pack": '
@@ -17,11 +17,11 @@ SUPPLIES = ('Write supplies.json as [{"name": "Glue", "needed": 2, "vendor": "Ac
 
 
 def above(value):
-    return not isinstance(value, bool) and isinstance(value, (int, float)) and 0 < value <= sys.float_info.max
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and 0 < value <= MOST
 
 
 def checked(order, ref, how=HOW):
-    """The order as it is kept, with its pack and currency filled in, or ValueError."""
+    """The order as it is kept, with its currency filled in, or ValueError."""
     def wrong(what):
         raise ValueError(f"{ref} has an order {what}. {how}")
 
@@ -42,27 +42,29 @@ def checked(order, ref, how=HOW):
         wrong("whose link does not start with https://")
     if "price" in order:
         price = order["price"]
-        if isinstance(price, bool) or not isinstance(price, (int, float)) or not 0 <= price <= sys.float_info.max:
-            wrong("whose price is not a number of at least 0")
+        if isinstance(price, bool) or not isinstance(price, (int, float)) or not 0 <= price <= MOST:
+            wrong("whose price is not a number from 0 to a billion")
         kept["price"] = float(price)
     if ("stock" in order) != ("cut" in order):
         wrong("with only one of stock and cut")
     if "stock" in order:
         for key in ("stock", "cut"):
             if not above(order[key]):
-                wrong(f"whose {key} is not a number above 0")
+                wrong(f"whose {key} is not a number above 0 and up to a billion")
             # a calculated length differs in its last digits
             kept[key] = round(float(order[key]), 6)
         if kept["cut"] > kept["stock"]:
             wrong("whose cut is longer than its stock")
         if "pack" in order:
             wrong("with a pack beside its stock, whose price is for one length")
-    pack, currency = order.get("pack", 1), order.get("currency", "USD")
-    if isinstance(pack, bool) or not isinstance(pack, int) or pack < 1:
-        wrong("whose pack is not a whole number of at least 1")
+    if "pack" in order:
+        pack = kept["pack"] = order["pack"]
+        if isinstance(pack, bool) or not isinstance(pack, int) or not 1 <= pack <= MOST:
+            wrong("whose pack is not a whole number from 1 to a billion")
+    currency = order.get("currency", "USD")
     if not isinstance(currency, str) or not re.fullmatch("[A-Z]{3}", currency):
         wrong("whose currency is not three capital letters")
-    return kept | {"pack": pack, "currency": currency}
+    return kept | {"currency": currency}
 
 
 def supplied(entries):
@@ -84,7 +86,7 @@ def supplied(entries):
             wrong("has no name")
         needed = entry.get("needed")
         if not above(needed):
-            wrong("has a needed that is not a number above 0")
+            wrong("has a needed that is not a number above 0 and up to a billion")
         if needed % 1 and "pack" not in entry:
             wrong("has a needed that is a fraction but no pack")
         order = checked({key: value for key, value in entry.items() if key != "needed"}, ref, SUPPLIES)
@@ -106,10 +108,16 @@ def bars(cuts, stock):
     return len(used)
 
 
+def given(orders, *keys):
+    """The first of these orders that says all of this."""
+    return next((order for order in orders if all(key in order for key in keys)), {})
+
+
 def listed(parts, supplies=()):
     """The order list of these parts, as they stand in model.json, and of `supplies`: a section for each vendor, and the
     bought parts that have none. A unit counts once, and parts with the same vendor and number are one line, named by the
-    first name given, else by the first of them. Lengths of stock that differ are lines of their own."""
+    first name given, else by the first of them. A price goes with the pack it was given for. Lengths of stock that
+    differ are lines of their own."""
     vendors, without, units = {}, Counter(), set()
 
     def add(order, label, needed):
@@ -117,20 +125,12 @@ def listed(parts, supplies=()):
         if number:
             key = number, stock
         else:  # with no number, only all of it but the cut tells parts apart
-            alike = {name: value for name, value in order.items() if name not in ("cut", "name")}
+            alike = {name: value for name, value in {"pack": 1, **order}.items() if name not in ("cut", "name")}
             key = order.get("name", label), json.dumps(alike, sort_keys=True)
-        first = {"number": number or "", "part": label, "needed": 0, "stock": stock, "cuts": []}
+        first = {"number": number or "", "part": label, "needed": 0, "stock": stock, "orders": []}
         line = vendors.setdefault(order["vendor"], {}).setdefault(key, first)
         line["needed"] += needed
-        if stock:
-            line["cuts"].append(order["cut"])
-        # a later part of the line may be the first to give a name, a price, or a link
-        # until then the larger pack stays: 1 is what an order without one has
-        if "price" not in line and ("price" in order or order["pack"] >= line.get("pack", 1)):
-            line.update({name: order[name] for name in ("price", "pack", "currency") if name in order})
-        for name in ("name", "link"):
-            if name in order:
-                line.setdefault(name, order[name])
+        line["orders"].append(order)
 
     for part in parts:
         unit, order = part.get("unit"), part.get("order")
@@ -150,20 +150,22 @@ def listed(parts, supplies=()):
     for vendor in sorted(vendors, key=str.casefold):
         lines, totals, unpriced = [], Counter(), 0
         for line in vendors[vendor].values():
-            needed, stock = round(line["needed"], 6), line["stock"]
+            needed, stock, orders = round(line["needed"], 6), line["stock"], line["orders"]
+            both = given(orders, "price", "pack")
+            priced, size = both or given(orders, "price"), (both or given(orders, "pack")).get("pack", 1)
             needed = int(needed) if needed == int(needed) else needed
-            packs = bars(line["cuts"], stock) if stock else max(1, math.ceil(round(needed / line["pack"], 9)))
-            price = line.get("price")
+            packs = bars([order["cut"] for order in orders], stock) if stock else max(1, math.ceil(round(needed / size, 9)))
+            price = priced.get("price")
             total = None if price is None else round(price * packs, 4)
             if total is None:
                 unpriced += 1
             else:
-                totals[line["currency"]] += total
+                totals[priced["currency"]] += total
             # what is sold by length shows that length as its pack
-            pack = f"{round(stock, 3):.15g} mm" if stock else line["pack"]
-            lines.append({"part": line.get("name", line["part"]), "needed": needed, "pack": pack,
-                          "currency": line["currency"], "packs": packs, "number": line["number"], "price": price,
-                          "total": total, "link": line.get("link", "")})
+            pack = f"{round(stock, 3):.15g} mm" if stock else size
+            lines.append({"part": given(orders, "name").get("name", line["part"]), "needed": needed, "pack": pack,
+                          "currency": priced.get("currency", "USD"), "packs": packs, "number": line["number"],
+                          "price": price, "total": total, "link": given(orders, "link").get("link", "")})
         lines.sort(key=lambda line: line["part"].casefold())
         note = f"{unpriced} line{' has' if unpriced == 1 else 's have'} no price" if unpriced else ""
         sections.append({"vendor": vendor, "lines": lines, "note": note,
