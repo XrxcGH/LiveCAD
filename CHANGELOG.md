@@ -12,6 +12,7 @@ What changed for you in each version.
 
 ### Better
 
+- The assembly drawing says how many wires it leaves out, and that they are in the cut list.
 - **Research for large designs.** Claude sends as many researchers as the design needs, each with its own topic, and has the numbers that a whole machine rests on read a second time before it builds on them.
 
 ## 0.2.0

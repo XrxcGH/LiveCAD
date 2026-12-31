@@ -109,7 +109,9 @@ class Queries:
                           "drawing": {**usual, **part.get("drawing", {})}})
         whole = posixpath.commonpath(refs).split("/")[-1] or Path(self.shown_path).stem
         number, name = parted(re.sub(r"~\d+$", "", whole))
-        return {"items": items, "options": {**settings, "number": number, "name": name, "date": time.strftime("%Y-%m-%d"), "drawing": usual}}
+        wires = sum(bool(self.parts[r].get("wire")) and self.parts[r].get("process") != "bought" for r in refs)
+        return {"items": items, "options": {**settings, "number": number, "name": name, "date": time.strftime("%Y-%m-%d"),
+                                            "drawing": usual, "wires": wires}}
 
     def sheets(self, path):
         """Write the sheets of the whole model as JSON for drawing.py. The answer names what could not be drawn."""

@@ -382,6 +382,7 @@ def drawing(model, work, path, folder):
     from cad_drawing import assembly, sheets  # only drawings need it
 
     items, left, out = [], [], []
+    whole, options = work["options"], {k: v for k, v in work["options"].items() if k != "wires"}  # only the assembly names them
     says = [{**{k: v for k, v in item.items() if k != "refs"},  # all that a sheet depends on
              "shapes": [[model.part(r)["mesh"], model.part(r)["matrix"]] for r in item["refs"][0]]} for item in work["items"]]
     for item in work["items"]:
@@ -392,12 +393,12 @@ def drawing(model, work, path, folder):
                       "places": [model.part(refs[0])["matrix"] for refs in item["refs"]]})
     if len(items) > 1:
         places = [i["places"] for i in items]
-        out += drawn(folder, [says, places, work["options"]], lambda: assembly(items, work["options"]))
+        out += drawn(folder, [says, places, whole], lambda: assembly(items, whole))
     for item, said in zip(items, says):
         if item["made"]:
             try:
                 own = [[mesh, matrix if len(said["shapes"]) > 1 else 0] for mesh, matrix in said["shapes"]]
-                out += drawn(folder, [{**said, "shapes": own}, work["options"]], lambda: sheets([item], work["options"]))
+                out += drawn(folder, [{**said, "shapes": own}, options], lambda: sheets([item], options))
             except ValueError as e:
                 left.append(str(e))
     if not out:

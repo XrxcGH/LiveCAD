@@ -710,7 +710,15 @@ class Assembly(Check):
         self.assertEqual([(x["value"], x["count"]) for x in of(made[0], "item")], [(1, 1), (2, 4), (3, 1)])
         self.assertIn("Bought", words(made[0]))
         self.assertEqual(values(made[0], "overall", view="front", axis="x"), [120])
+        self.assertNotIn("WIRE", words(made[0]))
         self.assert_clean(made[0])
+
+    def test_wires_are_named(self):
+        parts = [part(plate(), name=f"Plate {i}", quantity=None, places=[placed(0, 0, 10 * i)]) for i in range(2)]
+        for count, said in ((1, "1 WIRE NOT SHOWN"), (12, "12 WIRES NOT SHOWN")):
+            made = d.assembly(parts, {"wires": count})
+            self.assertIn(said, words(made[0]))
+            self.assert_clean(made[0])
 
     def test_long_list_goes_on(self):
         parts = [part(b.Box(10, 10, 4 + i % 5).solids()[0], name=f"Block {i}", quantity=None,
