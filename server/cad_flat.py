@@ -1,5 +1,6 @@
 """Plates, bent parts and tubes to the files a shop cuts from: flat profiles, unfolding, DXF, cut list."""
 import math
+from contextlib import contextmanager
 
 import build123d as b
 import ezdxf
@@ -209,6 +210,50 @@ def second_operations(shape):
     return _plate(shape)[1]
 
 
+def _round_cuts(faces, place, t):
+    """Holes with a countersink, counterbore or blind bottom in the unfolded sides.
+
+    {(face, center): (bore radius, or 0 when not through; center; marks; volume they take beyond the bore)}
+    """
+    found = {}
+    for f in faces:
+        if f.geom_type == b.GeomType.CYLINDER and _concave(f):
+            axis, radius = _surface(f).Cylinder().Axis(), _surface(f).Cylinder().Radius()
+        elif f.geom_type == b.GeomType.CONE:
+            axis = _surface(f).Cone().Axis()
+            radius = max(e.radius for e in f.edges() if e.geom_type == b.GeomType.CIRCLE)
+        else:
+            continue
+        way, at = b.Vector(axis.Direction()), b.Vector(axis.Location())
+        for i in place:
+            n, p = faces[i].normal_at(), faces[i].position_at(0.5, 0.5)
+            if abs(way.dot(n)) < 1 - 1e-7:
+                continue
+            c = at + way * ((p - at).dot(n) / way.dot(n))
+            deep = [(p - v.center()).dot(n) for v in f.vertices()]
+            if min(deep) > -TOL and max(deep) < t + TOL and b.Face(faces[i].outer_wire()).is_inside(c):
+                key = i, tuple(round(v, 3) for v in c)
+                found.setdefault(key, (c, []))[1].append(
+                    (radius, min(deep), max(deep), f.geom_type == b.GeomType.CONE))
+                break
+    cuts = {}
+    for key, (c, stack) in found.items():
+        reach = 0
+        for _, z0, z1, _ in sorted(stack, key=lambda s: s[1]):
+            if z0 < reach + 1e-3:
+                reach = max(reach, z1)
+        bore = min((r for r, *_, cone in stack if not cone), default=0) if reach > t - 1e-3 else 0
+        marks = [("countersink" if cone else "counterbore" if bore else "blind hole", 2 * r, z1 - z0,
+                  "top" if z0 < 1e-3 else "bottom") for r, z0, z1, cone in stack
+                 if (r > bore + 1e-4 if bore else not cone)]
+        if marks:
+            extra = sum(math.pi * (z1 - z0) * ((r * r + r * bore + bore * bore) / 3 - bore * bore if cone
+                                               else r * r - bore * bore)
+                        for r, z0, z1, cone in stack if (r > bore + 1e-4 if bore else not cone))
+            cuts[key] = bore, c, marks, extra
+    return cuts
+
+
 def _walk(solid, start, k):
     """Unfold the sheet surface that `start` is part of: (face, bend edges, [(angle, way)], thickness)."""
     faces = list(solid.faces())
@@ -317,10 +362,17 @@ def _walk(solid, start, k):
         face = faces[c]
         radius = _surface(face).Cylinder().Radius()
         volume += face.area * t * (radius + (t if _concave(face) else -t) / 2) / radius
-    # shortcut: a volume test stands in for checking thickness face by face; countersinks in bent sheet need more
+    cuts = _round_cuts(faces, place, t)
+    for (i, spot), (bore, _, _, extra) in cuts.items():
+        mouth = max((e.radius for e in faces[i].edges() if e.geom_type == b.GeomType.CIRCLE
+                     and tuple(round(v, 3) for v in e.arc_center) == spot), default=0)
+        volume += math.pi * (mouth ** 2 - bore ** 2) * t - extra
+    # shortcut: a volume test stands in for checking thickness face by face
     if developed and abs(volume - solid.volume) > 0.005 * solid.volume:
         raise ValueError("not a bent sheet of constant thickness: parts of it are not on the unfolded sheet")
 
+    marks = [(kind, b.Edge.make_line(at := b.Vector(gp_Pnt(*c).Transformed(place[i])), at + b.Vector(1, 0, 0)),
+              *rest) for (i, _), (_, c, found, _) in cuts.items() for kind, *rest in found]
     outline = []
     for n, edge in edges.items():
         on = around.get(n, set()) & sheet
@@ -328,6 +380,15 @@ def _walk(solid, start, k):
             continue
         i = on.pop()
         if i in place:
+            if edge.geom_type == b.GeomType.CIRCLE:
+                middle = edge.arc_center
+                cut = cuts.get((i, tuple(round(v, 3) for v in middle)))
+                if cut and not cut[0]:
+                    continue  # a blind hole is not cut out
+                if cut and edge.radius > cut[0] + 1e-4:  # the mouth of a countersink: cut the bore only
+                    shrink = gp_Trsf()
+                    shrink.SetScale(gp_Pnt(*middle), cut[0] / edge.radius)
+                    edge = _move(edge, shrink)
             outline.append(_move(edge, place[i]))
             continue
         develop, axis, center = developed[i]
@@ -339,7 +400,7 @@ def _walk(solid, start, k):
                 and (edge.arc_center - center).cross(axis).length < 1e-4
         points = [develop(edge.position_at(u / (1 if straight else 32))) for u in range(2 if straight else 33)]
         outline.append(b.Edge.make_line(*points) if straight else b.Edge.make_spline(points))
-    return outline, bends, t
+    return outline, bends, t, marks
 
 
 def _turned(vector, axis, angle):
@@ -353,7 +414,7 @@ def _unfold(shape, k):
     if not flats:
         raise ValueError("neither flat nor bent sheet: it has no flat face")
     start = max(flats, key=lambda i: round(faces[i].area, 3))
-    outline, bends, t = _walk(solid, start, k)
+    outline, bends, t, marks = _walk(solid, start, k)
     if not bends:
         face, _, t = _plate(solid)
         return face, [], t
@@ -361,11 +422,14 @@ def _unfold(shape, k):
         normal, point = faces[start].normal_at(), faces[start].position_at(0.5, 0.5)
         behind = [i for i in flats if faces[i].normal_at().dot(normal) < -1 + 1e-7
                   and abs((faces[i].position_at(0.5, 0.5) - point).dot(normal) + t) < 1e-4]
-        outline, bends, t = _walk(solid, max(behind, key=lambda i: faces[i].area), k)
+        outline, bends, t, marks = _walk(solid, max(behind, key=lambda i: faces[i].area), k)
     wires = sorted(b.Wire.combine(outline, tol=1e-4), key=lambda w: -w.bounding_box().diagonal)
     if not all(w.is_closed for w in wires):
         raise ValueError("the flat pattern does not close up: this is not a plain bent sheet")
-    face, lines = _layout(b.Face(wires[0], wires[1:]), [line for line, *_ in bends])
+    face, lines = _layout(b.Face(wires[0], wires[1:]), [line for line, *_ in bends] + [m[1] for m in marks])
+    # carried on the face, for write_dxf
+    face.marks = [(kind, (p.position_at(0).X, p.position_at(0).Y), *rest)
+                  for (kind, _, *rest), p in zip(marks, lines[len(bends):])]
     found = [(line, angle, way) for line, (_, angle, way) in zip(lines, bends)]
     return face, sorted(found, key=lambda f: (round(f[0].center().X, 3), round(f[0].center().Y, 3))), t
 
@@ -440,7 +504,8 @@ def _cut(msp, wire):
             _spline(msp, edge, attributes)
 
 
-def write_dxf(path, face, bends=(), marks=(), text=None):
+@contextmanager
+def _drawing(path):
     """DXF R2010 in millimeters: R12 has no splines and no units. Layers CUT, BEND (dashed) and MARK."""
     fixed = ezdxf.options.write_fixed_meta_data_for_testing
     ezdxf.options.write_fixed_meta_data_for_testing = True  # no dates or random ids: same part, same file
@@ -450,24 +515,57 @@ def write_dxf(path, face, bends=(), marks=(), text=None):
         doc.linetypes.add("DASHED", pattern=[9.0, 6.0, -3.0])
         for name, color, line in (("CUT", 7, "Continuous"), ("BEND", 5, "DASHED"), ("MARK", 1, "Continuous")):
             doc.layers.add(name, color=color, linetype=line)
-        msp = doc.modelspace()
-        for wire in [face.outer_wire(), *face.inner_wires()]:
-            _cut(msp, wire)
-
-        def note(words, at, layer):
-            msp.add_text(words, height=3, dxfattribs={"layer": layer, "insert": at})
-
-        for line, angle, way in bends:
-            msp.add_line(_point(line.position_at(0)), _point(line.position_at(1)), dxfattribs={"layer": "BEND"})
-            note(f"{way.upper()} {angle:g}", _point(line.position_at(0.5)), "BEND")
-        for kind, (x, y), diameter, depth, side in marks:
-            msp.add_circle((x, y), diameter / 2, dxfattribs={"layer": "MARK"})
-            note(f"{kind} D{round(diameter, 3):g} depth {round(depth, 3):g} {side}", (x + diameter / 2 + 1, y), "MARK")
-        if text:
-            note(text, (0, -6), "MARK")
+        yield doc
         doc.saveas(path)
     finally:
         ezdxf.options.write_fixed_meta_data_for_testing = fixed
+
+
+def _note(msp, words, at, layer, height=3):
+    return msp.add_text(words, height=height, dxfattribs={"layer": layer, "insert": at})
+
+
+def _draw(msp, face, bends, marks):
+    for wire in [face.outer_wire(), *face.inner_wires()]:
+        _cut(msp, wire)
+    for line, angle, way in bends:
+        msp.add_line(_point(line.position_at(0)), _point(line.position_at(1)), dxfattribs={"layer": "BEND"})
+        _note(msp, f"{way.upper()} {angle:g}", _point(line.position_at(0.5)), "BEND")
+    for kind, (x, y), diameter, depth, side in marks:
+        msp.add_circle((x, y), diameter / 2, dxfattribs={"layer": "MARK"})
+        words = f"{kind} D{round(diameter, 3):g} depth {round(depth, 3):g} {side}"
+        _note(msp, words, (x + diameter / 2 + 1, y), "MARK")
+
+
+def write_dxf(path, face, bends=(), marks=(), text=None):
+    """One flat pattern, as `_drawing` describes it."""
+    with _drawing(path) as doc:
+        msp = doc.modelspace()
+        _draw(msp, face, bends, [*marks, *getattr(face, "marks", ())])
+        if text:
+            _note(msp, text, (0, -6), "MARK")
+
+
+def write_sheet(path, sheet, pieces):
+    """One sheet of (width, height) with [(face, bends, marks, text, angle, x, y)] on it, and layer SHEET."""
+    with _drawing(path) as doc:
+        doc.layers.add("SHEET", color=3, linetype="Continuous")
+        msp = doc.modelspace()
+        width, height = sheet
+        msp.add_lwpolyline([(0, 0), (width, 0), (width, height), (0, height)], close=True,
+                           dxfattribs={"layer": "SHEET"})
+        for face, bends, marks, text, angle, x, y in pieces:
+            at = b.Location((x, y, 0), (0, 0, angle))
+            c, s = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+            turned = [(kind, (x + c * u - s * v, y + s * u + c * v), *rest)
+                      for kind, (u, v), *rest in [*marks, *getattr(face, "marks", ())]]
+            placed = face.moved(at)
+            _draw(msp, placed, [(line.moved(at), *rest) for line, *rest in bends], turned)
+            if text:
+                box = placed.bounding_box()
+                size = min(3, box.size.Y / 3, box.size.X / len(text))
+                note = _note(msp, text, (0, 0), "MARK", size)
+                note.set_placement(_point(box.center()), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
 
 
 def _tube(solid):
@@ -520,16 +618,23 @@ def _tube(solid):
         walls, section = [size.Y / 2 - max(inner)], [round(size.Y, 1)]
     else:
         section = sorted([round(size.Y, 1), round(size.Z, 1)], reverse=True)
-    ends = []
+    ends, normals = [], []
     for sign in (-1, 1):
         cuts = [f for f in local.faces().filter_by(b.GeomType.PLANE) if f.normal_at().X * sign > 0.05]
-        angle = math.degrees(math.acos(min(1.0, abs(max(cuts, key=lambda f: f.area).normal_at().X)))) if cuts else 0
-        ends.append(round(angle, 1) + 0.0)
+        if not cuts:
+            ends.append("coped")
+            continue
+        normals.append(max(cuts, key=lambda f: f.area).normal_at())
+        ends.append(round(math.degrees(math.acos(min(1.0, abs(normals[-1].X)))), 1) + 0.0)
+    ends.sort(key=lambda e: (isinstance(e, str), str(e) if isinstance(e, str) else e))
+    # two miters cut parallel to each other, or as mirror images: different parts
+    if len(normals) == 2 and max(abs(n.X) for n in normals) < 1 - 1e-6 and (normals[0] + normals[1]).length > 1e-3:
+        ends.append("mirrored")
     return {"section": section + [round(walls[0], 2)], "wall": round(walls[0], 2),
-            "length": round(size.X, 1), "ends": sorted(ends)}
+            "length": round(size.X, 1), "ends": ends}
 
 
-def _size(process, shape):
+def _size(process, shape, k=0.44):
     """What a cut list says about one part."""
     if not any(word in process.lower() for word in ("print", "cots", "buy", "bought", "purchase")):
         if len(shape.solids()) == 1:
@@ -538,7 +643,7 @@ def _size(process, shape):
             if tube:
                 return tube
             try:
-                face, bends, t = _unfold(solid, 0.44)
+                face, bends, t = _unfold(solid, k)
                 size = face.bounding_box().size
                 if not bends and t > size.Y:  # a bar or a spacer, not a plate
                     raise ValueError("not a plate")
@@ -551,10 +656,10 @@ def _size(process, shape):
 
 
 def cut_list(parts):
-    """Rows for [(label, process, material name, shape)]: equal label and size count together."""
+    """Rows for [(label, process, material name, shape[, K factor])]: equal label and size count together."""
     rows = {}
-    for label, process, material, shape in parts:
-        row = {"label": label, "process": process, "material": material, **_size(process, shape)}
+    for label, process, material, shape, *k in parts:
+        row = {"label": label, "process": process, "material": material, **_size(process, shape, *k)}
         key = (process, material, row["section"], label, repr(row))
         rows.setdefault(repr(key), (key, {**row, "count": 0}))[1]["count"] += 1
     return [row for _, row in sorted(rows.values(), key=lambda r: r[0])]

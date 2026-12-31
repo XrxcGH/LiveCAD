@@ -221,7 +221,37 @@ class Bent(Files):
             unfold(outer - inner)
 
 
+class BentCuts(Files):
+    def test_countersink_on_bent_part(self):
+        for z, side in ((T - 0.5, "top"), (0.5, "bottom")):
+            cone = b.Cone(1.7, 3.4, 1) if side == "top" else b.Cone(3.4, 1.7, 1)
+            shape = bracket() - hole(25, 15, 3.4) - b.Pos(25, 15, z) * cone
+            face, bends = unfold(turned(shape))
+            msp = self.dxf(face, bends=bends)[0].modelspace()
+            self.assertIn(1.7, [round(c.dxf.radius, 3) for c in msp.query('CIRCLE[layer=="CUT"]')])
+            self.assertNotIn(3.4, [round(c.dxf.radius, 3) for c in msp.query('CIRCLE[layer=="CUT"]')])
+            self.assertEqual([round(c.dxf.radius, 3) for c in msp.query('CIRCLE[layer=="MARK"]')], [3.4])
+
+
 class CutList(unittest.TestCase):
+    def test_k_and_ends(self):
+        [row] = cut_list([("ear", "brake", "5052", bracket(), 0.33)])
+        self.assertEqual(row["flat"][0], round(40 + math.pi / 2 * (R + 0.33 * T) + 25, 1))
+        tube = hole(0, 0, 30, 0, 200) - hole(0, 0, 26, -1, 201)
+        coped = tube - b.Pos(0, 0, 200) * (b.Rot(90, 0, 0) * b.Cylinder(20, 80))
+        square = box(0, 25, 0, 25, 0, 300) - box(2, 23, 2, 23, -1, 301)
+
+        def mitered(low, high):
+            cut = square
+            for z, angle, z0, z1 in ((20, low, -100, 0), (280, high, 0, 100)):
+                cut -= b.Pos(12.5, 12.5, z) * (b.Rot(0, angle, 0) * box(-100, 100, -100, 100, z0, z1))
+            return cut
+
+        parallel, mirrored = mitered(45, 45), mitered(-45, 45)
+        rows = cut_list([("leg", "saw", "6061", coped), ("rail", "saw", "6061", parallel),
+                         ("rail", "saw", "6061", mirrored)])
+        self.assertCountEqual([list(r["ends"]) for r in rows], [[0, "coped"], [45, 45], [45, 45, "mirrored"]])
+
     def test_rows(self):
         tube = box(0, 400, 0, 50, 0, 25) - box(-1, 401, 3, 47, 3, 22)
         tube -= b.Pos(400, 25, 0) * (b.Rot(0, -45, 0) * box(0, 100, -50, 50, -100, 100))  # miter one end
