@@ -1,5 +1,5 @@
 // The Film dialog, and films that Claude asks for.
-import { el, say, openDialog, closeDialog, dialogId } from './ui.js';
+import { $, el, say, openDialog, closeDialog } from './ui.js';
 import { num } from './units.js';
 import { app } from './store.js';
 import { api } from './net.js';
@@ -17,12 +17,15 @@ const choice = (label, entries, value, onchange) => {
   return { select, row: [el('span', { textContent: label }), select] };
 };
 
+// The person's film being made, if any. It goes on when the dialog gives way to another tool.
+let running = null; // { controller, bar }
+
 export async function filmDialog() {
   let history;
   try { history = await loadHistory(); } catch (error) { return say(`No history: ${error.message}`); }
   if (!history.builds?.length) return say('There is no build to film yet.');
   const count = history.builds.length;
-  let making = null, preview = null, frame = 0;
+  let preview = null, frame = 0;
 
   const by = choice('Length in', [['seconds', 'seconds'], ['speed', 'times real speed']], 'seconds', () => {
     amount.value = by.select.value === 'speed' ? 60 : 30;
@@ -43,7 +46,7 @@ export async function filmDialog() {
   const first = pick('First build', beginning(history.builds)), last = pick('Last build', count - 1);
   const canvas = el('canvas', { id: 'filmPreview', role: 'img', 'aria-label': 'Film preview' });
   const estimate = el('p', { role: 'status', className: 'small' });
-  const bar = el('progress', { max: 1, value: 0, hidden: true, 'aria-label': 'Making the film' });
+  const bar = running?.bar ?? el('progress', { max: 1, value: 0, hidden: true, 'aria-label': 'Making the film' });
   const save = el('button', { type: 'button', textContent: 'Save the film', className: 'primary', onclick: () => make() });
 
   const options = () => {
@@ -62,6 +65,9 @@ export async function filmDialog() {
     cancelAnimationFrame(frame);
     if (preview) { preview.replay.forget(); disposeStudio(preview.studio); preview = null; }
   };
+
+  // One film at a time, made with the settings it started with.
+  const lock = () => { for (const node of [...$('dialogBody').querySelectorAll('input, select'), save]) node.disabled = !!running; };
 
   async function changed() {
     stopPreview();
@@ -87,17 +93,18 @@ export async function filmDialog() {
     frame = requestAnimationFrame(step);
     const ok = await canEncode(chosen.size, chosen.fps);
     if (preview !== mine) return;
-    save.disabled = !ok;
+    save.disabled = !ok || !!running;
     if (!ok) estimate.textContent = NO_H264;
   }
 
   async function make() {
     const chosen = options();
     stopPreview();
-    making = new AbortController();
-    const signal = making.signal;
+    const controller = new AbortController(), { signal } = controller;
+    running = { controller, bar };
+    bar.value = 0;
     bar.hidden = false;
-    save.disabled = true;
+    lock();
     try {
       const film = await makeFilm(history, chosen, { signal, progress: done => { bar.value = done; } });
       const link = el('a', { href: URL.createObjectURL(film.blob), download: `${(app.state?.model?.name ?? 'model').replace(/\.[^.]*$/, '')}.mp4` });
@@ -106,19 +113,26 @@ export async function filmDialog() {
       link.remove();
       setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
       say(`Film saved, ${num(film.blob.size / 1e6, 1)} MB`, 6000);
-      if (dialogId() === 'film') closeDialog(true);
+      if (bar.isConnected) closeDialog(true);
     } catch (error) {
-      if (error.name !== 'AbortError') { estimate.textContent = `Could not make the film: ${error.message}`; save.disabled = false; bar.hidden = true; }
+      if (error.name !== 'AbortError') say(`Could not make the film: ${error.message}`, 8000);
+    } finally {
+      // A canceled film has already made way, maybe for another.
+      if (running?.controller === controller) running = null;
+      // The dialog may be a later one, showing this film's progress.
+      if (bar.isConnected && !running) { bar.hidden = true; for (const node of $('dialogBody').querySelectorAll('input, select, .primary')) node.disabled = false; }
     }
   }
 
-  const close = () => { making?.abort(); stopPreview(); };
+  // Only the cross and Escape cancel the film.
+  const cancel = () => { running?.controller.abort(); running = null; stopPreview(); };
   openDialog({
-    id: 'film', title: 'Make a film', closeOnly: true, ok: close, cancel: close,
+    id: 'film', title: 'Make a film', closeOnly: true, ok: stopPreview, cancel,
     body: [canvas, el('div', { className: 'form' }, el('span', { textContent: 'Length' }), el('span', { className: 'with' }, amount, by.select), el('span', { textContent: 'Longest wait' }), el('span', { className: 'with' }, gap, el('span', { className: 'u', textContent: 's' })),
       ...camera.row, ...format.row, ...background.row, ...count > 1 ? [...first.row, ...last.row] : []),
     el('div', { className: 'line' }, el('label', { className: 'check' }, captions, 'Captions'), el('label', { className: 'check' }, specs, 'Specs table')), estimate, bar, el('div', { className: 'buttons' }, save)],
   });
+  lock();
   changed();
 }
 

@@ -29,7 +29,8 @@ export function renderStatus(lost) {
   $('docState').lastElementChild.textContent = text;
   $('docState').title = status === 'ok' && seconds != null ? `${text}, built in ${num(seconds, 1)} s` : text === 'Not open' ? 'The CAD server started again. Ask Claude to open the file.' : text;
   const file = state?.model?.name, own = modelName();
-  $('docName').textContent = $('docName').title = own?.name ?? file ?? 'No model';
+  // Until the model is here its own name is not known: nothing, rather than the file's for a moment.
+  $('docName').textContent = $('docName').title = own?.name ?? (!file ? 'No model' : app.viewer.model || failed ? file : '');
   $('docFile').textContent = $('docFile').title = own ? [own.number, file].filter(Boolean).join('  ') : '';
   $('docBuild').textContent = past ? `Build ${past.id}` : shown == null ? '' : `Build ${shown}`;
   document.title = file ? `${own?.name ?? file} - CAD viewer` : 'CAD viewer';
@@ -57,6 +58,8 @@ export function renderStatus(lost) {
 }
 
 export function initStatus() {
+  // The view cube stays clear of the strips, however many and however tall.
+  new ResizeObserver(([entry]) => { const h = entry.target.offsetHeight; $('navigator').style.top = h ? `${h + 8}px` : ''; }).observe($('strips'));
   setIcon($('bMenu'), 'menu');
   $('bMenu').onclick = () => menuUnder($('bMenu'), mainItems());
   $('bUnits').onclick = () => menuUnder($('bUnits'), unitItems());

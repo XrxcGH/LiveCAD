@@ -3,7 +3,7 @@ import { $, el, say } from './ui.js';
 import { icon } from './icons.js';
 import { length, area, mass, degrees, num, words } from './units.js';
 import { app } from './store.js';
-import { splitRef, partRefs, shownName } from './refs.js';
+import { splitRef, partRefs, shownName, moveOf } from './refs.js';
 import { api } from './net.js';
 import { showNote } from './log.js';
 
@@ -11,9 +11,14 @@ const { view } = app;
 export const SHAPES = { plane: 'Flat', cylinder: 'Round', cone: 'Conical', sphere: 'Spherical', torus: 'Torus', line: 'Straight', circle: 'Circular' };
 
 let measured = null, asked = '', drawn = null;
+const sent = new Set(); // the pairs this page asked to have measured
 
 export function clearMeasure() { measured = null; asked = ''; }
-export function showMeasure(answer) { measured = answer; }
+// The state also carries the answers to our own questions, which can arrive after the selection moved on.
+export function showMeasure(answer) {
+  const pair = `${answer?.a} ${answer?.b}`;
+  if (!sent.has(pair) || pair === view.selection.join(' ')) measured = answer;
+}
 export const measurement = () => measured?.points ? measured : null;
 
 export function info(ref) {
@@ -24,7 +29,7 @@ export function info(ref) {
 }
 
 // Measurements are of the model as built, so the line is not drawn over moved or exploded parts.
-const asBuilt = m => !view.explode && ![m.a, m.b].some(r => r && view.moves[splitRef(r).part]);
+const asBuilt = m => !view.explode && ![m.a, m.b].some(r => r && moveOf(view, splitRef(r).part));
 
 function askMeasure() {
   const selected = view.selection;
@@ -33,6 +38,7 @@ function askMeasure() {
   const key = `${app.viewer.model.id} ${selected.join(' ')}`;
   if (key === asked) return;
   asked = key;
+  sent.add(selected.join(' '));
   api('measure', { a: selected[0], b: selected[1] }).then(r => r.json()).then(answer => {
     if (asked !== key) return;
     measured = answer;
@@ -83,24 +89,28 @@ export function initGauges(open) {
     $('gauges').append(b);
   }
 }
-function showGauge(id, value, what) {
+// `missing`: parts that count as nothing in the figure. A star marks it, and the title says how many.
+function showGauge(id, value, what, missing = 0) {
   const { b, text, label } = gauges[id];
-  text.textContent = value ? words(value) : '';
-  b.title = value ? `${what ?? label}: ${words(value)}` : `${label}: select ${id === 'mass' ? 'a part' : 'an edge or two faces'}`;
+  text.textContent = value ? `${words(value)}${missing ? ' *' : ''}` : '';
+  b.title = value ? `${what ?? label}: ${words(value)}${missing ? `. ${num(missing)} without material, not counted` : ''}`
+    : `${label}: select ${id === 'mass' ? 'a part' : 'an edge or two faces'}`;
   b.setAttribute('aria-label', b.title);
 }
 
 export function renderReadout() {
   askMeasure();
   const m = measurement(), selected = view.selection, one = selected.length === 1 ? info(selected[0]) : null, { model } = app.viewer;
-  let grams = (app.past ? app.pastBuild : app.state)?.mass?.total, about = 'Mass of the model';
+  const whole = (app.past ? app.pastBuild : app.state)?.mass;
+  let grams = whole?.total, missing = whole?.missing?.length ?? 0, about = 'Mass of the model';
   if (selected.length && model) {
     // Added up once per change of the selection would be enough, but even 2,500 parts take well under a millisecond.
     const parts = partRefs(selected).map(r => model.byRef.get(r)).filter(Boolean);
     grams = parts.reduce((sum, p) => sum + (app.look(p).density ?? 0) * p.info.volume / 1000, 0);
+    missing = parts.filter(p => app.look(p).density == null).length;
     about = 'Mass of the selection';
   }
-  showGauge('mass', grams ? mass(grams) : null, about);
+  showGauge('mass', grams ? mass(grams) : null, about, missing);
   showGauge('angle', m?.angle != null ? degrees(m.angle) : null, 'Angle between them');
   const { item, kind } = one ?? {};
   showGauge('length', m?.distance != null ? length(m.distance) : kind && kind !== 'part' && item ? item.radius != null ? length(item.radius * 2) : item.length != null ? length(item.length) : null : null,

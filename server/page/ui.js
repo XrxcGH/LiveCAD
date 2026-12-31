@@ -191,7 +191,8 @@ export function initDialog(changed) {
   $('dialogOk').onclick = () => { closeDialog(true); changed(); };
   $('dialogCancel').onclick = () => { closeDialog(false); changed(); };
   dialog.addEventListener('keydown', e => {
-    if (e.key !== 'Enter' || e.shiftKey || !e.target.matches('input, textarea')) return;
+    // A dialog without a tick has nothing for Enter to keep.
+    if (e.key !== 'Enter' || e.shiftKey || $('dialogOk').hidden || !e.target.matches('input, textarea')) return;
     e.preventDefault();
     closeDialog(true);
     changed();

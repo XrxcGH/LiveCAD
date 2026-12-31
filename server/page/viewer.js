@@ -14,7 +14,7 @@ import { createGround, createLights, environment, halton } from './light.js';
 import { createRefiner } from './refine.js';
 import { cast } from './pick.js';
 import { faceGeometry, geometryOf } from './meshes.js';
-import { splitRef } from './refs.js';
+import { splitRef, moveOf } from './refs.js';
 
 const FOV = 30, DEG = Math.PI / 180;
 // Above this many triangles, frames are cheaper and there are fewer of them.
@@ -32,6 +32,13 @@ export function createViewer(canvas, onRender, onGizmo) {
   const ortho = new THREE.OrthographicCamera(), persp = new THREE.PerspectiveCamera(FOV);
   scene.environment = environment(renderer);
   scene.environmentIntensity = 0.85;
+  // A GPU reset or sleep can drop the context. three.js rebuilds its own state, but not what was set or drawn here.
+  canvas.addEventListener('webglcontextrestored', () => {
+    renderer.setClearColor('#000000', 0);
+    scene.environment = environment(renderer);
+    grounded = false;
+    v.request();
+  });
   const light = createLights(scene);
   const ground = createGround(renderer, scene);
   let grounded = false; // whether the ground shadow shows the model as it is now
@@ -204,6 +211,7 @@ export function createViewer(canvas, onRender, onGizmo) {
     still(samples);
     return canvas;
   };
+  v.lost = () => renderer.getContext().isContextLost();
   v.dispose = () => {
     stopRefining();
     main.show([]);
@@ -230,10 +238,25 @@ export function createViewer(canvas, onRender, onGizmo) {
     return raycaster.ray;
   }
 
+  // What the ray meets. Where the first face of a cut part shows its inside, the hatched cap is what is
+  // seen there: that is the part, at the cut, not the face behind it.
+  let capped = new Set();
+  function hits(ray, tolerance) {
+    const found = cast(v.model?.parts ?? [], ray, keep, tolerance), first = new Set();
+    found.faces.forEach((h, i) => {
+      if (first.has(h.part)) return;
+      first.add(h.part);
+      const t = h.inside && capped.has(h.part) ? ray.distanceToPlane(plane) : null;
+      if (t !== null) found.faces[i] = { part: h.part, kind: 'part', t, point: ray.at(t, new THREE.Vector3()).applyMatrix4(h.part.pose.clone().invert()).toArray() };
+    });
+    found.faces.sort((p, q) => p.t - q.t);
+    return found;
+  }
+
   // Everything under the pointer for a filter, nearest first; the first one is what a click means.
   v.pick = (x, y, filter) => {
     if (!v.model) return [];
-    const { faces, edges } = cast(v.model.parts, rayAt(x, y), keep, filter === 'part' || filter === 'face' ? null : t => mmPerPixel(t) * 6);
+    const { faces, edges } = hits(rayAt(x, y), filter === 'part' || filter === 'face' ? null : t => mmPerPixel(t) * 6);
     const seeThrough = v.view?.mode === 'wireframe' || v.view?.mode === 'xray';
     const front = faces[0];
     const seen = e => seeThrough || !front || e.t <= front.t + mmPerPixel(e.t) * 8;
@@ -241,7 +264,7 @@ export function createViewer(canvas, onRender, onGizmo) {
     const list = filter === 'edge' ? edges : filter === 'auto' ? [...edges.filter(seen).slice(0, 1), ...faces] : faces;
     const out = new Map();
     for (const h of list) {
-      const ref = filter === 'part' ? h.part.ref : `${h.part.ref}#${h.kind}${h.index + 1}`;
+      const ref = filter === 'part' || h.kind === 'part' ? h.part.ref : `${h.part.ref}#${h.kind}${h.index + 1}`;
       if (!out.has(ref)) out.set(ref, { ref, part: h.part, point: h.point });
     }
     return [...out.values()];
@@ -254,7 +277,7 @@ export function createViewer(canvas, onRender, onGizmo) {
     const ndc = world.clone().project(camera);
     raycaster.setFromCamera(new THREE.Vector2(ndc.x, ndc.y), camera);
     const t = world.clone().sub(raycaster.ray.origin).dot(raycaster.ray.direction);
-    const front = cast(v.model?.parts ?? [], raycaster.ray, keep, null).faces[0];
+    const front = hits(raycaster.ray, null).faces[0];
     return !keep(world) || !!front && front.t < t - mmPerPixel(t) * 3;
   };
 
@@ -369,7 +392,7 @@ export function createViewer(canvas, onRender, onGizmo) {
 
   // Where explode and a previewed move put a part.
   function pose(part, view, center) {
-    const move = view.moves[part.ref];
+    const move = moveOf(view, part.ref);
     part.offset.copy(part.center).sub(center).multiplyScalar(view.explode * 1.5);
     const shift = part.offset.clone();
     if (move) shift.add(vec(move.position));
@@ -434,7 +457,11 @@ export function createViewer(canvas, onRender, onGizmo) {
       }
     }
     const solid = part => part.visible && !part.ghost && !wire && !xray && !comparing && looks.get(part).opacity >= 1 && !(looks.get(part).fading < 1);
-    const open = caps(view.section ? (v.model?.parts ?? []).filter(solid) : [], part => looks.get(part).color);
+    const cut = view.section ? (v.model?.parts ?? []).filter(solid) : [];
+    // A selected part is often all cap where it is cut, so the cap takes the selection's color.
+    const picked = new Set(view.selection);
+    const open = caps(cut, part => picked.has(part.ref) ? css('--select') : looks.get(part).color);
+    capped = new Set(cut.filter(part => !open.has(part)));
     const see = comparing ? 0.2 : xray ? 0.3 : 1;
     const lineOpacity = comparing ? 0.3 : 1;
     main.material({ opacity: see, fill: !wire, edges: view.mode !== 'plain', edgeOpacity: lineOpacity, clip });
@@ -554,7 +581,7 @@ export function createViewer(canvas, onRender, onGizmo) {
     if (!part || !part.visible) { gizmo.detach(); moving = null; return; }
     moving = part;
     if (!gizmo.dragging) {
-      const move = v.view.moves[part.ref];
+      const move = moveOf(v.view, part.ref);
       proxy.position.copy(part.center).add(part.offset);
       if (move) proxy.position.add(vec(move.position));
       proxy.quaternion.setFromRotationMatrix(part.pose);

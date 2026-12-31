@@ -2,7 +2,7 @@
 import { $, el, button, openDialog, closeDialog, say } from './ui.js';
 import { num, length, lengthField, fromLength, volume, words } from './units.js';
 import { app } from './store.js';
-import { splitRef, partRefs, shownName } from './refs.js';
+import { splitRef, partRefs, shownName, moveOf } from './refs.js';
 import { api, downloadUrl } from './net.js';
 import { measureRows, measureNote, itemRows, itemName } from './readout.js';
 import { give, named, restore } from './lookui.js';
@@ -134,12 +134,12 @@ export function moveDialog() {
     sync() {
       const ref = movePart(), part = ref && app.viewer.model?.byRef.get(ref);
       name.textContent = part ? shownName(ref) : 'Select a part to move it.';
-      const move = app.view.moves[ref] ?? { position: [0, 0, 0], rotation: [0, 0, 0] };
+      const move = moveOf(app.view, ref) ?? { position: [0, 0, 0], rotation: [0, 0, 0] };
       [...move.position.map(lengthField), ...move.rotation].forEach((value, i) => {
         inputs[i].input.disabled = !part;
         if (document.activeElement !== inputs[i].input) inputs[i].input.value = part ? value : '';
       });
-      reset.disabled = !app.view.moves[ref];
+      reset.disabled = !moveOf(app.view, ref);
       modes.forEach(b => b.setAttribute('aria-pressed', app.viewer.gizmo.mode === b.dataset.mode));
     },
   });

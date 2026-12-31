@@ -29,20 +29,37 @@ const row = (label, ...nodes) => el('div', { className: 'fact' }, el('span', { c
 const field = (...all) => { const node = row(...all); node.classList.add('field'); return node; };
 const xyz = (get, axes = ['X', 'Y', 'Z']) => axes.map((axis, i) => [axis, () => length(get()[i])]);
 
+// A field saves only a value that differs from the one it showed. Putting that back before it loses the
+// focus saves nothing, though Chrome still fires `change`. `save` answers false for what it cannot take.
+function input(props, save) {
+  const node = el('input', { ...props, onchange: () => { if (node.value !== node.dataset.was && save(node.value) !== false) node.dataset.was = node.value; } });
+  return node;
+}
+export function revert(node) {
+  node.value = node.dataset.was ?? '';
+  node.blur();
+}
+
 // Material, density, color and opacity of these parts; several parts take one value together.
 function lookFields(refs, updates) {
   const parts = refs.map(r => app.viewer.model.byRef.get(r)).filter(Boolean), past = !!app.past;
   const same = get => { const first = get(app.look(parts[0])); return parts.every(p => get(app.look(p)) === first) ? first : undefined; };
   const open = dialog => () => { dialog(refs); app.refresh(); };
   const material = button('', open(materialDialog), { className: 'pick', disabled: past });
-  const dens = el('input', { type: 'number', min: 0, step: 'any', disabled: past, 'aria-label': 'Density',
-    onchange: () => { const d = units.fromDensity(dens.value); if (!dens.value || d > 0) app.setLook({ refs, density: dens.value ? d : null }); } });
+  const dens = input({ type: 'number', min: 0, step: 'any', disabled: past, 'aria-label': 'Density' }, text => {
+    const d = units.fromDensity(text);
+    if (text && !(d > 0)) return false;
+    app.setLook({ refs, density: text ? d : null });
+  });
   const swatch = button('', open(appearanceDialog), { className: 'swatch', disabled: past, title: 'Edit the appearance', 'aria-label': 'Edit the appearance' });
-  const hex = el('input', { type: 'text', maxLength: 7, spellcheck: false, disabled: past, 'aria-label': 'Color',
-    onchange: () => { const value = longHex(hex.value); if (value) app.setLook({ refs, color: value }); else app.refresh(); } });
-  const opacity = el('input', { type: 'number', min: 10, max: 100, step: 5, disabled: past, 'aria-label': 'Opacity',
-    onchange: () => app.setLook({ refs, opacity: Math.max(0.1, Math.min(1, (Number(opacity.value) || 100) / 100)) }) });
-  const put = (input, value) => { if (document.activeElement !== input) { input.value = value ?? ''; input.placeholder = value === undefined ? 'Mixed' : ''; } };
+  const hex = input({ type: 'text', maxLength: 7, spellcheck: false, disabled: past, 'aria-label': 'Color' }, text => {
+    const value = longHex(text);
+    if (!value) { app.refresh(); return false; }
+    app.setLook({ refs, color: value });
+  });
+  const opacity = input({ type: 'number', min: 10, max: 100, step: 5, disabled: past, 'aria-label': 'Opacity' },
+    text => app.setLook({ refs, opacity: Math.max(0.1, Math.min(1, (Number(text) || 100) / 100)) }));
+  const put = (node, value) => { if (document.activeElement !== node) { node.value = value ?? ''; node.dataset.was = node.value; node.placeholder = value === undefined ? 'Mixed' : ''; } };
   updates.push(() => {
     const title = same(l => l.title);
     material.textContent = title ?? (title === undefined ? 'Mixed' : 'None');
@@ -121,7 +138,8 @@ export function propertiesPanel(host) {
     const key = JSON.stringify([app.viewer.model?.id, selected, !!m, !!app.past, units.inInches(), selected.length ? 0 : [app.state?.model?.name, app.state?.build.summary, app.state?.mass?.missing]]);
     if (key !== built) {
       // Someone is typing in a field here: rebuild once they are done.
-      if (built && host.contains(document.activeElement) && document.activeElement.matches('input')) document.activeElement.blur();
+      // A half-typed value is not saved.
+      if (built && host.contains(document.activeElement) && document.activeElement.matches('input')) revert(document.activeElement);
       built = key;
       updates = [];
       const parts = partRefs(selected);

@@ -138,7 +138,8 @@ function resized() {
 }
 
 function runGoto() {
-  if (!goto || !viewer.model) return;
+  // A fit for a build whose meshes are still on their way waits for them.
+  if (!goto || !viewer.model || (!app.past && liveModel?.id !== app.state.build.shown)) return;
   const request = goto;
   goto = null;
   let cam = viewer.cam;
@@ -233,13 +234,8 @@ function loadModel() {
     const was = viewer.boxOf([]);
     show(model);
     app.sweep();
-    if (opened || !view.camera) {
-      follow = [];
-      stopAnimation();
-      viewer.cam = fitted(look(viewer.cam, ...VIEWS.iso), []);
-      view.camera = viewer.cam;
-      sync.send({ camera: viewer.cam });
-    } else if (first) {
+    if (opened || !view.camera) frameNew();
+    else if (first) {
       // The page was reopened, maybe in another shape: follow if the camera it finds still frames the whole model.
       const fit = fitted(view.camera, []), least = frame(view.camera, viewer.boxOf([]), Infinity).height;
       follow = view.camera.height > least * 0.95 && vec(view.camera.target).distanceTo(vec(fit.target)) < fit.height * 0.05 ? [] : null;
@@ -253,6 +249,15 @@ function loadModel() {
     wanted = null;
     complain(`Could not load the model: ${error.message}`);
   });
+}
+
+// A model without a camera yet: all of it, from the isometric corner.
+function frameNew() {
+  follow = [];
+  stopAnimation();
+  viewer.cam = fitted(look(viewer.cam, ...VIEWS.iso), []);
+  view.camera = viewer.cam;
+  sync.send({ camera: viewer.cam });
 }
 
 // The added and removed bodies, fetched when the comparison is first shown.
@@ -290,8 +295,9 @@ app.showLive = () => {
   show(liveModel);
   app.sweep();
   loadDiff();
-  // The camera may have moved while looking back.
-  sync.send({ camera: viewer.cam });
+  // Another file may have been opened meanwhile. If not, the camera may have moved while looking back.
+  if (!app.state.view.camera) frameNew();
+  else sync.send({ camera: viewer.cam });
   refresh();
 };
 
@@ -333,7 +339,24 @@ async function shot({ id, width, height }) {
   await loading.catch(() => {});
   runGoto();
   animation?.finish();
+  // Claude's picture is of the current model, also while the person looks at an old build.
+  const past = app.past && { model: viewer.model, effects: viewer.effects, cam: viewer.cam };
+  if (past) {
+    const current = app.state.view;
+    viewer.setModel(liveModel);
+    viewer.effects = null;
+    viewer.cam = current.camera ?? fitted(look(viewer.cam, ...VIEWS.iso), []);
+    viewer.apply({ ...view, ...current });
+    readout.buildPins();
+  }
   const url = viewer.shot(width, height, ctx => readout.paintOverlays(ctx, [width, height]));
+  if (past) {
+    viewer.setModel(past.model);
+    viewer.effects = past.effects;
+    viewer.cam = past.cam;
+    refresh();
+    readout.buildPins();
+  }
   const png = Uint8Array.from(atob(url.slice(url.indexOf(',') + 1)), c => c.charCodeAt(0));
   await api(`shot/${encodeURIComponent(id)}`, png, 'image/png');
 }

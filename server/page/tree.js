@@ -9,7 +9,7 @@ import { nameOf, sameAs, shownName } from './refs.js';
 
 const ROW = 26;
 const open = new Map(); // node key -> expanded, kept across builds
-let roots = [], rows = [], list = null, signature = null, active = 0, anchor = -1;
+let roots = [], rows = [], list = null, signature = null, active = 0, anchor = null;
 let hidden = new Set(), chosen = new Set(), chosenParts = new Set();
 
 
@@ -124,11 +124,13 @@ function choose(i, e) {
   setActive(i);
   if (!node.refs.length) return flipDatum(node.key);
   const add = e.ctrlKey || e.metaKey, mine = new Set(node.refs);
-  if (e.shiftKey && anchor >= 0) {
-    const range = rows.slice(Math.min(anchor, i), Math.max(anchor, i) + 1).flatMap(n => n.refs);
+  // By key: folding and new builds move the rows.
+  const from = rows.findIndex(n => n.key === anchor);
+  if (e.shiftKey && from >= 0) {
+    const range = rows.slice(Math.min(from, i), Math.max(from, i) + 1).flatMap(n => n.refs);
     return app.update({ selection: [...new Set([...app.view.selection, ...range])] });
   }
-  anchor = i;
+  anchor = node.key;
   const others = app.view.selection.filter(r => !mine.has(r));
   app.update({ selection: allChosen(node) ? others : add ? [...others, ...node.refs] : node.refs });
 }

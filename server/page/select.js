@@ -2,9 +2,9 @@
 import { $, say, closeDialog, dialogId } from './ui.js';
 import { app } from './store.js';
 import { splitRef, partRefs } from './refs.js';
-import { markTree, revealSelection } from './tree.js';
+import { markTree, revealSelection, setPanel } from './tree.js';
 import { noteDialog } from './tools.js';
-import { contextMenu } from './menus.js';
+import { contextMenu, isLive } from './menus.js';
 
 const { view } = app;
 let frame = 0, timer = 0, cost = 0, at = null, last = null;
@@ -58,7 +58,7 @@ export function rightClick([x, y]) {
   if (!hit) return contextMenu(null, box.left + x, box.top + y, $('viewport'));
   const inSelection = view.selection.some(r => splitRef(r).part === hit.part.ref);
   if (!inSelection) select([app.filter === 'part' ? hit.part.ref : hit.ref]);
-  contextMenu({ refs: inSelection ? partRefs(view.selection) : [hit.part.ref], face: hit.ref, point: rounded(hit.point) }, box.left + x, box.top + y, $('viewport'));
+  contextMenu({ refs: inSelection ? partRefs(view.selection) : [hit.part.ref], face: hit.ref.includes('#face') ? hit.ref : undefined, point: rounded(hit.point) }, box.left + x, box.top + y, $('viewport'));
 }
 export function selectionMenu(x, y, from) {
   const refs = partRefs(view.selection), face = view.selection.length === 1 && view.selection[0].includes('#face') ? view.selection[0] : undefined;
@@ -68,6 +68,8 @@ export function selectionMenu(x, y, from) {
 export function setPlacing(on) {
   app.placing = on;
   $('stage').classList.toggle('placing', on);
+  // On a narrow window the drawers would cover both the model and the instruction.
+  if (on && innerWidth < 700 && !($('dock').hidden && $('panel').hidden)) { app.openDock(null); setPanel(false); $('viewport').focus(); }
   if (on) { closeDialog(true); app.viewer.setHover(null); say('Click a face to pin a note for Claude. Esc cancels.', 60_000); }
   else say('', 0);
   app.toolbarChanged();
@@ -78,6 +80,8 @@ function placeNote(x, y) {
   const found = app.viewer.pick(x, y, 'face')[0];
   if (!found) return;
   setPlacing(false);
+  // The history can be entered after placing began, and face numbers differ from build to build.
+  if (!isLive()) return;
   select([found.ref]);
   noteDialog({ ref: found.ref, point: rounded(found.point) });
   app.toolbarChanged();

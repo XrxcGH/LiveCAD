@@ -70,14 +70,21 @@ export function resolve(info, look = {}, materials = new Map()) {
   };
 }
 
-// Face colors of one part, as face index -> color.
-export function faceColors(ref, look = {}) {
+// Face colors of one part, as face index -> color. The look list is read once, not once for each part.
+const painted = new WeakMap(); // look -> part ref -> its face colors
+const NONE = new Map();
+function byPart(look) {
   const out = new Map();
   for (const [key, value] of Object.entries(look)) {
     const { part, kind, index } = splitRef(key);
-    if (part === ref && kind === 'face' && value.color) out.set(index, value.color);
+    if (kind === 'face' && value.color) (out.get(part) ?? out.set(part, new Map()).get(part)).set(index, value.color);
   }
   return out;
+}
+export function faceColors(ref, look) {
+  if (!look) return NONE;
+  if (!painted.has(look)) painted.set(look, byPart(look));
+  return painted.get(look).get(ref) ?? NONE;
 }
 
 export function massProperties(parts, resolved) {

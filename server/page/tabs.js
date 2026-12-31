@@ -39,7 +39,7 @@ function pick(key) {
 function shownTab() {
   const hidden = new Set(app.view.hidden);
   const showing = tabs.find(t => [...t.refs].some(r => !hidden.has(r)));
-  return showing && tabs.length > 1 && outside(showing).every(r => hidden.has(r)) ? showing.key : null;
+  return showing && outside(showing).length && outside(showing).every(r => hidden.has(r)) ? showing.key : null;
 }
 
 export function updateTabs() {

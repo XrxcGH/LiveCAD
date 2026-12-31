@@ -95,9 +95,11 @@ function commands() {
 
 function initFinder() {
   const input = $('find'), list = $('found');
-  let hits = [], at = 0;
+  let hits = [], at = 0, from = null;
   const close = () => { list.hidden = true; input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); };
-  const run = i => { const hit = hits[i]; if (!hit) return; input.value = ''; close(); input.blur(); hit.run(); };
+  // Back to where the focus was, so that a dialog opened from here can return it there.
+  const leave = () => { input.blur(); from?.focus(); };
+  const run = i => { const hit = hits[i]; if (!hit) return; input.value = ''; close(); leave(); hit.run(); };
   function mark(i) {
     at = (i + hits.length) % (hits.length || 1);
     [...list.children].forEach((li, k) => li.setAttribute('aria-selected', k === at));
@@ -120,12 +122,13 @@ function initFinder() {
     input.setAttribute('aria-expanded', 'true');
     mark(0);
   }
-  input.oninput = input.onfocus = search;
+  input.oninput = search;
+  input.onfocus = e => { from = e.relatedTarget; search(); };
   input.onblur = () => { close(); input.value = ''; $('toolbar').classList.remove('finding'); };
   input.onkeydown = e => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') mark(at + (e.key === 'ArrowDown' ? 1 : -1));
     else if (e.key === 'Enter') run(at);
-    else if (e.key === 'Escape') input.blur();
+    else if (e.key === 'Escape') leave();
     else return;
     e.preventDefault();
     e.stopPropagation();

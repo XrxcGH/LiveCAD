@@ -10,7 +10,7 @@ import { materialDialog, appearanceDialog } from './lookui.js';
 function items() {
   const found = new Map();
   for (const part of app.viewer.model?.parts ?? []) {
-    const look = app.look(part), { name, number } = nameOf(part.ref), key = `${sameAs(part)} ${look.title} ${look.density}`;
+    const look = app.look(part), { name, number } = nameOf(part.ref), key = `${sameAs(part)} ${look.title} ${look.density} ${look.color}`;
     if (!found.has(key)) found.set(key, { name, number: number ?? '', refs: [], title: look.title ?? '', color: look.color, mass: look.density == null ? null : look.density * part.info.volume / 1000 });
     found.get(key).refs.push(part.ref);
   }

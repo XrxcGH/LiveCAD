@@ -114,7 +114,8 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
   #rail, .grip { display: none; }
   #panel, #dock { position: absolute; z-index: 20; inset: 0 auto 0 0; width: min(300px, 86%); background: var(--chrome); border-right: 1px solid var(--line); box-shadow: var(--shadow); }
   #dock { inset: 0 0 0 auto; border: 0; border-left: 1px solid var(--line); }
-  main:has(> aside:not([hidden])) :is(#gauges, #now) { display: none; }
+  main:has(> aside:not([hidden])) #gauges { display: none; }
+  main:has(> aside:not([hidden])) #now { z-index: 22; background: var(--raised); box-shadow: var(--shadow); margin-left: 0; }
 }
 
 #viewport { position: absolute; inset: 0; overflow: hidden; }
@@ -143,7 +144,6 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
 @keyframes spin { to { transform: rotate(1turn); } }
 
 #navigator { position: absolute; top: 8px; right: 8px; display: flex; flex-direction: column; align-items: center; pointer-events: none; transition: top .1s; }
-#strips:has(.strip:not([hidden])) ~ #navigator { top: 42px; }
 #cube { position: relative; width: 132px; height: 132px; }
 .cube { display: block; width: 100%; height: 100%; overflow: visible; }
 .piece, .side { pointer-events: auto; cursor: pointer; --at: color-mix(in srgb, var(--cubelit) var(--lit), var(--cubedark)); }

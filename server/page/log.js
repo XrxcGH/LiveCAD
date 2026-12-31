@@ -14,8 +14,9 @@ function grouped(lines) {
   const out = [];
   for (const line of lines) {
     const last = out.at(-1);
+    // `first` keeps naming the group while equal lines join it.
     if (last && last.text === line.text && last.by === line.by && last.ok === line.ok) Object.assign(last, { ...line, times: last.times + 1, refs: [...new Set([...last.refs, ...line.refs ?? []])] });
-    else out.push({ ...line, times: 1, refs: line.refs ?? [] });
+    else out.push({ ...line, first: line.id, times: 1, refs: line.refs ?? [] });
   }
   return out.reverse();
 }
@@ -28,6 +29,7 @@ export function activityPanel(host) {
     const lines = app.state?.activity ?? [], last = lines.at(-1)?.id ?? 0;
     if (last === newest) return;
     newest = last;
+    const focused = list.contains(document.activeElement) ? document.activeElement.dataset.line : null;
     list.replaceChildren(...grouped(lines).map(line => {
       const ok = line.ok !== false, detail = line.detail ? el('p', { textContent: line.detail }) : null;
       const mark = icon(ok ? 'check' : 'cross');
@@ -42,9 +44,11 @@ export function activityPanel(host) {
       el('time', { textContent: clock(line.time), dateTime: new Date(line.time * 1000).toISOString() }));
       const open = () => { head.setAttribute('aria-expanded', opened === line.id); if (detail) detail.hidden = opened !== line.id; };
       open();
+      head.dataset.line = line.first;
       return el('li', { className: `${ok ? '' : 'failed'}${line.by === 'claude' ? ' claude' : ''}` }, head, ...detail ? [detail] : []);
     }));
     if (!lines.length) list.append(el('li', { className: 'none', textContent: 'Nothing has happened yet.' }));
+    if (focused) list.querySelector(`[data-line="${focused}"]`)?.focus({ preventScroll: true });
   };
 }
 
@@ -56,6 +60,8 @@ export function notesPanel(host) {
     const notes = app.state?.notes ?? [], key = JSON.stringify(notes);
     if (key === drawn) return;
     drawn = key;
+    // Marking a note done removes its button: the focus stays on the note.
+    const focused = list.contains(document.activeElement) ? document.activeElement.closest('li').dataset.id : null;
     list.replaceChildren(...notes.map(note => {
       const li = el('li', { className: note.done ? 'done' : '', tabIndex: -1 }, el('b', { textContent: `${note.id}` }),
         el('span', { textContent: note.text, title: note.ref ?? '' }));
@@ -64,6 +70,7 @@ export function notesPanel(host) {
       return li;
     }));
     if (!notes.length) list.append(el('li', { className: 'none', textContent: 'No notes yet. A note is pinned to a face, and Claude can read it.' }));
+    if (focused) list.querySelector(`[data-id="${focused}"]`)?.focus({ preventScroll: true });
   };
 }
 export function showNote(id) {

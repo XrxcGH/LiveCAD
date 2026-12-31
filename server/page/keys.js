@@ -7,11 +7,15 @@ import { live } from './playback.js';
 import { measurement } from './readout.js';
 import { TOOLS, findTool } from './toolbar.js';
 import { selectionMenu, setPlacing } from './select.js';
+import { revert } from './props.js';
 
 function onKey(e) {
   if (e.key === 'Escape') {
     e.preventDefault();
     if (closeMenu()) return;
+    // First the field: a search is cleared, and a property goes back to what it was.
+    if (e.target.matches('input[type=search]') && e.target.value) { e.target.value = ''; return e.target.dispatchEvent(new Event('input')); }
+    if (e.target.matches('#dockBody input')) return revert(e.target);
     if (closeDialog(false)) return app.refresh();
     if (innerWidth < 700 && !$('dock').hidden) return $('dockClose').click();
     if (innerWidth < 700 && !$('panel').hidden) return setPanel(false);

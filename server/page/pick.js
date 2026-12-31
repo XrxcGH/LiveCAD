@@ -3,7 +3,7 @@ import * as THREE from 'three';
 
 const local = new THREE.Ray();
 const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), hit = new THREE.Vector3();
-const grown = new THREE.Box3(), onRay = new THREE.Vector3(), onEdge = new THREE.Vector3();
+const grown = new THREE.Box3(), onRay = new THREE.Vector3(), onEdge = new THREE.Vector3(), normal = new THREE.Vector3();
 
 function rayFaces(mesh, ray, visit) {
   mesh.faces.forEach((face, f) => {
@@ -12,7 +12,9 @@ function rayFaces(mesh, ray, visit) {
       a.fromArray(mesh.positions, mesh.index[i] * 3);
       b.fromArray(mesh.positions, mesh.index[i + 1] * 3);
       c.fromArray(mesh.positions, mesh.index[i + 2] * 3);
-      if (ray.intersectTriangle(a, b, c, false, hit)) visit(f, hit.distanceTo(ray.origin), hit);
+      if (!ray.intersectTriangle(a, b, c, false, hit)) continue;
+      // Triangles are wound to face out, so a normal along the ray is the inside of the solid.
+      visit(f, hit.distanceTo(ray.origin), hit, THREE.Triangle.getNormal(a, b, c, normal).dot(ray.direction) > 0);
     }
   });
 }
@@ -29,7 +31,7 @@ export function cast(parts, ray, keep, tolerance) {
     const mesh = part.mesh;
     const found = (kind, index, t, p, extra) => ({ part, kind, index, t, ...extra, point: p.clone().applyMatrix4(part.base).toArray() });
     const shown = p => keep(p.clone().applyMatrix4(part.world));
-    rayFaces(mesh, local, (f, t, p) => { if (shown(p)) faces.push(found('face', f, t, p)); });
+    rayFaces(mesh, local, (f, t, p, inside) => { if (shown(p)) faces.push(found('face', f, t, p, { inside })); });
     if (!tolerance) continue;
     mesh.edges.forEach((edge, e) => {
       const box = mesh.edgeBoxes[e];

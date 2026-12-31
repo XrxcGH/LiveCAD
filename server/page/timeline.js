@@ -32,11 +32,13 @@ export function makeTimeline(history, options = {}) {
   const fps = options.fps ?? FPS;
   let builds = history.builds.filter(b => (options.from == null || b.id >= options.from) && (options.to == null || b.id <= options.to));
   if (!builds.length) return null;
-  const total = builds.length;
+  const total = builds.length, all = builds;
   const start = builds[0].time, end = builds.at(-1).time;
   const said = history.activity.filter(a => a.by === 'claude' && a.time >= start - 5 && a.time <= end + 60);
-  // From the one that was in force at the start.
-  const views = history.views.slice(Math.max(0, history.views.findLastIndex(v => v.time <= start))).filter(v => v.time <= end + 60);
+  // Also the one that was in force at the start, if it was a view of this model.
+  const ours = new Set(history.builds.filter(b => b.path === builds[0].path).map(b => b.id));
+  const set = history.views.findLast(v => v.time <= start);
+  const views = history.views.filter(v => v.time > start && v.time <= end + 60 || v === set && ours.has(v.build));
   const gap = options.gap === undefined ? 2 : options.gap;
   const times = [...new Set([...builds, ...said, ...options.camera === 'recorded' ? views : []].map(e => Math.max(start, e.time)))].sort((a, b) => a - b);
   const waits = times.slice(1).map((t, i) => t - times[i]);
@@ -83,6 +85,8 @@ export function makeTimeline(history, options = {}) {
 
   return {
     builds, starts, seconds, hold, fps, leftOut: total - builds.length, start,
+    // Where each kept build stands among all of them: the ones left out are spread evenly.
+    numbers: builds.map(b => all.indexOf(b) + 1),
     said: said.map(a => ({ at: film(a.time), text: a.text })),
     views: views.filter(v => v.camera).map(v => ({ ...v, at: film(v.time) })),
     realAt: t => along(points, t, 1, 0),

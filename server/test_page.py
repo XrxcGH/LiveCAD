@@ -14,6 +14,23 @@ HERE = Path(__file__).resolve().parent
 POST = "BRK-000 Post Bracket/BRK-102 Post"
 PANELS = "Properties", "Appearance and material", "Parts table", "Activity", "Notes"
 DIALOGS = "Material", "Appearance", "Section view", "Exploded view", "Move", "Export", "Make a film"
+# One sub-assembly of two copies beside a loose part.
+MACHINE = """from build123d import *
+pins = [Pos(x, 0, 0) * Box(10, 10, 10) for x in (0, 20)]
+for pin in pins:
+    pin.label = "pin"
+plate = Pos(10, 30, 0) * Box(30, 30, 5)
+plate.label = "plate"
+show(Compound(label="machine", children=[Compound(label="Gearbox", children=pins), plate]))
+"""
+LOSE = """async () => {
+  const lose = document.querySelector('#gl').getContext('webgl2').getExtension('WEBGL_lose_context');
+  const wait = ms => new Promise(done => setTimeout(done, ms));
+  lose.loseContext();
+  await wait(300);
+  lose.restoreContext();
+  await wait(1500);
+}"""
 # What a film writes on its frames.
 NOTE_TEXT = """() => {
   const { prototype } = OffscreenCanvasRenderingContext2D, { fillText } = prototype;
@@ -120,6 +137,54 @@ def screens(page):
     yield "tooltip"
 
 
+def fixed(page, api, load, picture, folder):
+    """What once went wrong."""
+    machine = folder / "machine.py"
+    machine.write_text(MACHINE, "utf-8")
+    assert api("open", {"path": str(machine), "wait": 240})["build"]["status"] == "ok"
+    load("light")
+    api("view", {"selection": [], "by": "claude"})
+
+    def settle():
+        page.wait_for_timeout(700)
+        return api("state")
+
+    before = picture()
+    page.evaluate(LOSE)
+    assert picture() == before, "a lost graphics context does not come back"
+
+    page.get_by_role("tab", name="Gearbox").click()
+    assert settle()["view"]["hidden"] == ["machine/plate"]
+    assert page.get_by_role("tab", name="Gearbox").get_attribute("aria-selected") == "true", "the one tab is not selected"
+    page.get_by_role("tab", name="Whole model").click()
+    assert settle()["view"]["hidden"] == [], "Whole model does not bring the parts back"
+
+    api("look", {"refs": ["machine/Gearbox/pin~2"], "color": "#ff0000"})
+    run_tool(page, "Appearance and material panel")
+    page.locator("#dockBody .use", has_text="#ff0000").wait_for()
+
+    api("view", {"selection": ["machine/plate"]})
+    run_tool(page, "Properties panel")
+    density = page.get_by_label("Density")
+    density.fill("1")
+    page.keyboard.press("Escape")
+    state = settle()
+    assert "density" not in state["look"].get("machine/plate", {}), "Escape saved the half-typed density"
+    assert state["view"]["selection"] == ["machine/plate"], "Escape in a field cleared the selection"
+    page.locator("#dockClose").click()
+
+    run_tool(page, "Make a film")
+    page.get_by_label("Length or speed").fill("1")
+    page.get_by_label("Length or speed").press("Enter")
+    assert page.locator("#dialog").is_visible(), "Enter closed the film dialog"
+    with page.expect_download(timeout=90_000):
+        page.get_by_role("button", name="Save the film").click()
+        assert page.get_by_label("Background").is_disabled(), "a setting can be changed during a film"
+        assert page.get_by_role("button", name="Save the film").is_disabled(), "a second film can be started"
+        # Another tool takes the dialog's place; the film goes on.
+        run_tool(page, "Measure")
+
+
 def check(ready, model):
     base = f"http://127.0.0.1:{ready['port']}/"
 
@@ -140,7 +205,7 @@ def check(ready, model):
             page.context.add_cookies([{"name": "cad-theme", "value": theme, "url": base}])
             page.goto(ready["url"])
             page.locator("#docState.ok").wait_for(timeout=60_000)
-            page.locator("#tree .part").nth(2).wait_for(timeout=60_000)  # the build is done before its parts are here
+            page.locator("#tree .part").first.wait_for(timeout=60_000)  # the build is done before its parts are here
             page.wait_for_timeout(1000)
 
         def picture():
@@ -150,6 +215,7 @@ def check(ready, model):
         state = api("open", {"path": str(model), "wait": 240})
         assert state["build"]["status"] == "ok", state["build"]
         load("light")
+        assert page.locator("#tree .part").count() >= 3, "the tree lacks parts"
 
         run_tool(page, "Properties panel")
         box = page.locator("#gl").bounding_box()
@@ -190,6 +256,9 @@ def check(ready, model):
         length, *size = player.evaluate(PLAY, "data:video/mp4;base64," + base64.b64encode(film.read_bytes()).decode())
         assert abs(length - 1) < 0.05 and size == [320, 240], (length, size)
         player.close()
+
+        fixed(page, api, load, picture, model.parent)
+        assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
 
         spacing, faults = (HERE / "test_spacing.js").read_text("utf-8"), []
 

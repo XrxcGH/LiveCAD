@@ -270,7 +270,7 @@ function specs(ctx, timeline, t, size, dark) {
     Size: summary?.bbox ? `${summary.bbox[1].map((v, k) => Math.round(v - summary.bbox[0][k])).join(' × ')} mm` : '-',
     Mass: total ? mass(total) : '-',
     Parts: summary ? summary.parts.toLocaleString('en-US') : '-',
-    Builds: String(i + 1 + timeline.leftOut),
+    Builds: String(timeline.numbers[i]),
     Time: elapsed(timeline.realAt(t) - timeline.start),
   };
   const line = Math.max(1, Math.round(unit)), split = Math.round(112 * unit);
@@ -350,6 +350,7 @@ export async function makeFilm(history, options, { progress, signal } = {}) {
     for (let i = 0; i < frames; i++) {
       if (signal?.aborted) throw new DOMException('Canceled', 'AbortError');
       if (failed) throw failed;
+      if (studio.viewer.lost()) throw new Error('The graphics context was lost. Make the film again.');
       await drawFrame(studio, replay, i / fps, options, size, current, ctx);
       const picture = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
       encoder.encode(picture, { keyFrame: i % (fps * 2) === 0 });

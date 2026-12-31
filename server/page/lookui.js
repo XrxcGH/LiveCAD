@@ -4,6 +4,7 @@ import { num, density, densityField, fromDensity } from './units.js';
 import { app } from './store.js';
 import { splitRef, partRefs, shownName } from './refs.js';
 import { resolve } from './looks.js';
+import { info } from './readout.js';
 import { PALETTE, longHex, toHex, fromHex, toHsv, fromHsv } from './color.js';
 
 export const named = refs => {
@@ -28,7 +29,13 @@ export const restore = (refs, keys) => {
     groups.get(key).refs.push(ref);
   });
   touched = false;
-  return () => { if (touched) for (const look of groups.values()) app.setLook(look); };
+  // A part or face that a build removed meanwhile would have the whole request refused.
+  return () => {
+    if (touched) for (const look of groups.values()) {
+      const left = look.refs.filter(r => info(r)?.item);
+      if (left.length) app.setLook({ ...look, refs: left });
+    }
+  };
 };
 
 export const colorOf = ref => {

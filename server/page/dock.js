@@ -37,7 +37,12 @@ export const updateDock = () => update?.();
 
 export function initDock() {
   setIcon($('dockClose'), 'close');
-  $('dockClose').onclick = () => { const from = PANELS[shown].button; openDock(null); from.focus(); };
+  $('dockClose').onclick = () => {
+    const from = PANELS[shown].button;
+    openDock(null);
+    // Below 700 px there is no rail.
+    (from.offsetParent ? from : $('bMenu')).focus();
+  };
   for (const [id, panel] of Object.entries(PANELS)) {
     panel.button = iconButton(panel.icon, panel.label, () => openDock(id, true));
     panel.button.setAttribute('aria-controls', 'dock');
