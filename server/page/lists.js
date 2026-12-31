@@ -29,7 +29,7 @@ const COLUMNS = [['name', 'Part'], ['number', 'Number'], ['count', 'Qty'], ['tit
 export function partsTable(host) {
   host.classList.add('tablehost');
   let rows = [], key = '', by = 'name', down = false, chosen = new Set();
-  const heads = COLUMNS.map(([id, label]) => button(label, () => { down = by === id && !down; by = id; sort(); }, { role: 'columnheader', className: `c-${id}` }));
+  const heads = COLUMNS.map(([id, label]) => el('div', { role: 'columnheader', className: `c-${id}` }, button(label, () => { down = by === id && !down; by = id; sort(); })));
   const head = el('div', { className: 'thead', role: 'row' }, ...heads), body = el('div', { className: 'tbody', role: 'rowgroup' }), foot = el('div', { className: 'tfoot', role: 'row' });
   host.append(el('div', { className: 'table', role: 'table', 'aria-label': 'Parts table' }, head, body, foot));
   const cell = id => el('span', { role: 'cell', className: `c-${id}` });
@@ -71,8 +71,8 @@ export function partsTable(host) {
     rows = items();
     host.classList.toggle('unnumbered', rows.every(r => !r.number));
     const known = rows.filter(r => r.mass != null), count = list => list.reduce((n, r) => n + r.refs.length, 0), missing = count(rows) - count(known);
-    foot.replaceChildren(el('span', { textContent: `${num(count(rows))} parts${missing ? `, ${num(missing)} without material` : ''}`, title: `${num(rows.length)} different parts` }),
-      el('b', { textContent: known.length ? mass(known.reduce((sum, r) => sum + r.mass * r.refs.length, 0)).join(' ') : '' }));
+    foot.replaceChildren(el('span', { role: 'cell', textContent: `${num(count(rows))} parts${missing ? `, ${num(missing)} without material` : ''}`, title: `${num(rows.length)} different parts` }),
+      el('b', { role: 'cell', textContent: known.length ? mass(known.reduce((sum, r) => sum + r.mass * r.refs.length, 0)).join(' ') : '' }));
     sort();
   };
 }

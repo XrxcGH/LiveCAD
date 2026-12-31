@@ -3,7 +3,7 @@
   --bar: #ebecee; --chrome: #ffffff; --raised: #ffffff; --hover: #eef2f7; --line: #d0d4d9; --ink: #23282e; --quiet: #5f6873;
   --accent: #1a56c4; --on-accent: #ffffff; --select: #e67a00; --row: #b3dcf7; --canvas: #ffffff; --part-hover: #f0a24a;
   --bad: #b3261e; --badback: #fdecea; --ok: #1c7c41; --busy: #8f5400; --busyback: #fff4e0; --added: #1c8a48; --removed: #c4362c;
-  --field: #a9b0b9; --cubelit: #ffffff; --cubedark: #b4c0ce; --turn: #c3cedb;
+  --field: #8a939d; --cubelit: #ffffff; --cubedark: #b4c0ce; --turn: #8a939d;
   --shadow: 0 3px 12px rgb(20 28 38 / .2);
   --tiny: 11px; --small: 12px; --normal: 13px; --big: 16px;
   color-scheme: light;
@@ -12,7 +12,7 @@
   --bar: #1c2025; --chrome: #262b31; --raised: #313840; --hover: #353d47; --line: #3d454f; --ink: #e7eaee; --quiet: #a2abb7;
   --accent: #5b9bff; --on-accent: #10151b; --select: #ff9f33; --row: #2c4a66; --canvas: #2b3138; --part-hover: #ffbd66;
   --bad: #ff8a80; --badback: #46292a; --ok: #5fce85; --busy: #ffc266; --busyback: #443824; --added: #5fce85; --removed: #ff8a80;
-  --field: #717c89; --cubelit: #75808e; --cubedark: #39424d; --turn: #5a6573;
+  --field: #7f8a98; --cubelit: #75808e; --cubedark: #39424d; --turn: #7f8a98;
   --shadow: 0 3px 14px rgb(0 0 0 / .5);
   color-scheme: dark;
 }
@@ -48,37 +48,43 @@ input[type=number]::-webkit-inner-spin-button { display: none; }
 input[type=checkbox] { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); flex: none; }
 input[type=range] { margin: 0; padding: 0; border: 0; background: none; width: 100%; accent-color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+/* The accent ring would vanish in the accent border of a pressed button. */
+[aria-pressed=true]:focus-visible { outline-color: var(--ink); }
 .tool { width: 30px; height: 30px; min-height: 0; padding: 0; border-color: transparent; background: transparent; flex: none; }
 .tool.caret { width: 40px; gap: 0; }
-.tool.caret > .icon:last-child { width: 12px; height: 12px; stroke-width: 1.750; margin-right: -2px; }
+.tool.caret > .icon:last-child { width: 12px; height: 12px; stroke-width: 1.750; margin-right: -1px; }
 .plain { border-color: transparent; background: transparent; color: var(--quiet); padding: 0 6px; }
 .primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; padding: 0 14px; }
 .primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 86%, #000); }
 kbd { font: inherit; font-size: var(--tiny); line-height: 15px; color: var(--quiet); }
 
 /* Title bar */
-#titlebar { display: flex; align-items: center; gap: 8px; flex: none; height: 40px; padding: 0 8px 0 6px; background: var(--bar); border-bottom: 1px solid var(--line); white-space: nowrap; }
-/* One pixel up puts it on one baseline with the smaller texts. */
-#docName { position: relative; top: -1px; font-size: var(--big); line-height: 22px; overflow: hidden; text-overflow: ellipsis; min-width: 48px; user-select: text; }
+#titlebar { display: flex; align-items: center; gap: 8px; flex: none; height: 40px; padding: 0 8px; background: var(--bar); border-bottom: 1px solid var(--line); white-space: nowrap; }
+#docLine { display: flex; align-items: baseline; gap: 8px; flex: 1; min-width: 0; }
+/* Each text is as tall as its capitals, so the row is centered in every font. The padding keeps the tails of letters. */
+#docLine > :not(#docState), #docState span { text-box: trim-both cap alphabetic; padding-block: 5px; }
+#docName { font-size: var(--big); line-height: 22px; overflow: hidden; text-overflow: ellipsis; min-width: 48px; user-select: text; }
 #docFile { color: var(--quiet); flex: 0 20 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 #docBuild { color: var(--quiet); flex: none; }
 #docBuild:not(:empty) { padding-left: 9px; border-left: 1px solid var(--line); }
-#docState { display: flex; align-items: center; gap: 6px; margin: 0 auto 0 6px; min-width: 0; color: var(--quiet); }
-#docState span { overflow: hidden; text-overflow: ellipsis; }
+#docState { display: flex; align-items: center; gap: 6px; margin-left: 6px; min-width: 0; color: var(--quiet); }
+#docState span { align-self: baseline; overflow: hidden; text-overflow: ellipsis; }
 #docState i { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--quiet); }
 #docState.ok i { background: var(--ok); }
 #docState.busy i, #docState.old i { background: var(--busy); }
 #docState.bad { color: var(--bad); font-weight: 600; }
 #docState.bad i { background: var(--bad); }
 
+#titlebar .tool, #timeline .tool { height: 26px; }
+
 /* Toolbar */
-#toolbar { display: flex; align-items: center; flex: none; height: 38px; padding: 0 8px 0 6px; gap: 8px; border-bottom: 1px solid var(--line); }
+#toolbar { display: flex; align-items: center; flex: none; height: 38px; padding: 0 8px; gap: 8px; border-bottom: 1px solid var(--line); }
 #tools { flex: 1; min-width: 0; display: flex; align-items: center; overflow: hidden; }
 .group { display: flex; flex: none; align-items: center; }
 .group + .group { margin-left: 5px; padding-left: 5px; border-left: 1px solid var(--line); }
 .tool.more { margin-left: 6px; } .tool.more > .icon:last-child { display: none; }
 #finder { position: relative; flex: none; width: 172px; }
-#finder input { width: 100%; border-color: transparent; background: var(--bar); padding-right: 40px; }
+#finder input { width: 100%; background: var(--bar); padding-right: 40px; }
 #finder kbd { position: absolute; right: 6px; top: 5px; padding: 0 4px; border: 1px solid var(--line); border-radius: 2px; background: var(--chrome); pointer-events: none; }
 #finder input:focus ~ kbd { display: none; }
 #bFind { display: none; }

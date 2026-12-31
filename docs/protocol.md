@@ -8,7 +8,9 @@ Three pieces share one view of the model:
 
 The plugin (`hooks/register.tsx`) talks to the server over the same HTTP API as the page. Claude works through that API with code and text. It never has to click in the page or look at a picture to know what the model is.
 
-Units are millimetres, degrees, mm³ and mm². Z is up.
+Units are millimeters, degrees, mm³, and mm². Z is up.
+
+**Contents:** [Access](#access), [References](#references), [State](#state), [Requests](#requests), [Build files](#build-files), [Scripts](#scripts)
 
 ## Access
 
@@ -78,7 +80,7 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
 
 `height` is the height of the view in mm at the target, so zoom means the same in both projections.
 
-A move is a preview: the source does not change. `rotation` is intrinsic X-Y-Z about the part's own bounding-box centre, then `position` is added. When a rebuild changes a part's own bounding box, the server drops that part's move, because the source now holds it.
+A move is a preview: the source does not change. `rotation` is intrinsic X-Y-Z about the part's own bounding-box center, then `position` is added. When a rebuild changes a part's own bounding box, the server drops that part's move, because the source now holds it.
 
 Refs to parts that a new build no longer has are dropped from `hidden`, `ghost`, `highlight`, `selection` and `moves`. Face and edge refs are dropped from `selection` and `highlight` when their part changed. Notes stay.
 

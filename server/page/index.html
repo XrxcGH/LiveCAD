@@ -15,15 +15,17 @@
 <body>
 <header id="titlebar">
   <button type="button" id="bMenu" class="tool" title="Menu" aria-label="Menu" aria-haspopup="menu"></button>
-  <h1 id="docName">No model</h1>
-  <span id="docFile"></span>
-  <span id="docBuild"></span>
-  <span id="docState" role="status"><i></i><span></span></span>
+  <div id="docLine">
+    <h1 id="docName">No model</h1>
+    <span id="docFile"></span>
+    <span id="docBuild"></span>
+    <span id="docState" role="status"><i></i><span></span></span>
+  </div>
   <button type="button" id="bUnits" class="plain" title="Units" aria-haspopup="menu"></button>
   <button type="button" id="bExport" class="primary">Export</button>
 </header>
-<nav id="toolbar" role="toolbar" aria-label="Tools">
-  <div id="tools"></div>
+<nav id="toolbar" aria-label="Tools">
+  <div id="tools" role="toolbar" aria-label="Tools"></div>
   <button type="button" id="bFind" class="tool" title="Search tools (Alt+C)" aria-label="Search tools"></button>
   <div id="finder">
     <input id="find" type="text" role="combobox" placeholder="Search tools…" aria-label="Search tools" aria-expanded="false" aria-controls="found" aria-autocomplete="list" autocomplete="off" spellcheck="false">
@@ -39,7 +41,7 @@
   </aside>
   <div id="grip" class="grip" role="separator" aria-orientation="vertical" aria-label="Tree width" tabindex="0"></div>
   <div id="stage">
-    <div id="viewport" tabindex="0" aria-label="Model view. Arrows orbit, Shift and arrows pan, plus and minus zoom, F fits, Shift F10 opens the menu, Escape clears.">
+    <div id="viewport" role="application" tabindex="0" aria-label="Model view. Arrows orbit, Shift and arrows pan, plus and minus zoom, F fits, Shift F10 opens the menu, Escape clears.">
       <canvas id="gl"></canvas>
       <div id="pins"></div>
       <div id="dim" class="dim" hidden></div>
@@ -66,6 +68,7 @@
     <div id="dockBody"></div>
   </aside>
   <nav id="rail" aria-label="Panels"></nav>
+  <div id="menu" role="menu" hidden></div>
 </main>
 <section id="timeline" aria-label="Builds">
   <button type="button" id="bPlay" class="tool" title="Play (H)" aria-label="Play"></button>
@@ -81,6 +84,5 @@
 </nav>
 <ul id="found" role="listbox" aria-label="Tools found" hidden></ul>
 <div id="tip" role="tooltip" hidden></div>
-<div id="menu" role="menu" hidden></div>
 </body>
 </html>

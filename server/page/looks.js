@@ -65,7 +65,7 @@ export function resolve(info, look = {}, materials = new Map()) {
     rough: finish.rough,
     metal: finish.metal,
     material: name,
-    title: material?.title ?? name,
+    title: material?.title ?? (materials.size ? name : null),   // no raw name while the list loads
     density: own.density ?? (own.material ? material?.density : null) ?? info.density ?? material?.density ?? null,
   };
 }

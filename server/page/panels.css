@@ -32,19 +32,21 @@
 /* Without room beside the name it wraps out of sight. */
 .node :is(.count, .number) { color: var(--quiet); font-size: var(--small); font-weight: 400; white-space: nowrap; }
 .node .meta { flex: 1 1 0; min-width: 0; margin: 0 6px 0 8px; color: var(--quiet); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@container (max-width: 339px) { .node.part.numbered .meta { display: none; } .node.part.numbered .title { flex: 1; } }
-@container (max-width: 250px) { .node.part .meta { display: none; } .node.part .title { flex: 1; } }
-.node .act { display: none; color: var(--quiet); }
-.node:hover .act, .node.off .eye, .node.active:focus-within .act { display: inline-flex; }
+@container (max-width: 339px) { .node.part .meta { display: none; } .node.part .title { flex: 1; } }
+/* Over the row, so that pointing at it moves nothing. */
+.node .act { visibility: hidden; position: absolute; right: 6px; color: var(--quiet); background: inherit; }
+.node .eye { right: 30px; }
+.node.off { padding-right: 54px; }
+.node:hover .act, .node.off .eye, .node.active:focus-within .act { visibility: visible; }
 .node .act .icon { width: 16px; height: 16px; }
 .node.datum .name, .node.off .name, .node.off .meta { color: var(--quiet); }
 .node.datum .title { flex: 1; }
 .node.off .mark { opacity: .45; }
-.node.datum.off .eye { display: none; }
-.node.datum:hover .eye { display: inline-flex; }
+.node.datum.off .eye { visibility: hidden; }
+.node.datum:hover .eye { visibility: visible; }
 .node.datum .mark { opacity: .75; }
 .node.assembly .name { font-weight: 500; }
-@media (hover: none) { .node .more { display: inline-flex; } }
+@media (hover: none) { .node:not(.off) { padding-right: 30px; } .node .more { visibility: visible; } }
 
 /* Properties */
 .dockhead { display: flex; align-items: center; gap: 8px; padding: 12px 12px 6px; }
@@ -88,6 +90,7 @@
 .unnumbered .c-number { display: none; }
 @container (max-width: 339px) { .tablehost:not(.unnumbered) :is(.thead, .trow) { grid-template-columns: minmax(60px, 1fr) 60px 26px 60px; } .tablehost:not(.unnumbered) .c-title { display: none; } }
 .trow .c-count, .trow .c-total { text-align: right; } .thead .c-count, .thead .c-total { justify-content: flex-end; }
+.thead > div { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .tbody { flex: 1; min-height: 0; overflow: hidden auto; }
 .trow { height: 26px; border-bottom: 1px solid color-mix(in srgb, var(--line) 45%, transparent); }
 .trow:hover:not(.sel) { background: var(--hover); }
@@ -142,6 +145,7 @@
 #dialog[data-id=material], #dialog[data-id=film], #dialog[data-id=export], #dialog[data-id=error] { width: 312px; }
 #dialog > header { display: flex; align-items: center; flex: none; height: 32px; padding-left: 12px; border-bottom: 1px solid var(--line); cursor: move; touch-action: none; }
 #dialog h2 { flex: 1; }
+@media (max-width: 699px) { #dialog { z-index: 21; } }   /* over an open tree or panel */
 #dialogOk, #dialogCancel { width: 32px; height: 31px; min-height: 0; padding: 0; border: 0; border-radius: 0; }
 #dialogOk { background: color-mix(in srgb, var(--ok) 22%, var(--raised)); color: var(--ok); } #dialogOk:hover { background: color-mix(in srgb, var(--ok) 36%, var(--raised)); }
 #dialogCancel { background: transparent; color: var(--bad); }

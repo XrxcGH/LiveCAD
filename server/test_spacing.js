@@ -7,8 +7,8 @@
   const note = (kind, el, by, text) => { const key = `${kind} ${path(el)}`; const old = found.get(key); if (!old || Math.abs(by) > Math.abs(old.by)) found.set(key, { kind, by: +by.toFixed(1), text: text.slice(0, 40), n: (old?.n ?? 0) + 1 }); };
   const metrics = {};
   const font = s => metrics[`${s.fontWeight} ${s.fontSize} ${s.fontFamily}`] ??= (ctx.font = `${s.fontStyle} ${s.fontWeight} ${s.fontSize} ${s.fontFamily}`, (m => ({ up: m.fontBoundingBoxAscent, cap: m.actualBoundingBoxAscent }))(ctx.measureText('H')));
-  // Where the capitals of a text are: from their top to the baseline.
-  const caps = (rect, style) => { const { up, cap } = font(style); const base = rect.top + Math.round(up); return { top: base - cap, base, left: rect.left, right: rect.right }; };
+  // Where the capitals of a text are: from their top to the baseline. A text trimmed to its capitals ends at its baseline.
+  const caps = (rect, style, el) => { const { up, cap } = font(style); const base = style.textBoxTrim === 'trim-both' ? el.getBoundingClientRect().bottom - parseFloat(style.paddingBottom) : rect.top + Math.round(up); return { top: base - cap, base, left: rect.left, right: rect.right }; };
   const texts = [];
   const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (walk.nextNode()) {
@@ -20,7 +20,7 @@
       for (let e = el; e && e !== document.body; e = e.parentElement) if (getComputedStyle(e).overflowX !== 'visible') { const c = e.getBoundingClientRect(); left = Math.max(left, c.left); right = Math.min(right, c.right); top = Math.max(top, c.top); bottom = Math.min(bottom, c.bottom); }
       return { left, right, top, bottom, width: right - left, height: bottom - top, full: r.height };
     }).filter(r => r.width > 1 && r.height > r.full - 1);
-    if (rects.length) texts.push({ el, text: node.data.trim(), rects, ...caps(rects[0], getComputedStyle(el)) });
+    if (rects.length) texts.push({ el, text: node.data.trim(), rects, ...caps(rects[0], getComputedStyle(el), el) });
   }
   for (const el of document.querySelectorAll('input:not([type=checkbox], [type=range], [type=radio], [type=color]), select')) {
     if (!visible(el)) continue;
