@@ -566,8 +566,9 @@ class Faults(Check):
         self.assertIn("NOT DIMENSIONED", said(one(round_floor.solids()[0])))
 
     def test_what_only_looks_like_a_keyway(self):
-        housing = box(0, 50, 0, 40, 0, 40) - box(10, 40, 10, 30, 4, 41) - hole(25, 20, 22)
-        self.assertEqual(calls(one(housing.solids()[0]), "keyway"), [])  # the bore opens into the pocket
+        for top in (4, 100):  # the bore opens into the pocket, or cuts into its walls too
+            housing = box(0, 50, 0, 40, 0, 40) - box(10, 40, 10, 30, 4, 41) - hole(25, 20, 22, -1, top)
+            self.assertEqual(calls(one(housing.solids()[0]), "keyway"), [], top)
         blind = box(0, 40, 0, 40, 0, 20) - hole(20, 20, 10, 8, 21) - box(18.5, 21.5, 20, 26.4, 8, 21)
         self.assertEqual(calls(one(blind.solids()[0]), "keyway"), ["KEYWAY 3 WIDE, 11.4 OVER BORE / 12 LONG"])
 
@@ -590,16 +591,20 @@ class Faults(Check):
             return said(sheet)
 
         half = gears.spur(2, 24, 10, helix=20)
-        found = notes(half.fuse(half.mirror(b.Plane.XY)))  # herringbone
+        herringbone = half.fuse(half.mirror(b.Plane.XY))
+        self.assertEqual(len(herringbone.solids()), 1)
+        found = notes(herringbone)
         self.assertIn("HELIX: SEE CAD MODEL", found)
         self.assertNotIn("STRAIGHT TEETH", found)
         stub = notes(SpurGear(module=2.5, tooth_count=24, pressure_angle=20, thickness=10, addendum=2, dedendum=2.5))
         self.assertIn("24 TEETH", stub)
         self.assertNotIn("MODULE", stub)  # as deep as module 2
-        blank = b.Pos(0, 0, 5) * b.Cylinder(26.2, 10)
-        found = notes(gears.spur(2, 24, 10) & b.chamfer(blank.edges().filter_by(b.GeomType.CIRCLE), 0.7))
-        self.assertIn("52 OUTSIDE", found)
-        self.assertIn("24 TEETH, MODULE 2", found)
+        for helix, outside in ((0, "52"), (20, "55.08")):
+            gear = gears.spur(2, 24, 10, helix=helix)
+            blank = b.Pos(0, 0, 5) * b.Cylinder(gear.tip_diameter / 2 + 0.2, 10)
+            found = notes(gear & b.chamfer(blank.edges().filter_by(b.GeomType.CIRCLE), 0.7))
+            self.assertIn(f"{outside} OUTSIDE", found)
+            self.assertIn("24 TEETH, MODULE 2", found)
         cluster = gears.spur(2, 48, 8).fuse(b.Solid.make_cylinder(10, 10).moved(b.Pos(0, 0, 8)),
                                             gears.spur(2, 20, 10).moved(b.Pos(0, 0, 18)))
         found = notes(cluster)

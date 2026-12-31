@@ -84,7 +84,7 @@ export async function asked($: EngineInterface, e: PromptSubmitInput) {
     if (project) await flush($, project)
     await spend($, WAITING)
     // What had nothing to do with a project is not kept, nor the wait after it. CAD work with no model yet stays one turn.
-    if (project === undefined || !running.has(project)) await update($, entries, () => [])
+    if (project === undefined || (project && !running.has(project))) await update($, entries, () => [])
     project = undefined
   }
   await log($, { kind: 'request', t: await $.clock.now(), text: e.text.slice(0, 100_000) })

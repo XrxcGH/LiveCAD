@@ -428,6 +428,20 @@ test('a server that was stopped is not started again to write the record', async
   expect(written(sent)).toHaveLength(0)
 })
 
+test('a request whose model did not open is kept for the next try', async ($, on) => {
+  recording(on)
+  const sent = await begin($, on, { state: OK, missing: 'braket.py' })
+  await say($, 'A bracket for a shelf')
+  await start($)
+  await show($, 'braket.py')
+  await stop($)
+  await say($, 'It is called bracket.py')
+  await start($)
+  await show($, 'bracket.py')
+  await stop($)
+  expect(written(sent)[0]!.requests).toEqual(['A bracket for a shelf', 'It is called bracket.py'])
+})
+
 test('a slash command is a request, a later message keeps the first, and only the web is research', async ($, on) => {
   recording(on)
   const clock: any = {}

@@ -7,7 +7,6 @@ Every value is measured from the shape. What only the designer knows comes in pa
 import math
 import re
 import sys
-from collections import Counter
 from functools import cached_property
 from types import SimpleNamespace
 
@@ -1212,7 +1211,8 @@ class Dimensions:
                     away, mouth = (axis - w.points) @ n, math.sqrt(r * r - out(w) ** 2)
                     return away.min() < mouth + 0.05 < away.max() < depth + 0.01
 
-                walls = [w for w in side if abs(abs(float(_normal(w) @ across)) - 1) < 1e-6 and 0.05 < out(w) < r and cuts(w)]
+                walls = [w for w in side if abs(abs(float(_normal(w) @ across)) - 1) < 1e-6
+                         and 0.05 < out(w) < 0.6 * r and cuts(w)]  # DIN 6885 has up to 0.4: wider is a pocket
                 pair = next(((a, c) for a in walls for c in walls
                              if float(_normal(a) @ _normal(c)) < -0.999 and abs(out(a) - out(c)) < 0.01), None)
                 if not pair:
@@ -2063,13 +2063,13 @@ def _twist(model, gear):
 
 
 def _chamfered(model, gear):
-    """The gear with the diameters of its tips and roots, which its end faces do not reach where they are chamfered."""
-    lands = Counter(round(2 * f.radius, 3) for f in model.part.faces
-                    if f.cylinder and f.turn < math.pi and _k(f.axis) == 2 and np.hypot(*f.origin[:2]) < 0.01)
-    lands = [d for d, count in lands.items() if count >= gear["teeth"] - 2]
+    """The gear with the diameter of its tips, which its end faces do not reach where the teeth are chamfered."""
+    tip, far = ("root", min) if gear["inside"] else ("outside", max)
+    reached = np.sort([2 * far(np.hypot(*f.points[:, :2].T)) for f in model.part.faces])
+    lands = [float(np.median(g)) for g in np.split(reached, np.flatnonzero(np.diff(reached) > 0.01) + 1)
+             if len(g) >= gear["teeth"] - 2]  # every tooth has a face that ends there
     reach = 0.35 * (gear["outside"] - gear["root"])
-    return gear | {name: min((d for d in lands if abs(d - gear[name]) < reach), key=lambda d: abs(d - gear[name]),
-                             default=gear[name]) for name in ("outside", "root")}
+    return gear | {tip: far([d for d in lands if abs(d - gear[tip]) < reach], default=gear[tip])}
 
 
 def _gear_notes(model, gear):
