@@ -2063,13 +2063,20 @@ def _twist(model, gear):
 
 
 def _chamfered(model, gear):
-    """The gear with the diameter of its tips, which its end faces do not reach where the teeth are chamfered."""
-    tip, far = ("root", min) if gear["inside"] else ("outside", max)
-    reached = np.sort([2 * far(np.hypot(*f.points[:, :2].T)) for f in model.part.faces])
-    lands = [float(np.median(g)) for g in np.split(reached, np.flatnonzero(np.diff(reached) > 0.01) + 1)
-             if len(g) >= gear["teeth"] - 2]  # every tooth has a face that ends there
-    reach = 0.35 * (gear["outside"] - gear["root"])
-    return gear | {tip: far([d for d in lands if abs(d - gear[tip]) < reach], default=gear[tip])}
+    """The gear with the diameters of its tips and roots, which its end faces do not show where the teeth are chamfered."""
+    tip, root, far = ("root", "outside", min) if gear["inside"] else ("outside", "root", max)
+    across = [2 * np.hypot(*f.points[:, :2].T) for f in model.part.faces]
+
+    def shared(found, near):
+        """The diameters near one of the gear's that a face of every tooth has."""
+        found = np.sort(found)
+        groups = np.split(found, np.flatnonzero(np.diff(found) > 0.01) + 1)
+        return [d for g in groups if len(g) >= gear["teeth"] - 2
+                and abs((d := float(np.median(g))) - gear[near]) < 0.35 * (gear["outside"] - gear["root"])]
+
+    lands = [float(d.mean()) for d in across if np.ptp(d) < 0.01]
+    return gear | {tip: far(shared([far(d) for d in across], tip), default=gear[tip]),
+                   root: min(shared(lands, root), key=lambda d: abs(d - gear[root]), default=gear[root])}
 
 
 def _gear_notes(model, gear):

@@ -605,6 +605,13 @@ class Faults(Check):
             found = notes(gear & b.chamfer(blank.edges().filter_by(b.GeomType.CIRCLE), 0.7))
             self.assertIn(f"{outside} OUTSIDE", found)
             self.assertIn("24 TEETH, MODULE 2", found)
+        gear = gears.spur(2, 24, 10)  # an edge break all along the outline, at the roots too
+        outline = gear.faces().sort_by(b.Axis.Z)[0].outer_wire()
+        small = outline.scale(42.4 / 43, about=(0, 0, 0)).moved(b.Pos(0, 0, -0.3))
+        end = b.Solid.make_loft([outline, small], ruled=True)
+        found = notes(gear.fuse(end, end.mirror(b.Plane.XY.offset(5))))
+        for text in ("52 OUTSIDE", "43 ROOT", "24 TEETH, MODULE 2"):
+            self.assertIn(text, found)
         cluster = gears.spur(2, 48, 8).fuse(b.Solid.make_cylinder(10, 10).moved(b.Pos(0, 0, 8)),
                                             gears.spur(2, 20, 10).moved(b.Pos(0, 0, 18)))
         found = notes(cluster)
