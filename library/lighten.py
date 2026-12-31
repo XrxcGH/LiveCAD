@@ -568,7 +568,8 @@ def search(make, ranges, study, start=None, most=16):
     """The lightest values of `make` that pass strength.solve, with at most `most` solves.
 
     make(**values) gives the part, and study(part) puts a strength.study on it and returns it.
-    ranges: {name: (low, high, step)}. Returns .part, .values, .rounds (volume in mm3, safety, note).
+    ranges: {name: (low, high, step)}. Returns .part, .values, .rounds (volume in mm3, safety,
+    buckling, frequency, note).
     """
     import strength
 
@@ -604,6 +605,7 @@ def search(make, ranges, study, start=None, most=16):
         ok = bool(got and got.ok)
         rounds.append({"values": values, "volume": None if part is None else part.volume,
                        "safety": got.safety if got else None,
+                       "buckling": getattr(got, "buckling", None), "frequency": getattr(got, "frequency", None),
                        "note": "Passes." if ok else "Fails." if got else "Could not be built or solved."})
         solved[key] = ok, got
         return ok, got

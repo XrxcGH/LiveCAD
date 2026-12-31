@@ -181,9 +181,12 @@ After every build the server checks it in the background, in slices of about 3 s
   "making": [ { "refs": [ref], "process": "laser", "name": "Laser cut",
                 "findings": [ { "rule": "hole-size", "text": "...", "faces": [3, 5] } ] } ],   // only parts with findings
   "strength": [ { "refs": [ref], "ok": true, "safety": 3.1, "needs": 2, "stress": 88, "yield": 276, "deflection": 0.2, "limit": null,
+                  "buckling": 4.2, "frequency": 310, "above": null,
                   "where": [x,y,z], "field": KEY, "notes": ["..."] } ]   // the numbers are null when it could not be solved
 }
 ```
+
+In a strength result, `buckling` is the factor on the loads at which the part buckles, and it must reach `needs`. It is also `null` when the loads do not make the part buckle below 1000 times. `frequency` is the lowest natural frequency in Hz of the part as it is held, and `above` is the least frequency the study asks for.
 
 A script says on the part itself how it is made and loaded. Set these last: a boolean, a fillet, or a mirror gives a new shape without them.
 

@@ -136,7 +136,8 @@ class Checker:
             different = {}
             for ref, part in self.parts.items():
                 if part.get("study"):
-                    key = hashlib.md5(json.dumps([part["mesh"], part["study"], "surface"], sort_keys=True).encode()).hexdigest()
+                    # change the word when the answer changes: results kept without it are solved again
+                    key = hashlib.md5(json.dumps([part["mesh"], part["study"], "buckling"], sort_keys=True).encode()).hexdigest()
                     other = self.part_looks.get(ref, {}).get("material")
                     different.setdefault((key, other if other != part["material"] else None), []).append(ref)
         if not different:
@@ -171,7 +172,7 @@ class Checker:
                         found["where"] = placed(found["where"], part["matrix"])
                     self.checks["strength"] = [*self.checks["strength"], {
                         "refs": refs, "field": key if found["where"] else None, "needs": study["safety"],
-                        "limit": study.get("deflection"), "yield": study["yield"], **found}]
+                        "limit": study.get("deflection"), "above": study.get("above"), "yield": study["yield"], **found}]
                     self.touch()
         finally:
             if solver:
@@ -186,7 +187,8 @@ class Checker:
         if reply is None or "fatal" in reply:
             raise Bad(f"the strength solver stopped: {solver.why[-500:]}")
         if "error" in reply:  # this study cannot be solved as it is
-            reply = {"ok": False, "safety": None, "stress": None, "deflection": None, "where": None, "notes": [reply["error"]]}
+            reply = {"ok": False, "safety": None, "stress": None, "deflection": None, "buckling": None, "frequency": None,
+                     "where": None, "notes": [reply["error"]]}
             field.unlink(missing_ok=True)
         temporary = answer.with_suffix(".part")
         temporary.write_text(json.dumps(reply), "utf-8")

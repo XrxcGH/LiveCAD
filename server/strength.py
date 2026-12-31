@@ -2,7 +2,8 @@
 # requires-python = ">=3.12,<3.15"
 # dependencies = ["ngsolve==6.2.2608", "numpy"]
 # ///
-"""Static stress of one solid, one job per line: see library/strength.py for the study. Millimeters, N, MPa.
+"""Static stress, buckling, and lowest natural frequency of one solid, one job per line: see library/strength.py for
+the study. Millimeters, N, MPa.
 
 ngsolve and netgen are LGPL-2.1 and bring their own OpenCascade, so they run in a process of their own.
 """
@@ -10,6 +11,7 @@ import json
 import os
 import sys
 import time
+from math import pi, sqrt
 
 # Private copies of stdin and stdout, so that what C++ prints cannot break the protocol.
 PROTO = os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n")
@@ -30,6 +32,9 @@ LIMIT = 400_000           # unknowns
 START = 8000              # elements the first mesh may have, about 35,000 unknowns
 G = 9806.65               # mm/s2, standard gravity
 CHANGE = 0.05             # of the judged stress between two meshes
+FACTOR = 1000             # a part that buckles only above this many times its loads does not buckle
+STEPS = 64                # Lanczos vectors at most; two arrays of them take 400 MB at LIMIT
+TOLERANCE = 1e-4          # of an eigenvalue
 # corners and edge midpoints of the reference tetrahedron
 NODES = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 0), (.5, .5, 0), (.5, 0, .5), (.5, 0, 0), (0, .5, .5),
          (0, .5, 0), (0, 0, .5)]
@@ -154,8 +159,56 @@ def von_mises(s):
     return np.sqrt(((xx - yy) ** 2 + (yy - zz) ** 2 + (zz - xx) ** 2) / 2 + 3 * (xy * xy + yz * yz + xz * xz))
 
 
+def largest(apply, inverted, n, floor=0.0):
+    """The largest eigenvalue of K^-1 B, for a symmetric B and a positive definite K, and whether it settled.
+    apply(x) is B x and inverted(r) is K^-1 r, both new arrays of n numbers. Below floor its value does not matter.
+
+    Lanczos in the energy of K, each vector made orthogonal to all before it. Only the value is wanted, so a double
+    one, as of a square column, needs no block of vectors.
+    """
+    steps = min(STEPS, n)
+    q, p = np.empty((steps, n)), np.empty((steps, n))     # p is K q
+    h = np.zeros((steps, steps))                          # q B q
+    r = np.random.default_rng(0).standard_normal(n)       # the same answer each run
+    w = inverted(r)
+    size = sqrt(w @ r)
+    for j in range(steps):
+        q[j], p[j] = w / size, r / size
+        r = apply(q[j])
+        h[j, :j + 1] = h[:j + 1, j] = q[:j + 1] @ r
+        w = inverted(r)                                   # so K w = r
+        for _ in range(2):                                # once leaves too much of the earlier vectors
+            along = p[:j + 1] @ w
+            w -= along @ q[:j + 1]
+            r -= along @ p[:j + 1]
+        size = sqrt(max(w @ r, 0))
+        values, vectors = np.linalg.eigh(h[:j + 1, :j + 1])
+        value, off = float(values[-1]), float(size * abs(vectors[-1, -1]))
+        if j + 1 == n or size <= 1e-10 * np.abs(values).max():     # nothing is left to look at
+            return value, True
+        # not before 12 steps: a smaller eigenvalue can look settled while the largest has not shown yet
+        if j >= 11 and (off <= TOLERANCE * max(value, floor) or value + off < floor):
+            return value, True
+    # not settled: err to the side that fails sooner, but make nothing out of what is under the floor
+    return (value + off if value > floor else value), False
+
+
+def largest_of(stiffness, other, inverse, free, floor=0.0):
+    """largest() of other x = t stiffness x over the free unknowns, with the factorization at hand."""
+    x, y = stiffness.CreateColVector(), stiffness.CreateColVector()
+
+    def times(matrix, part):
+        full = x.FV().NumPy()
+        full[:] = 0
+        full[free] = part
+        y.data = matrix * x
+        return y.FV().NumPy()[free]                       # a copy
+
+    return largest(lambda v: times(other, v), lambda r: times(inverse, r), int(free.sum()), floor)
+
+
 def solve(mesh, space, study, count, fixed):
-    """Displacement and load vector, and the force of the fixtures on the part."""
+    """Displacement and load vector, the force of the fixtures on the part, and what buckling and frequency need."""
     E, nu = study["E"], study["nu"]
     lam, mu = E * nu / ((1 + nu) * (1 - 2 * nu)), E / (2 + 2 * nu)
     u, v = space.TnT()
@@ -195,7 +248,8 @@ def solve(mesh, space, study, count, fixed):
     stiffness.Assemble()
     load.Assemble()
     moved = ngs.GridFunction(space)
-    moved.vec.data = stiffness.mat.Inverse(space.FreeDofs(), inverse="sparsecholesky") * load.vec
+    inverse = stiffness.mat.Inverse(space.FreeDofs(), inverse="sparsecholesky")
+    moved.vec.data = inverse * load.vec
     rest = load.vec.CreateVector()
     rest.data = stiffness.mat * moved.vec - load.vec
     # the vertex functions add up to one, so their residuals add up to the total force
@@ -213,7 +267,25 @@ def solve(mesh, space, study, count, fixed):
     eps = ngs.Sym(ngs.Grad(moved))
     stress = lam * ngs.Trace(eps) * ngs.Id(3) + 2 * mu * eps
     six = ngs.CF((stress[0, 0], stress[1, 1], stress[2, 2], stress[0, 1], stress[1, 2], stress[0, 2]))
-    return moved, six, reactions
+    # assembled for every mesh: refining changes the mesh in place, and the last one solved is only known after that
+    push = ngs.BilinearForm(space, symmetric=True)        # pushing counts up, pulling stiffens
+    push += -1 * ngs.InnerProduct(ngs.Grad(u) * stress, ngs.Grad(v)) * ngs.dx
+    # A pressure turns with the surface. Without this it buckles slender parts that no real pressure buckles.
+    for item in study["loads"]:
+        if "pressure" in item:
+            # how the force on the surface changes as the surface moves, made symmetric
+            def turned(w):
+                grad = ngs.Grad(w).Trace()                    # along the surface
+                return ngs.Trace(grad) * normal - grad.trans * normal
+
+            push += (-0.5 * float(item["pressure"]) * out
+                     * (ngs.InnerProduct(turned(u), v.Trace()) + ngs.InnerProduct(turned(v), u.Trace()))
+                     * ngs.ds(definedon=mesh.Boundaries(names(item["faces"], count))))
+    push.Assemble()
+    mass = ngs.BilinearForm(space, symmetric=True)
+    mass += study["density"] * 1e-9 * ngs.InnerProduct(u, v) * ngs.dx     # tonnes
+    mass.Assemble()
+    return moved, six, reactions, (stiffness.mat, push.mat, mass.mat, inverse, free)
 
 
 def meshed(shape, size, curvature):
@@ -262,7 +334,8 @@ def analyze(job):
                 break
             raise ValueError(f"The part is too detailed to study: its coarsest mesh has {space.ndof:,} unknowns, "
                              f"above {LIMIT:,}. Study a simpler form of it, with fewer small curves.")
-        moved, six, reactions = solve(mesh, space, study, count, fixed)
+        matrices = None    # frees the last factorization before the next one takes its memory
+        moved, six, reactions, matrices = solve(mesh, space, study, count, fixed)
         smooth = ngs.GridFunction(ngs.H1(mesh, order=1, dim=6))
         smooth.Set(six)
         at = mesh.MapToAllElements(rule, ngs.VOL)
@@ -320,16 +393,32 @@ def analyze(job):
         result["stress"], result["peak"] = result["hot"], max(result["peak"], result["hot"])
         notes.append(f"The stress rises toward a fixed face; it is judged as carried to the rim along its slope "
                      f"from {reach:.2g} mm and more away.")
-    notes.append("Buckling is not checked.")
+    send({"progress": 0.95})
+    stiffness, push, mass, inverse, free = matrices
+    t, sure = largest_of(stiffness, push, inverse, free, 1 / FACTOR)
+    buckling = 1 / t if t * FACTOR >= 1 else None
+    if not sure:
+        notes.append("The buckling factor had not settled; treat it as approximate." if buckling is not None else
+                     "The search for buckling had not settled; buckling is not ruled out.")
+    if buckling is not None:
+        notes.append("Buckling is linear, of a perfect shape: a thin curved shell can buckle at a small part of the "
+                     "factor, and a part near its yield strength fails before either limit.")
+    t, sure = largest_of(stiffness, mass, inverse, free)
+    frequency = 1 / (2 * pi * sqrt(t))
+    if not sure:
+        notes.append("The natural frequency had not settled; treat it as approximate.")
 
     with open(job["field"], "wb") as f:
         f.write(result["picture"])
 
     safety = min(study["yield"] / result["stress"], 1e6)
-    limit = study.get("deflection")
+    limit, above = study.get("deflection"), study.get("above")
     return {"safety": safety, "stress": result["stress"], "peak": result["peak"], "where": result["where"],
             "deflection": result["deflection"],
-            "ok": bool(safety >= study["safety"] and (limit is None or result["deflection"] <= limit)),
+            "buckling": buckling, "frequency": frequency,
+            "ok": bool(safety >= study["safety"] and (limit is None or result["deflection"] <= limit)
+                       and (buckling is None or buckling >= study["safety"])
+                       and (above is None or frequency >= above)),
             "elements": result["elements"], "seconds": round(time.monotonic() - began, 2),
             "reactions": result["reactions"], "notes": notes}
 

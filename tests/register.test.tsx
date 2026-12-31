@@ -248,6 +248,14 @@ test('a finding comes in full once, then as a number, and all lists it again', a
   expect(await check({ all: true })).toContain('- asm/base and asm/lid')
 })
 
+test('a strength study tells buckling and the lowest frequency', async ($, on) => {
+  const one = { refs: ['asm/post'], ok: false, safety: 10.8, needs: 2, stress: 25, where: [0, 0, 0], deflection: 0.1, limit: null, buckling: 1.4, frequency: 202.7, above: 250, notes: [] }
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [one] }
+  await begin($, on, { state: { ...OK, checks } })
+  const answer = String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1' } as any)).result)
+  expect(answer).toContain('bends 0.1 mm, buckles at 1.4 times the loads of 2 needed, 202.7 Hz of 250 needed')
+})
+
 test('simulate runs the code and says what each joint did, or why it stopped', async ($, on) => {
   const simulation: Record<string, unknown> = {
     build: 1, seconds: 2, running: false, done: 1, error: null, output: 'note\n',

@@ -168,6 +168,9 @@ function makeLegend(entry, factor, color, shape) {
     fact('Highest', `${num(highest, 1)} MPa`),
     fact('Yield', `${num(entry.yield, 1)} MPa`),
     fact('Bends', words(length(entry.deflection))),
+    ...entry.frequency == null ? [] : [
+      fact('Buckles at', entry.buckling == null ? 'No buckling' : `${num(entry.buckling, 2)}× the loads`),
+      fact('Lowest frequency', `${num(entry.frequency, entry.frequency < 10 ? 1 : 0)} Hz`)],
     ...highest > 0 && highest < entry.yield ? [check('Colors up to the highest', false, narrow => draw(narrow ? highest : full))] : [],
     check(factor === 1 ? 'Show bent shape' : `Bent ${num(factor)}× for show`, factor > 0, bent => shape(bent ? factor || 1 : 0)));
   draw(full);

@@ -111,6 +111,67 @@ class Strength(unittest.TestCase):
         self.assertAlmostEqual(at[1, 2], twist * 10, delta=0.02 * twist * 10)
         np.testing.assert_allclose(answer["reactions"], [0, 0, 0], atol=2)
 
+    def column(self, z, **options):
+        """A square column of 10 x 10 x 200, clamped below, with z newtons on top."""
+        post = Box(10, 10, 200)
+        base, top = ends(post, Axis.Z)
+        return solve(study(post, base, [force(top, (0, 0, z))], material=ALU, **options))
+
+    def test_column_buckles(self):
+        inertia = 10**4 / 12
+        critical = pi**2 * E * inertia / (4 * 200**2)     # Euler, one end clamped and one free: 3495 N, twice over
+        first = 1.875104**2 / (2 * pi * 200**2) * sqrt(E * inertia / (RHO * 1e-9 * 100))     # 202.7 Hz
+        answer = self.column(-1000)
+        self.assertAlmostEqual(answer.buckling, critical / 1000, delta=0.02 * critical / 1000)
+        self.assertAlmostEqual(answer.frequency, first, delta=0.02 * first)
+        self.assertTrue(answer.ok, answer)
+        heavy = self.column(-2500)                        # strong enough, but too near buckling
+        self.assertAlmostEqual(heavy.buckling, critical / 2500, delta=0.02 * critical / 2500)
+        self.assertGreater(heavy.safety, 2)
+        self.assertFalse(heavy.ok)
+
+    def test_pulled_column_and_least_frequency(self):
+        answer = self.column(1000, above=150)
+        self.assertIsNone(answer.buckling)
+        self.assertFalse([note for note in answer.notes if note.startswith("Buckling")])
+        self.assertAlmostEqual(answer.frequency, 202.7, delta=4)     # the load does not change it
+        self.assertTrue(answer.ok, answer)
+        self.assertFalse(self.column(1000, above=300).ok)
+
+    def test_strip_buckles_sideways(self):
+        strip = Box(200, 2, 20)
+        wall, tip = ends(strip, Axis.X)
+        study(strip, wall, [force(tip, (0, 0, -20))], material=ALU)
+        weak = 20 * 2**3 / 12
+        twisting = 20 * 2**3 / 3 * (1 - 0.63 * 2 / 20)
+        critical = 4.013 * sqrt(E * weak * E / (2 * (1 + NU)) * twisting) / 200**2     # 108 N, end load on a cantilever
+        # the clamp also holds the end against warping, which raises it by 5 percent
+        warping = E * 20**3 * 2**3 / 144
+        critical /= (1 - sqrt(warping / (E / (2 * (1 + NU)) * twisting)) / 200) ** 2     # 113 N
+        self.assertAlmostEqual(solve(strip).buckling, critical / 20, delta=0.04 * critical / 20)
+
+    def test_pressure_all_round_does_not_buckle(self):
+        strip = Box(500, 20, 2)
+        faces = strip.faces().sort_by(Axis.X)
+        # taken as keeping its direction, this pressure would buckle the strip at 1.1 times itself
+        answer = solve(study(strip, faces[0], [pressure(faces[1:], 0.1)], material=ALU))
+        self.assertIsNone(answer.buckling)
+        self.assertTrue(answer.ok, answer)
+
+    def test_largest_eigenvalue(self):
+        server = str(Path(__file__).parent)
+        code = (f"import sys; sys.path.insert(0, {server!r}); import strength as s; import numpy as np\n"
+                "def of(d): return s.largest(lambda x: d * x, lambda r: r.copy(), len(d), 1e-3)\n"
+                # double, and negative ones twenty times its size
+                "value, sure = of(np.r_[0.5, 0.5, np.linspace(-10, -1, 500)])\n"
+                "assert sure and abs(value - 0.5) < 5e-5, (value, sure)\n"
+                "assert of(np.linspace(-10, -1, 500))[0] < 1e-3\n"
+                "value, sure = of(np.array([0.25, -1.0, 0.1]))\n"
+                "assert sure and abs(value - 0.25) < 1e-12, (value, sure)")
+        done = subprocess.run(["uv", "run", "--quiet", "--no-project", "--with", "ngsolve==6.2.2608", "--with",
+                               "numpy", "python", "-c", code], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_not_held(self):
         block = Box(10, 10, 10)
         study(block, [], [force(block.faces()[0], (1, 0, 0))], material=ALU)

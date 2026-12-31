@@ -2,6 +2,13 @@
 
 What changed for you in each version.
 
+## 0.3.0
+
+### New
+
+- **Buckling in every strength study.** The factor by which the loads would have to grow until the part buckles. A study fails when it is under the safety factor, so a part that passed before can fail now.
+- **Lowest natural frequency.** Of the part as it is held. `above=` makes the study fail when it is lower.
+
 ## 0.2.0
 
 This version takes Live CAD from a window that shows a model to one that also checks it, moves it, and hands it over.

@@ -700,12 +700,17 @@ def checks_section(data, width):
     for s in cases:
         limit = f"\nlimit {num(s['limit'])}" if s.get("limit") is not None else ""
         result = {True: "Passes", False: "Fails"}.get(s.get("ok"), NONE)
+        # no frequency: not solved, so nothing is known about buckling either
+        buckling = NONE if s.get("frequency") is None else "None" if s.get("buckling") is None else num(s["buckling"], 2)
+        above = f"\nat least {num(s['above'])}" if s.get("above") is not None else ""
         rows.append([said(s.get("name")), num(s.get("stress"), 1), num(s.get("yield")), num(s.get("safety"), 2),
-                     num(s.get("needs")), num(s.get("deflection")) + limit, result])
+                     num(s.get("needs")), num(s.get("deflection")) + limit, buckling, num(s.get("frequency"), 1) + above,
+                     result])
         notes += [markup(f"{said(s.get('name'))}: {note}") for note in items(s, "notes")]
-    strength = [table(width, [("Part and load case", 50, False), ("Stress (MPa)", 20, True), ("Yield (MPa)", 20, True),
-                              ("Safety", 17, True), ("Needed", 17, True), ("Deflection (mm)", 26, True),
-                              ("Result", 20, False)], rows), *bullets(notes)] \
+    strength = [table(width, [("Part and load case", 31, False), ("Stress (MPa)", 16, True), ("Yield (MPa)", 14, True),
+                              ("Safety", 17, True), ("Needed", 17, True), ("Deflection (mm)", 22, True),
+                              ("Buckling (times load)", 18, True), ("Frequency (Hz)", 20, True),
+                              ("Result", 15, False)], rows), *bullets(notes)] \
         if rows else [P("No strength studies were recorded.")]
     out += block(heading("Strength", H2), strength, width)
 

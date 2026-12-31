@@ -98,13 +98,15 @@ Features that print well on an FDM printer. Millimeters, printed upward along +Z
 
 ## strength
 
-Static stress of one part for build123d scripts. Millimeters, N, MPa, degrees.
+Stress, buckling, and natural frequency of one part for build123d scripts. Millimeters, N, MPa, degrees.
 
     study(part, fixed=part.faces().sort_by(Axis.X)[0], loads=[force(end, (0, 0, -100))])
     print(solve(part).safety)
 
 One part at a time: nothing is assembled, so give what the neighbors do to it as loads by hand. Fixed faces
-are clamped, which is stiffer than any real bolt or weld. Buckling is not checked.
+are clamped, which is stiffer than any real bolt or weld. Every study also gives the factor on the loads at which
+the part buckles, which must reach safety, and its lowest natural frequency as it is held. Buckling is the linear
+kind, of a perfect shape: a real part buckles sooner.
 
 E, nu, yield, and density come from material=dict(E=, nu=, yield_=, density=) (MPa, MPa, g/cm3), else from
 the name in material= or part.material. PLA, PETG, ABS, and ASA take the printed strength across layers, the
@@ -115,8 +117,8 @@ is more than a print of it holds.
 - `pressure(faces, p)`: A pressure in MPa, pushing into the faces.
 - `torque(faces, nmm, axis)`: A torque in N mm about axis, an Axis or (point, direction), right-hand rule. The force on the faces runs around the axis and grows with the distance from it, so faces away from the axis are pushed like a crank. On the bare end of a thin tube that bends the walls: join the plate or hub that brings the torque to the part, and put the torque on that.
 - `acceleration(vector)`: A pull on the whole mass in g, like gravity: (0, 0, -1) is the part's own weight.
-- `study(part, fixed, loads, safety=2, deflection=None, material=None)`: Put the study on the part and return it. fixed and the faces of loads are faces of this part. Vectors are given as the part stands now. They are kept in the part's own frame, so the study still holds after the part is moved or turned. A boolean makes a new part without a study.
-- `solve(part)`: The answer for the study on the part: safety, stress, peak, where, deflection, ok, notes and more. where is in the part's own frame. Answers are kept in the folder LIVE_CAD_KEEP when that is set.
+- `study(part, fixed, loads, safety=2, deflection=None, material=None, above=None)`: Put the study on the part and return it. fixed and the faces of loads are faces of this part. Vectors are given as the part stands now. They are kept in the part's own frame, so the study still holds after the part is moved or turned. A boolean makes a new part without a study. safety is also the least buckling factor. above is in Hz: the study fails when the lowest natural frequency is under it.
+- `solve(part)`: The answer for the study on the part: safety, stress, peak, where, deflection, buckling, frequency, ok, notes and more. buckling is the factor on the loads, None when they do not make the part buckle below 1000 times; frequency is in Hz. where is in the part's own frame. Answers are kept in the folder LIVE_CAD_KEEP when that is set.
 
 ## lighten
 
@@ -129,7 +131,7 @@ node stresses that the plate grid and the tube truss do not see; confirm a part 
 
 - `plate(outline, thickness, material, fixed, loads, keep=(), safety=2, tool=4, rib=None, pattern='truss', deflection=None)`: The outline with pockets, the lightest that passes. See the module text for what is covered. fixed: holes that hold it, each (x, y, radius). loads: [((x, y, radius), (fx, fy) in N), ...]. keep: circles (x, y, radius) that stay solid. Returns .face, .before and .after (g), .safety, .deflection (mm), .rounds.
 - `tube(width, height, wall, length, material, bending=(0, 0), shear=(0, 0), axial=0, torsion=0, keep=(), safety=2, tool=4)`: A box tube with truss cutouts. bending (Mx, My) and torsion in N mm, shear (Fx, Fy) and axial in N. The loads count over the whole length. The deflection is that of a cantilever under the end moments, and the axial force counts as compression on that cantilever (Euler with a free end). The safety of a cut tube is its truss stress raised for the bending at the nodes. keep: [(from, to), ...] along the length stay closed. Returns .part, .before and .after (g), .safety, .deflection (mm), .rounds.
-- `search(make, ranges, study, start=None, most=16)`: The lightest values of `make` that pass strength.solve, with at most `most` solves. make(**values) gives the part, and study(part) puts a strength.study on it and returns it. ranges: {name: (low, high, step)}. Returns .part, .values, .rounds (volume in mm3, safety, note).
+- `search(make, ranges, study, start=None, most=16)`: The lightest values of `make` that pass strength.solve, with at most `most` solves. make(**values) gives the part, and study(part) puts a strength.study on it and returns it. ranges: {name: (low, high, step)}. Returns .part, .values, .rounds (volume in mm3, safety, buckling, frequency, note).
 - `pockets(part, face, floor, rib, tool, cell, keep=())`: The part with a grid of square pockets cut into a flat face, leaving `floor` below and `rib` between. keep: (x, y, radius) left solid, in the face's plane; on a face that looks up or down x and y are the world x and y. Pockets go at most 5 x tool deep and skip anything that would break into another feature.
 - `hollow(part, wall, rib, cell, openings=())`: A printed part as a shell with a square grid of ribs inside, running along Z. openings: faces left open.
 - `solve(face, thickness, material, fixed, loads, h=None)`: .safety, .deflection (mm), .stress (MPa) of a flat plate as it is; h is the cell size in mm.

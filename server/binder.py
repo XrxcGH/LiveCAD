@@ -29,7 +29,7 @@ METHOD = [
     "Shapes, sizes, and volumes are exact: they come from the solid model. Mass is volume times the density of the material, or the density that was set.",
     "Overlaps and loose parts come from the exact shapes of every pair of parts that are near each other. Threads and press fits that overlap on purpose are counted apart.",
     "The making checks compare each part with usual limits of its process, or with those of the shop when they were given. A shop has the last word.",
-    "A strength study is a linear static calculation of one part, fixed and loaded as stated. It says nothing about buckling, fatigue, impact, joints, or loads that were not stated.",
+    "A strength study is a linear calculation of one part, fixed and loaded as stated: static stress, buckling of a perfect shape, and the lowest natural frequency. The buckling factor must reach the needed safety factor too. A real part with small flaws buckles sooner. It says nothing about fatigue, impact, joints, forced vibration, or loads that were not stated.",
     "Times are measured by the clock in the main conversation. Tokens are the counts that the API reported for each answer, agents included.",
 ]
 
@@ -263,7 +263,8 @@ class Binder:
                 "making": [{"name": name(m["refs"][0]), "quantity": len(m["refs"]), "process": m["name"],
                             "findings": [f["text"] for f in m["findings"]]} for m in c["making"]],
                 "strength": [{"name": name(s["refs"][0]), **{k: s.get(k) for k in (
-                    "ok", "safety", "needs", "stress", "yield", "deflection", "limit", "notes")}} for s in c["strength"]]}
+                    "ok", "safety", "needs", "stress", "yield", "deflection", "limit", "buckling", "frequency", "above",
+                    "notes")}} for s in c["strength"]]}
 
     def report(self, path, body, by):
         """Write the report to `path`; the answer says how long it is."""

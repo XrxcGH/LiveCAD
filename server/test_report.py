@@ -91,7 +91,8 @@ def example(folder):
                    "making": [{"name": "GBX-101 Front Plate", "quantity": 2, "process": "Laser cut",
                                "findings": ["A hole is 2.5 mm from the edge."]}], "fits": 14,
                    "strength": [{"name": "GBX-101, motor torque", "ok": True, "safety": 2.4, "needs": 2, "stress": 61.0,
-                                 "yield": 276, "deflection": 0.58, "limit": None, "notes": ["Fixed at the four corner holes."]},
+                                 "yield": 276, "deflection": 0.58, "limit": None, "buckling": 5.2, "frequency": 210.0, "above": 120,
+                                 "notes": ["Fixed at the four corner holes."]},
                                 {"name": "GBX-210 Shaft, stall", "ok": False, "safety": 1.96, "needs": 2.5, "stress": 141.3,
                                  "yield": 276, "deflection": 0.004, "limit": 0.05, "notes": []}]},
         "files": [{"file": "gearbox.step", "what": "Whole model"}, {"file": "drawings/GBX-101.pdf", "what": "Drawing"}],
@@ -242,7 +243,7 @@ class Report(unittest.TestCase):
                        "4 min", "1 h 13 min", "10 min", "12,040", "45,120", "1,203,400", "88,000", "3,900", "1,348,560",
                        "81,000", "412,000", "23,000", "7.5 points", "37.5 %", "7.5 %", "1.2 points", "6 %",
                        "0.6 %", "3.2", "120.0", "5,120.2", "8.4", "2026-12-31", "74.4", "56",
-                       "6000 Ball Bearing, 4 of these", "Time (UTC-8)", "2026-12-31 05:00 UTC-8"]:
+                       "6000 Ball Bearing, 4 of these", "Time (UTC-8)", "2026-12-31 05:00 UTC-8", "5.2", "210.0", "at least 120"]:
             self.assertIn(number, flat)
         self.assertEqual(flat.count("Picture missing or damaged"), 2)
         for absent in ["~2", "cost", "Cost", "Requirements not checked: 0"]:

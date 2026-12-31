@@ -52,9 +52,14 @@ function found(checks) {
   const strong = [...strength].sort((a, b) => a.ok - b.ok || (a.safety ?? -1) - (b.safety ?? -1)).map(s => {
     // The numbers are null when it could not be solved; the notes then say why.
     const solved = s.safety != null;
+    const hz = v => `${num(v, v < 10 ? 2 : 1)} Hz`;
+    const modes = s.frequency == null ? '' : `, ${s.buckling == null ? 'no buckling' : `buckles at ${num(s.buckling, 2)} times the loads`}, ${hz(s.frequency)}${s.above == null ? '' : ` of ${num(s.above, 3)} Hz needed`}`;
+    // The row's value is what fails first, or else the safety factor.
+    const value = !solved ? 'Not solved' : s.buckling != null && s.buckling < s.needs && s.buckling < s.safety ? `Buckles ${num(s.buckling, 2)}×`
+      : s.safety >= s.needs && s.above != null && s.frequency < s.above ? hz(s.frequency) : `Safety ${num(s.safety, 1)}`;
     return {
-      key: `strength ${s.refs.join()}`, title: names(s.refs), value: solved ? `Safety ${num(s.safety, 1)}` : 'Not solved', bad: !s.ok,
-      text: solved ? `${s.ok ? 'Passes' : 'Fails'}: needs ${num(s.needs, 1)}, ${num(s.stress, 1)} MPa, bends ${words(length(s.deflection))}${s.limit == null ? '' : ` of ${words(length(s.limit))} allowed`}`
+      key: `strength ${s.refs.join()}`, title: names(s.refs), value, bad: !s.ok,
+      text: solved ? `${s.ok ? 'Passes' : 'Fails'}: needs ${num(s.needs, 1)}, ${num(s.stress, 1)} MPa, bends ${words(length(s.deflection))}${s.limit == null ? '' : ` of ${words(length(s.limit))} allowed`}${modes}`
         : s.notes?.[0] ?? 'Could not be solved.',
       more: solved ? s.notes ?? [] : [], refs: s.refs, highlight: paint(s.refs, s.ok ? SECOND : FIRST), stress: solved && s.field ? s.refs[0] : null,
     };

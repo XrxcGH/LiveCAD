@@ -76,6 +76,9 @@ export type Checks = {
     stress: number | null
     deflection: number | null
     limit: number | null
+    buckling: number | null
+    frequency: number | null
+    above: number | null
     where: Point | null
     notes: string[]
   }[]

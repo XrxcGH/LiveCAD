@@ -213,7 +213,7 @@ What the person selects, moves, or notes arrives with their next message, and in
 ## Check before you say it is right
 
 - Call `check` after each sub-assembly and at the end. It lists a finding in full once, and later only what is new. It answers with the parts that cut into each other or touch nothing, the parts that cannot be made as they are, and the stress studies. Do not write such checks yourself. Fix what it finds, or say why it is meant to be so.
-- Give the parts that carry the load a study, with the real loads and where they come from. A study is of one part, fixed and loaded by hand, and says nothing about buckling or fatigue.
+- Give the parts that carry the load a study, with the real loads and where they come from. A study is of one part, fixed and loaded by hand. It gives stress, bending, buckling under those loads, and the lowest natural frequency, and says nothing about fatigue or impact. When something shakes the part, such as a motor, give `above=` in Hz.
 - Measure the rest with `run`: clearances of moving parts, hole spacing, and what the requirements ask for. Move a mechanism through its positions there.
 - For standard parts use `bought` and `bd_warehouse`, not a shape of your own. Do not download parts from a supplier's site for the person: many suppliers do not allow it. Ask them for the file.
 - Say what you did not check.
