@@ -1,18 +1,29 @@
-"""Where a bought part comes from, and the list to order from. See Making in docs/protocol.md."""
+"""Where a bought part or the material of a made one comes from, and the list to order from. See Making in
+docs/protocol.md."""
 import json
+import math
 import re
 import sys
 from collections import Counter
 
-KEYS = ("vendor", "number", "price", "pack", "currency", "link")
+KEYS = ("vendor", "number", "price", "pack", "currency", "link", "name", "stock", "cut")
+KERF = 3  # mm that each saw cut takes from a length of stock
 HOW = ('Write it as part.order = {"vendor": "McMaster-Carr", "number": "91290A140", "price": 14.25, "pack": 100, '
-       '"currency": "USD", "link": "https://..."}. Only vendor is needed, and price is for one pack.')
+       '"currency": "USD", "link": "https://..."}. Only vendor is needed, and price is for one pack. For material cut '
+       'from a length, add "stock" (the length sold, mm) and "cut" (the length this part takes, mm), without "pack": '
+       'price is then for one length. "name" says what the line is called.')
+SUPPLIES = ('Write supplies.json as [{"name": "Glue", "needed": 2, "vendor": "Acme", "number": "G1", "price": 4.5, '
+            '"pack": 1, "currency": "USD", "link": "https://..."}]. Only name, needed, and vendor are needed.')
 
 
-def checked(order, ref):
+def above(value):
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and 0 < value <= sys.float_info.max
+
+
+def checked(order, ref, how=HOW):
     """The order as it is kept, with its pack and currency filled in, or ValueError."""
     def wrong(what):
-        raise ValueError(f"{ref} has an order {what}. {HOW}")
+        raise ValueError(f"{ref} has an order {what}. {how}")
 
     if not isinstance(order, dict):
         wrong("that is not a dict")
@@ -21,7 +32,7 @@ def checked(order, ref):
     if "vendor" not in order:
         wrong("without a vendor")
     kept = {}
-    for key in ("vendor", "number", "link"):
+    for key in ("vendor", "number", "link", "name"):
         if key in order:
             text = order[key].strip() if isinstance(order[key], str) else ""
             if not text or not text.isprintable():
@@ -34,6 +45,18 @@ def checked(order, ref):
         if isinstance(price, bool) or not isinstance(price, (int, float)) or not 0 <= price <= sys.float_info.max:
             wrong("whose price is not a number of at least 0")
         kept["price"] = float(price)
+    if ("stock" in order) != ("cut" in order):
+        wrong("with only one of stock and cut")
+    if "stock" in order:
+        for key in ("stock", "cut"):
+            if not above(order[key]):
+                wrong(f"whose {key} is not a number above 0")
+            # a calculated length differs in its last digits
+            kept[key] = round(float(order[key]), 6)
+        if kept["cut"] > kept["stock"]:
+            wrong("whose cut is longer than its stock")
+        if "pack" in order:
+            wrong("with a pack beside its stock, whose price is for one length")
     pack, currency = order.get("pack", 1), order.get("currency", "USD")
     if isinstance(pack, bool) or not isinstance(pack, int) or pack < 1:
         wrong("whose pack is not a whole number of at least 1")
@@ -42,44 +65,106 @@ def checked(order, ref):
     return kept | {"pack": pack, "currency": currency}
 
 
-def listed(parts):
-    """The order list of these parts, as they stand in model.json: a section for each vendor, and the bought parts that
-    have none. A unit counts once, and parts with the same vendor and number are one line, named by the first of them."""
+def supplied(entries):
+    """What is ordered and not drawn, as supplies.json says it: (order, needed) pairs, or ValueError."""
+    if not isinstance(entries, list):
+        raise ValueError(f"supplies.json is not a list. {SUPPLIES}")
+    kept = []
+    for n, entry in enumerate(entries, 1):
+        ref = f"Entry {n} of supplies.json"
+
+        def wrong(what):
+            raise ValueError(f"{ref} {what}. {SUPPLIES}")
+
+        if not isinstance(entry, dict):
+            wrong("is not a dict")
+        if "stock" in entry or "cut" in entry:
+            wrong("has a stock or cut, which only a part has")
+        if "name" not in entry:
+            wrong("has no name")
+        needed = entry.get("needed")
+        if not above(needed):
+            wrong("has a needed that is not a number above 0")
+        if needed % 1 and "pack" not in entry:
+            wrong("has a needed that is a fraction but no pack")
+        order = checked({key: value for key, value in entry.items() if key != "needed"}, ref, SUPPLIES)
+        kept.append((order, needed))
+    return kept
+
+
+def bars(cuts, stock):
+    """How many lengths of stock give all these pieces: each, the longest first, goes into the first length that still
+    has room for it and a saw cut."""
+    used = []
+    for cut in sorted(cuts, reverse=True):
+        for n, length in enumerate(used):
+            if length + KERF + cut <= stock + 1e-6:
+                used[n] += KERF + cut
+                break
+        else:
+            used.append(cut)
+    return len(used)
+
+
+def listed(parts, supplies=()):
+    """The order list of these parts, as they stand in model.json, and of `supplies`: a section for each vendor, and the
+    bought parts that have none. A unit counts once, and parts with the same vendor and number are one line, named by the
+    first name given, else by the first of them. Lengths of stock that differ are lines of their own."""
     vendors, without, units = {}, Counter(), set()
+
+    def add(order, label, needed):
+        number, stock = order.get("number"), order.get("stock")
+        if number:
+            key = number, stock
+        else:  # with no number, only all of it but the cut tells parts apart
+            alike = {name: value for name, value in order.items() if name not in ("cut", "name")}
+            key = order.get("name", label), json.dumps(alike, sort_keys=True)
+        first = {"number": number or "", "part": label, "needed": 0, "stock": stock, "cuts": []}
+        line = vendors.setdefault(order["vendor"], {}).setdefault(key, first)
+        line["needed"] += needed
+        if stock:
+            line["cuts"].append(order["cut"])
+        # a later part of the line may be the first to give a name, a price, or a link
+        # until then the larger pack stays: 1 is what an order without one has
+        if "price" not in line and ("price" in order or order["pack"] >= line.get("pack", 1)):
+            line.update({name: order[name] for name in ("price", "pack", "currency") if name in order})
+        for name in ("name", "link"):
+            if name in order:
+                line.setdefault(name, order[name])
+
     for part in parts:
-        unit = part.get("unit")
-        if unit in units or not (unit or part.get("process") == "bought"):
+        unit, order = part.get("unit"), part.get("order")
+        # a made part counts when its order is for the length it is cut from
+        if unit in units or not (unit or part.get("process") == "bought" or "stock" in (order or {})):
             continue
         if unit:
             units.add(unit)
         label = re.sub(r"~\d+$", "", unit.split("/")[-1]) if unit else part["label"]
-        order = part.get("order")
-        if not order:
+        if order:
+            add(order, label, 1)
+        else:
             without[label] += 1
-            continue
-        number = order.get("number")
-        key = number or (label, json.dumps(order, sort_keys=True))  # with no number, only all of it tells parts apart
-        first = {"number": number or "", "part": label, "needed": 0}
-        line = vendors.setdefault(order["vendor"], {}).setdefault(key, first)
-        line["needed"] += 1
-        # a later part of the line may be the first to give a price or a link
-        if "price" not in line:
-            line.update({name: order[name] for name in ("price", "pack", "currency") if name in order})
-        if "link" in order:
-            line.setdefault("link", order["link"])
+    for order, needed in supplies:  # its name does not rename the line of a part with the same number
+        add({key: value for key, value in order.items() if key != "name"}, order["name"], needed)
     sections = []
     for vendor in sorted(vendors, key=str.casefold):
         lines, totals, unpriced = [], Counter(), 0
-        for line in sorted(vendors[vendor].values(), key=lambda line: line["part"].casefold()):
-            packs = -(-line["needed"] // line["pack"])
+        for line in vendors[vendor].values():
+            needed, stock = round(line["needed"], 6), line["stock"]
+            needed = int(needed) if needed == int(needed) else needed
+            packs = bars(line["cuts"], stock) if stock else max(1, math.ceil(round(needed / line["pack"], 9)))
             price = line.get("price")
             total = None if price is None else round(price * packs, 4)
             if total is None:
                 unpriced += 1
             else:
                 totals[line["currency"]] += total
-            lines.append({**{key: line[key] for key in ("part", "needed", "pack", "currency")}, "packs": packs,
-                          "number": line["number"], "price": price, "total": total, "link": line.get("link", "")})
+            # what is sold by length shows that length as its pack
+            pack = f"{round(stock, 3):.15g} mm" if stock else line["pack"]
+            lines.append({"part": line.get("name", line["part"]), "needed": needed, "pack": pack,
+                          "currency": line["currency"], "packs": packs, "number": line["number"], "price": price,
+                          "total": total, "link": line.get("link", "")})
+        lines.sort(key=lambda line: line["part"].casefold())
         note = f"{unpriced} line{' has' if unpriced == 1 else 's have'} no price" if unpriced else ""
         sections.append({"vendor": vendor, "lines": lines, "note": note,
                          "totals": [(currency, round(total, 4)) for currency, total in sorted(totals.items())]})

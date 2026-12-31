@@ -6,6 +6,7 @@ import queue
 import threading
 import time
 
+from cad_orders import supplied
 from checks import Bad, need
 from pool import Worker
 
@@ -127,6 +128,20 @@ class Checker:
         need(all(k in SETTINGS and SETTINGS[k](v) for k, v in settings.items()),
              "drawing in shop.json takes paper (mm or inch), projection (third or first), and the texts tolerance, finish, and drawn_by")
         return limits
+
+    def supplies(self):
+        """What is ordered and not drawn, from supplies.json beside the model, as cad_orders counts it."""
+        try:
+            with open(os.path.join(os.path.dirname(self.shown_path), "supplies.json"), "rb") as f:
+                entries = json.load(f)
+        except FileNotFoundError:
+            return []
+        except ValueError as e:
+            raise Bad(f"supplies.json is not JSON: {e}")
+        try:
+            return supplied(entries)
+        except ValueError as e:
+            raise Bad(str(e))
 
     def studies(self, number_):
         """Solve the stress study of each different part that has one."""
