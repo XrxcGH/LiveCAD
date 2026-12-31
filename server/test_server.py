@@ -962,7 +962,8 @@ result = Box(1, 1, 1)
         self.assertEqual((line["kind"], line["ok"]), ("note", True))
 
     def test_6da_the_persons_modules_win(self):
-        names = ("history", "look", "app", "checks", "pool", "films", "queries", "builder", "routes", "server", "worker")
+        names = ("history", "look", "app", "checks", "pool", "films", "queries", "builder", "routes", "server", "worker",
+                 "binder", "checker", "report", "stock", "strength")
         folder = self.folder / "mine"
         folder.mkdir()
         for name in names:
@@ -1141,6 +1142,7 @@ result = Box(1, 1, 1)
         second.close()
         self.write("kept.py", "from build123d import *\nresult = Box(2, 1, 1)\n")
         first.ok("/api/saved", {"path": path, "wait": 600})
+        first.ok("/api/check", {"wait": 60})  # its result is a line of the activity
         history = first.ok("/api/history")
         self.assertEqual(len(history["builds"]), 2)
         self.assertEqual([v["explode"] for v in history["views"]], [0.1, 0.4])

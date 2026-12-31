@@ -6,8 +6,8 @@ import time
 from cad_fit import fit
 from cad_making import check as made
 from cad_mesh import write
+from cad_processes import PROCESSES
 from cad_query import Build
-from checks import PROCESSES
 
 KEPT = 50_000  # answers
 

@@ -4,9 +4,6 @@ import re
 SUFFIXES = (".py", ".step", ".stp", ".brep")
 EXPORTS = ("step", "stl", "3mf", "glb", "brep", "dxf", "csv")
 FLAT = ("laser", "waterjet", "router", "bend")  # processes that start from a flat sheet
-PROCESSES = {"laser": "Laser cut", "waterjet": "Waterjet cut", "router": "Routed plate", "bend": "Bent sheet metal",
-             "tube": "Cut tube", "mill": "Machined, 3 axes", "mill5": "Machined, 5 axes", "turn": "Turned",
-             "print": "3D printed", "bought": "Bought"}
 COLOR = re.compile(r"#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,30}")
 CLIENT = re.compile(r"[A-Za-z0-9-]{1,40}")
 FACE = re.compile(r"(.*)#face([1-9][0-9]{0,8})", re.DOTALL)

@@ -113,12 +113,18 @@ function describeChecks({ build, seconds, running, error, overlaps, loose, makin
     lines.length ? [`${title} (${lines.length}):`, ...lines.slice(0, most).map(line => `- ${line}`), ...(lines.length > most ? [`and ${lines.length - most} more`] : [])] : []
   const many = (n: number) => (n > 1 ? ` (${n} of these)` : '')
   const cuts = overlaps.filter(one => one.kind === 'overlap')
+  // The same mistake on many parts is one line.
+  const wrong = new Map<string, string[]>()
+  for (const { refs, name, findings } of making)
+    for (const { text, faces } of findings) {
+      const where = `${short(refs[0]!)}${many(refs.length)}${faces.length ? ` #face${faces.slice(0, 10).join(', #face')}` : ''}`
+      wrong.set(`${name}: ${text}`, [...(wrong.get(`${name}: ${text}`) ?? []), where])
+    }
   const lines = [
     ...(error ? [`THE CHECK STOPPED: ${error}`] : []),
     ...list('Parts that cut into each other', cuts.map(one => `${short(one.a)} and ${short(one.b)}${many(one.count)}: ${round(one.volume)} mm³, ${round(one.depth)} mm deep, at ${at(one.center)}`)),
     ...list('Loose: these touch nothing else', loose.map(([first, ...rest]) => short(first!) + (rest.length ? `, with ${rest.length} more that hold only to it` : ''))),
-    ...list('Cannot be made as they are', making.flatMap(one => one.findings.map(found =>
-      `${short(one.refs[0]!)}${many(one.refs.length)}, ${one.name}: ${found.text}${found.faces.length ? ` #face${found.faces.slice(0, 10).join(', #face')}` : ''}`))),
+    ...list('Cannot be made as they are', [...wrong].map(([what, where]) => `${what} On: ${some(where)}`)),
     ...list('Strength', strength.map(one => `${short(one.refs[0]!)}${many(one.refs.length)}: ${one.ok ? 'passes' : 'FAILS'}` +
       (one.safety === null ? '' : `, safety ${round(one.safety)} of ${one.needs}, ${round(one.stress!)} MPa at ${at(one.where!)}, bends ${round(one.deflection!)} mm${one.limit ? ` of ${one.limit}` : ''}`) +
       one.notes.map(note => `. ${note}`).join(''))),

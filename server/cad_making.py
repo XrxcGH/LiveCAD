@@ -21,7 +21,7 @@ from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Ax3, gp_Dir, gp_Lin, gp_Pnt, gp_Pnt2d, gp_Trsf
 
 from cad_mesh import bounds, keys, properties, submap, xyz
-from checks import PROCESSES
+from cad_processes import PROCESSES
 
 FLAT = {"sheet": [1220, 610],  # a 4 x 2 ft stock sheet
         "min_web": 1.0,  # x thickness; the usual cutting service guideline

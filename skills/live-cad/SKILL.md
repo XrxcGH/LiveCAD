@@ -92,9 +92,23 @@ When something new comes up later, do not fill it in. Put the question to the pe
 
 Limits of a field, a client, or a competition are not built in. Never fill one in from memory. They come from the person, from a document they give you, or from the official source that their request points to.
 
-- **Look things up at the same time.** Give each topic to its own agent when you have agents. Each one brings back the number, its unit, and where it stands: the document, its version, and the page or section. What it did not find, it says so.
+- **Look things up at the same time.** Give each topic to its own `live-cad:researcher` agent, all in one message, with the exact facts you need. Each one brings back the number, its unit, and where it stands: the document, its version, and the page or section. What it did not find, it says so, and that is a question for the person.
 - **Use the official document**: the manual, the standard, the drawing, or the maker's data sheet, in its newest version with its corrections. Other pages only help to find it. Confirm a number that the whole design rests on in a second place, such as the drawing.
-- **Write them down** in `requirements.md` beside the model, one line each with number, source, and how it is checked, and as named constants in a module that the parts import. The source is a document and its page, "the person" with the date, or the calculation. A line without a source is an open question.
+- **Write them down** in `requirements.md` beside the model, in these three tables, and the numbers also as named constants in a module that the parts import. The project report reads the tables, so keep the heads as they are. The source is a document and its page, "the person" with the date, or the calculation. A line without a source is an open question. `Result` is `met`, `not met`, or `not checked`.
+
+  ```markdown
+  | Requirement | Value | Source | Check | Result |
+  | --- | --- | --- | --- | --- |
+  | Output torque | 40 N m | The person, 2026-03-02 | Strength study of the output shaft | met |
+
+  | Document | Version | Place | Address | Used for |
+  | --- | --- | --- | --- | --- |
+  | Motor data sheet | Rev. C | Page 4 | https://example.com/motor.pdf | Shaft and mounting holes |
+
+  | Decision | Why |
+  | --- | --- |
+  | Two spur stages | One stage of 12:1 would need a 220 mm gear |
+  ```
 - **Two sources that disagree** are a question too.
 - **Check them** with `run` after a change that could break one. Say which ones you cannot check.
 
@@ -125,6 +139,16 @@ The window is for the person. You have the exact shapes, which is faster and mor
 - Put `@kept` (`from keep import kept`) before each function that builds a part. A save then builds only the parts whose code or numbers changed.
 - Work on a part in its own file, then open the assembly.
 - `film` saves the history as a video, as a timelapse or in real time. Its `camera` can turn around the model, follow the parts being added, zoom out as the model grows, stand still, or turn as the window did. For the ones that keep an angle, set that angle first with `view`. The captions are what you said with `say`, so say what a person would want to read there.
+
+## Finish a project
+
+When a design is done, or the person asks for a summary, write the project report with `report`: a PDF with a business summary and a technical binder. It takes the request, the answers, the pages you opened, the time, the tokens, the parts, the checks, and the pictures by itself. You add what it is for, what came of it, what is still open, the risks, and the next steps. So before it:
+
+1. Run `check`, and fix or explain what it finds.
+2. Bring `Result` in `requirements.md` up to date.
+3. `export` the files to hand over: `.step`, the flat patterns, the cut list, and the video.
+
+Say plainly in `result` what falls short. Read its answer: it names what was missing.
 
 ## Point at things
 

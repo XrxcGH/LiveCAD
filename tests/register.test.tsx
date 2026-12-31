@@ -292,7 +292,7 @@ test('the record of a project holds its request, answers, sources, time, and tok
   on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
   on('turn.complete', (_: unknown, e: any) => ({ text: e.answer }))
   on('session.measure', (_: unknown, e: any) => ({ changed: e.changed }))
-  on('agent.list', () => ({ value: [{ id: 'a1', description: 'Bearing data' }] }))
+  on('agent.list', () => ({ value: [{ id: 'a1', description: 'Bearing data' }] as any }))
   on('tool.call', { tool: 'AskUserQuestion' }, async () => (await clock.advance(30_000), { result: { answers: { 'Which bearings?': 'Sealed' } } }))
   on('tool.call', { tool: 'WebFetch' }, async () => (await clock.advance(5_000), { result: 'a page' }))
   on('turn.step', async function* (_: unknown, e: any) {

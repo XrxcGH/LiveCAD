@@ -103,7 +103,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `GET /api/export?format=step&ref=..` | | The same as a download. `ref` may repeat; none means everything. With `each=1`, one `.zip` with a file per different part, named as `each` names them. |
 | `POST /api/activity` | `{ "text", "kind"?, "refs"?, "ok"?, "by"? }` | Adds a line to the activity, answers it. |
 | `GET /api/history` | | What playback and films need, see History. |
-| `POST /api/history/clear` | `{}` | Deletes every kept build but `shown` and `previous`, and the recorded activity and view changes. |
+| `POST /api/history/clear` | `{}` | Deletes every kept build but `shown` and `previous`, the recorded activity and view changes, and the project record. |
 | `POST /api/film` | See Films | Starts a film, answers the state. |
 | `POST /api/film/cancel` | `{}` | Stops it and deletes the unfinished file. |
 | `POST /api/view` | Any keys of `view`; optional `"by"` | Replaces those keys. An unknown key or a wrong type changes nothing and answers 400. So does, with `by` `claude`, a ref in `selection` or `highlight` that is no part and no face or edge that a part has, one in `moves` that is no whole part, or one in `hidden`, `ghost`, or `goto.fit` that is neither a part nor a group (`goto.fit` also takes faces and edges); a group there stands for its parts. Answers the state. |
@@ -113,7 +113,9 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `POST /api/look` | `{ "refs": [..], "material"?, "density"?, "color"?, "opacity"? }` | Changes the look of parts or faces, see Materials and colors. Answers the state. |
 | `GET /api/materials` | | `[ { "name", "title", "group", "density", "color" } ]`, sorted by group and title. |
 | `GET /api/diff.json?b=6` | | What build 6 added and removed, see Compare. |
-| `POST /api/shot` | `{ "width": 1200, "height": 800 }` | Asks the newest page for a picture, answers `{ "png": "base64" }`. 409 when no page is open, 504 after 10 s without an answer. |
+| `POST /api/shot` | `{ "width": 1200, "height": 800, "scene"?, "path"?, "overwrite"? }` | Asks the newest page for a picture, answers `{ "png": "base64" }`, or `{ "path", "size" }` when it is written to a `.png`. 409 when no page is open, 504 after 10 s without an answer. |
+| `POST /api/record` | `{ "entries": [...] }` | Adds to the project record, see Report. |
+| `POST /api/report` | See Report | Writes the project report, answers `{ "path", "pages", "missing": [...] }`. |
 | `GET /api/model.json?b=6` | | The build's parts, see Build files. 404 when it is gone. |
 | `GET /api/field?key=KEY` | | A stress result, see Checks. |
 | `GET /api/mesh/HASH` | | One mesh, see Build files. It never changes. |
@@ -239,6 +241,35 @@ A new part glides into place with a short fade, a changed part changes with a sh
 ### Pictures
 
 The server sends event `shot` with `{ "id": "...", "width": 1200, "height": 800 }` to the newest page only. The page draws one frame at that size, without waiting for an animation frame because a hidden page gets none, and sends the PNG bytes to `POST /api/shot/ID`.
+
+With a `scene`, the picture does not come from the window but from a second view, which the person does not see change:
+
+`{ "view": "front", "refs": [ref], "explode": 0.6, "section": { "axis": "x", "offset": 0, "flip": false }, "background": "#ffffff" }`
+
+Everything is optional. `refs` shows only those parts or assemblies. The model fills the picture, on white.
+
+### Report
+
+The report is a PDF: a summary of one or two pages, then a binder with the request, the questions and answers, the requirements, the sources, pictures, parts, checks, files, builds, time, tokens, and the share of the plan. `server/binder.py` gathers it and `server/report.py` lays it out, in a process of its own.
+
+`POST /api/report` takes what nothing else knows:
+
+`{ "path": "...pdf", "purpose": "...", "result": "...", "open": [], "risks": [], "next": [], "plan": "pro" | "max" | "ultra", "prepared_for": "...", "prepared_by": "...", "paper": "a4" | "letter", "overwrite": false }`
+
+The rest comes from three places. What is not there is left out or named as missing, and never filled in.
+
+1. **The model**: the shown build, its parts, its checks, its history, and pictures from the open page.
+2. **`requirements.md` beside the model**: each Markdown table there whose heads have `Requirement` (with `Value`, `Source`, `Check`, `Result`), `Document` (with `Version`, `Place`, `Address`, `Used for`), or `Decision` (with `Why`).
+3. **The project record**, `record.jsonl` in the data folder. The plugin adds to it when a turn ends that worked on the model. One line each, with `t` in milliseconds:
+
+| Line | Fields |
+| --- | --- |
+| `request` | `text`, as the person wrote it |
+| `question` | `question`, `answer` or `null` |
+| `opened` | `how` (`search`, `page`, or `file`), `what`, `by` (the agent, or empty) |
+| `time` | `category`, `seconds` |
+| `tokens` | `model`, `category`, `input`, `output`, `cache_read`, `cache_write` |
+| `plan` | `window`, `used` in percentage points |
 
 ### Measuring
 

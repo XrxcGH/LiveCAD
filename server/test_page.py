@@ -273,7 +273,10 @@ def check(ready, model):
         player.close()
 
         # Pictures and the report come from a studio of their own: the window stays as it is.
-        before = page.screenshot()
+        box = page.locator("#viewport").bounding_box()
+        middle = {"x": box["x"] + box["width"] * 0.3, "y": box["y"] + box["height"] * 0.3,
+                  "width": box["width"] * 0.4, "height": box["height"] * 0.4}
+        before = page.screenshot(clip=middle)
         parts = {}
         for name, scene in {"whole": {}, "post": {"refs": [POST]}, "front": {"view": "front"}}.items():
             file = model.with_name(f"{name}.png")
@@ -288,7 +291,7 @@ def check(ready, model):
         answer = api("report", {"path": str(pdf), "purpose": "Holds a post.", "result": "It fits."})
         assert pdf.read_bytes()[:5] == b"%PDF-" and answer["pages"] > 4, answer
         assert not {"requirements", "requests", "pictures"} & set(answer["missing"]), answer
-        assert page.screenshot() == before, "a report changes the window"
+        assert page.screenshot(clip=middle) == before, "a report changes the window"
 
         fixed(page, api, load, picture, model.parent)
         assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"

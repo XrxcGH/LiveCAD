@@ -9,7 +9,8 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from checks import PROCESSES, Bad, need, number, strings
+from cad_processes import PROCESSES
+from checks import Bad, need, number, strings
 from history import NUMBERED, add_line, built_text
 from pool import HERE
 
@@ -178,10 +179,15 @@ class Binder:
         if not c or c["running"] or c["build"] != self.build["shown"]:
             return None
         name = lambda ref: re.sub(r"~\d+$", "", ref.split("/")[-1])
+        cuts = {}
+        for o in c["overlaps"]:
+            if o["kind"] == "overlap":  # the same two parts in another place are the same finding
+                row = cuts.setdefault((name(o["a"]), name(o["b"])), {"a": name(o["a"]), "b": name(o["b"]), "count": 0, "volume": 0, "depth": 0})
+                row["count"] += o["count"]
+                row |= {k: max(row[k], o[k]) for k in ("volume", "depth")}
         return {"build": c["build"], "seconds": c["seconds"], "error": c["error"],
                 "fits": sum(o["kind"] == "fit" for o in c["overlaps"]),
-                "overlaps": [{"a": name(o["a"]), "b": name(o["b"]), "count": o["count"], "volume": o["volume"], "depth": o["depth"]}
-                             for o in c["overlaps"] if o["kind"] == "overlap"],
+                "overlaps": list(cuts.values()),
                 "loose": [[name(r) for r in group] for group in c["loose"]],
                 "making": [{"name": name(m["refs"][0]), "quantity": len(m["refs"]), "process": m["name"],
                             "findings": [f["text"] for f in m["findings"]]} for m in c["making"]],

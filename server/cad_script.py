@@ -13,9 +13,10 @@ import build123d as b
 from OCP.TopAbs import TopAbs_ShapeEnum as Kind
 from OCP.TopoDS import TopoDS_Shape
 
-from checks import PROCESSES
 from cad_materials import color_of
 from cad_mesh import keys, submap
+from cad_processes import PROCESSES
+
 
 @contextlib.contextmanager
 def captured(path):

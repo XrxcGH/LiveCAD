@@ -274,6 +274,8 @@ class Report(unittest.TestCase):
         self.assertIn("GBX-1999", text)
         self.assertIn("Open item 89", text)
         self.assertIn("Step 89", text)
+        for n, page in enumerate(reader.pages, 1):  # no table head with nothing under it
+            self.assertFalse(page.extract_text().strip().endswith("total (g)"), f"page {n}")
         binder = next(n for n, p in enumerate(reader.pages) if "Part B: Technical binder\n" in p.extract_text() and n > 1)
         self.assertLessEqual(binder, 4)  # cover, contents, two pages of summary
 

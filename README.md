@@ -2,7 +2,7 @@
 
 Watch Claude design a part or a whole machine, live, in a 3D window beside the chat. You see each part being made and what changed. You can turn it, measure it, and point at what is wrong.
 
-> **Early version.** Stage 1 of the [roadmap](docs/roadmap.md) is here: the live view. Drawings, strength and manufacturing checks, automatic lightening, joints, and simulation are planned.
+> **Early version.** Of the [roadmap](docs/roadmap.md), the live view, the checks, and lightening are here. Drawings, joints, and simulation are planned.
 
 ## What it does
 
@@ -13,9 +13,14 @@ Watch Claude design a part or a whole machine, live, in a 3D window beside the c
 - **Remembers how it got there.** The activity list says what Claude is doing, and you can play back every build. Save that as a video, in real time or as a timelapse of up to an hour.
 - **Measures the real geometry.** Exact distances, angles, diameters, areas, and volumes, not estimates from the picture.
 - **Knows what parts are made of.** Give a part one of 95 materials or your own density, and read its mass and center of mass. A part takes the real color of its material until you choose another, also for single faces.
+- **Asks first, and never guesses.** Claude puts all its questions to you at the start, looks up the rest in official sources, and writes down where each number comes from. Then it can work to the end without you.
+- **Builds parts that can be made.** Bent sheet metal with its flat pattern, plates, tubes, milled, turned, and printed parts, wires with real bends, and standard hardware.
+- **Checks each build by itself**: parts that cut into each other or hang loose, holes and walls that a shop cannot make, and the stress in the parts that carry the load, in colors on the model.
+- **Takes weight out.** Ribs and pockets sized by their loads, for plates, tubes, and machined or printed parts.
+- **Writes the project report.** One PDF with a business summary and a technical binder: what you asked for, each requirement and its source, the parts to make and buy, the checks, and the time and tokens it took.
 - **Takes notes.** Pin a note to a face, and Claude reads it and marks it done.
 - **Lets you try a move.** Drag a part to where you want it, then ask Claude to put it in the script.
-- **Opens STEP and BREP files** from other CAD programs, and exports STEP, STL, 3MF, GLB, and BREP, as one file or one for each different part.
+- **Opens STEP and BREP files** from other CAD programs, and exports STEP, STL, 3MF, GLB, and BREP, as one file or one for each different part. Flat patterns go out as DXF, and the cut list as CSV.
 - **Lets Claude work at its own speed.** Claude asks the exact shapes by code instead of looking at pictures, and each edit it makes answers with the build result.
 
 ## Install
@@ -51,11 +56,12 @@ The mouse works like Onshape at first. Choose Fusion or SolidWorks in the view's
 - What you or Claude set in the window, such as a color or a material, is saved in `NAME.look.json` beside the model.
 - The window is served on your own computer only (`127.0.0.1`), and each request needs a random key. Nothing is uploaded, and there is no usage tracking.
 - The build history stays on your computer, in the plugin's data folder, up to 1 GB for each model. **Clear history** in the window deletes it. When two sessions open the same model at the same time, only the first keeps its history.
+- For the report, the plugin keeps a record beside that history: your requests that worked on the model, your answers to Claude's questions, the pages and files that Claude opened for it, and the time and tokens. **Clear history** deletes it too.
 - On the first run, uv downloads its own build of Python from Astral, and the packages that [the worker](server/worker.py) lists from PyPI, in the versions that its lock file names.
 
 ## How it works
 
-A small server watches the file and keeps the shared state. Worker processes stay warm to build the model. The page draws it. The plugin gives Claude nine tools: `open`, `view`, `inspect`, `run`, `look`, `export`, `film`, `note`, and `screenshot`. [The protocol](docs/protocol.md) describes how they talk.
+A small server watches the file and keeps the shared state. Worker processes stay warm to build the model. The page draws it. The plugin gives Claude eleven tools: `open`, `view`, `inspect`, `run`, `check`, `look`, `export`, `film`, `report`, `note`, and `screenshot`. [The protocol](docs/protocol.md) describes how they talk.
 
 To check a change:
 
@@ -63,6 +69,7 @@ To check a change:
 claude plugin validate .
 claude plugin test .
 uv run --no-project --python ">=3.12,<3.15" server/test_server.py
+uv run --no-project --python ">=3.12,<3.15" server/test_checks.py
 ```
 
 ## License

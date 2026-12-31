@@ -4,7 +4,7 @@ The goal: you watch Claude design a whole machine from nothing, such as a gearbo
 
 It is a general CAD tool. It knows geometry, materials, standard hardware, and how things are made. The rules of one field, client, or competition are not built in: they come from you, in the chat or in a document you give it (stage 3).
 
-Each stage works by itself. Only stage 1 is built.
+Each stage works by itself. Stage 1 is built, and most of stages 3 and 4.
 
 ## 1. Live view
 

@@ -242,9 +242,10 @@ def table(width, columns, rows):
     # Given once, or reportlab measures every row left at every page break: minutes for 2,000 parts.
     heights = [max(CELL.leading if isinstance(cell, str) else height(cell if isinstance(cell, list) else [cell], w - 8)
                    for cell, w in zip(row, widths)) + 8 for row in cells]
-    # A row that could be taller than a page is left unmeasured, so that it can be split.
+    # A row that could be taller than a page is left unmeasured, so that it can be split. Only then are rows split:
+    # reportlab otherwise leaves a table head with nothing under it at the foot of a page.
     out = LongTable(cells, colWidths=widths, rowHeights=[h if h < 500 else None for h in heights], repeatRows=1,
-                    splitByRow=1, splitInRow=1, spaceAfter=10)
+                    splitByRow=1, splitInRow=3 if max(heights) >= 500 else 0, spaceAfter=10)
     out.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("FONT", (0, 1), (-1, -1), "R", CELL.fontSize, CELL.leading),
@@ -431,12 +432,17 @@ def fitted_business(data, width, tall):
     return out, limit
 
 
+def at(stamp, where, label):
+    time = when(stamp, where)
+    return "time not recorded" if time == NONE else f"{time} {label}"
+
+
 def requests_section(data, width):
     where, label = zone(data)
     out = []
     for n, r in enumerate(items(data, "requests"), 1):
         lines = [P(line, LINE) if line.strip() else Spacer(0, 7) for line in clean(r.get("text") or NONE).split("\n")]
-        out += block(heading(f"Request {n}, {when(r.get('time'), where)} {label}", H2), lines, width)
+        out += block(heading(f"Request {n}, {at(r.get('time'), where, label)}", H2), lines, width)
     if not out:
         out = [P("No request was recorded.")]
     asked = items(data, "questions")
@@ -444,7 +450,7 @@ def requests_section(data, width):
         out.append(heading("Questions and answers", H2))
     for n, q in enumerate(asked, 1):
         answer = q.get("answer")
-        out.append(KeepTogether([P(f"Question {n}, {when(q.get('time'), where)} {label}: {said(q.get('question'))}", LINE),
+        out.append(KeepTogether([P(f"Question {n}, {at(q.get('time'), where, label)}: {said(q.get('question'))}", LINE),
                                  P(f"Answer: {answer}" if answer is not None else "Not answered.",
                                    style("answer", leftIndent=12, spaceAfter=8))]))
     return out
@@ -553,6 +559,8 @@ def shared_widths(width, columns, rows):
         if fixed is None:
             floor[n] = max(wide(word, "B") for word in head.split())
             want[n] = max([floor[n], *(min(wide(row[n]), 250) for row in rows)])
+    columns = [(head, fixed and max([fixed, *(wide(word) for row in rows for word in str(row[n]).split())]), right)
+               for n, (head, fixed, right) in enumerate(columns)]
     left = width - sum(fixed or 0 for _, fixed, _ in columns)
     spare, more = left - sum(floor.values()), sum(want[n] - floor[n] for n in want)
     out = []
