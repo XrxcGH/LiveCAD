@@ -9,6 +9,10 @@ What changed for you in each version.
 - **Buckling in every strength study.** The factor by which the loads would have to grow until the part buckles. A study fails when it is under the safety factor, so a part that passed before can fail now.
 - **Lowest natural frequency.** Of the part as it is held. `above=` makes the study fail when it is lower.
 
+### Better
+
+- **Research for large designs.** Claude sends as many researchers as the design needs, each with its own topic, and has the numbers that a whole machine rests on read a second time before it builds on them.
+
 ## 0.2.0
 
 This version takes Live CAD from a window that shows a model to one that also checks it, moves it, and hands it over.

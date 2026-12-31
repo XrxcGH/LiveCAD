@@ -98,8 +98,9 @@ When something new comes up later, do not fill it in. Put the question to the pe
 
 Limits of a field, a client, or a competition are not built in. Never fill one in from memory. They come from the person, from a document they give you, or from the official source that their request points to.
 
-- **Look things up at the same time.** Give each topic to its own `live-cad:researcher` agent, all in one message, with the exact facts you need. Each one brings back the number, its unit, and where it stands: the document, its version, and the page or section. What it did not find, it says so, and that is a question for the person.
+- **Look things up at the same time.** One or two facts you look up yourself. For more, give each topic to its own `live-cad:researcher` agent, all in one message: two or three for a mechanism, about six for a whole machine. Tell each one the exact facts you need, where to look first, and what the others look up, so that no two read the same pages. Each one brings back the number, its unit, and where it stands: the document, its version, and the page or section. What it did not find, it says so, and that is a question for the person.
 - **Use the official document**: the manual, the standard, the drawing, or the maker's data sheet, in its newest version with its corrections. Other pages only help to find it. Confirm a number that the whole design rests on in a second place, such as the drawing.
+- **Have it read twice** for a whole machine: when the answers are in, one more researcher opens the documents again for the numbers that set the main sizes, limits, and loads, and tries to prove each one wrong. Lay out meanwhile, and build on them once they are confirmed.
 - **Write them down** in `requirements.md` beside the model, in these three tables, and the numbers also as named constants in a module that the parts import. The project report reads the tables, so keep the heads as they are. The source is a document and its page, "the person" with the date, or the calculation. A line without a source is an open question. `Result` is `met`, `not met`, or `not checked`.
 
   ```markdown
