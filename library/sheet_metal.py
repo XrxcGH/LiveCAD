@@ -93,7 +93,7 @@ class Sheet:
             if len(union.solids()) != 1:
                 raise ValueError("The folded part is in pieces: check the flange outlines and reliefs.")
             part = union.solids()[0]
-        part.process, part.flat, part.bends = "bend", flat, self.bend_lines()
+        part.process, part.k, part.flat, part.bends = "bend", self.k, flat, self.bend_lines()
         return part
 
     def tabs(self, edge_length, count, tab, clearance=0.1):
