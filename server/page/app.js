@@ -11,9 +11,13 @@ import { app } from './store.js';
 import { buildTree, updateTree, initTree } from './tree.js';
 import { drawDatums } from './datum.js';
 import { buildTabs, updateTabs, initTabs } from './tabs.js';
-import { initDock, updateDock } from './dock.js';
+import { badge, initDock, showButton, updateDock } from './dock.js';
+import { badge as problems } from './checksui.js';
+import { showStress, clearStress } from './stress.js';
 import { initPlayback, historyChanged, forgetHistory, heldBuilds } from './playback.js';
 import { filmForClaude } from './filmui.js';
+import { followRuns, leave, oldRun } from './simulation.js';
+import { picture } from './pictures.js';
 import * as readout from './readout.js';
 import { movePart, dialogPlace } from './tools.js';
 import { contextMenu } from './menus.js';
@@ -171,6 +175,7 @@ function onState(next) {
   const first = !app.state, rebuilt = app.state && next.build.shown !== app.state.build.shown;
   app.state = next;
   const changes = sync.external(next.view);
+  if (first) oldRun(next.simulation);
   const { camera, goto: target, ...rest } = changes;
   const moved = camera || target;
 
@@ -186,6 +191,7 @@ function onState(next) {
     } else if (camera === null) view.camera = null;
   }
   if ('selection' in rest) readout.clearMeasure();
+  if ('pose' in rest) leave(); // a simulation on screen would hide it
   Object.assign(view, rest);
 
   const measure = JSON.stringify(next.measure);
@@ -231,6 +237,7 @@ function loadModel() {
     modelPath = path;
     liveModel = model;
     if (app.past) return;
+    leave();
     const was = viewer.boxOf([]);
     show(model);
     app.sweep();
@@ -316,9 +323,28 @@ app.loadMaterials = () => materialsLoading ??= api('materials').then(r => r.json
 
 app.setLook = body => { if (!app.past) sendLook(body); };
 
+// The part in the colors of its stress, once the shown build and its result are here.
+let stressed = null;
+function drawStress() {
+  const { build, checks } = app.state ?? {};
+  const entry = view.stress && !app.past && liveModel?.id === build?.shown && checks?.build === build.shown
+    && checks.strength.find(s => s.field && s.refs.includes(view.stress));
+  const now = entry ? entry.field : null;
+  if (now === stressed) return;
+  stressed = now;
+  if (!entry) return clearStress(viewer);
+  showStress(viewer, entry.refs, entry).catch(error => {
+    stressed = null;
+    complain(error.message);
+    update({ stress: null });
+  });
+}
+
 function refresh() {
   viewer.gizmoRef = dialogId() === 'move' && viewer.model?.byRef.has(movePart()) ? movePart() : null;
   viewer.outlineOnly = ['appearance', 'material', 'transparent'].includes(dialogId());
+  drawStress();
+  followRuns(app.state?.simulation, liveModel?.id);
   viewer.apply(app.past ? app.pastView() : view);
   syncDialog();
   viewer.center(app.center && !app.past ? app.state?.mass?.center ?? null : null);
@@ -328,6 +354,8 @@ function refresh() {
   updateTree();
   updateTabs();
   updateDock();
+  badge('checks', problems(app.state));
+  showButton('motion', viewer.model?.joints.size > 0 || !!app.state?.simulation);
 }
 
 app.themeChanged = () => { applyTheme(); viewer.theme(); drawDatums(); };
@@ -335,8 +363,12 @@ app.unitsChanged = () => { closeDialog(true); refresh(); };
 
 // ---- Pictures ----
 
-async function shot({ id, width, height }) {
+async function shot({ id, width, height, scene }) {
   await loading.catch(() => {});
+  if (scene) {
+    const canvas = await picture({ width, height, scene });
+    return api(`shot/${encodeURIComponent(id)}`, new Uint8Array(await (await new Promise(done => canvas.toBlob(done))).arrayBuffer()), 'image/png');
+  }
   runGoto();
   animation?.finish();
   // Claude's picture is of the current model, also while the person looks at an old build.

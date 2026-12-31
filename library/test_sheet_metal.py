@@ -53,9 +53,11 @@ class SheetMetal(unittest.TestCase):
             base.flange(side, 20)
         part, flat = sheet.folded(), sheet.flat()
         self.sound(part)
-        area = 100 * 60 - 4 * pi * 2 ** 2 / 4 + 2 * (100 + 60) * 20
-        self.assertAlmostEqual(flat.area, area + 2 * (100 + 60) * BA, 3)
-        self.assertAlmostEqual(part.volume, T * area + SECTOR * 2 * (100 + 60), 3)
+        # each corner: a quarter disc out of the base and of both flanges, and both bends stop 2 mm short
+        area = 100 * 60 - 12 * pi * 2 ** 2 / 4 + 2 * (100 + 60) * 20
+        bent = 2 * (100 + 60) - 8 * 2
+        self.assertAlmostEqual(flat.area, area + bent * BA, 3)
+        self.assertAlmostEqual(part.volume, T * area + SECTOR * bent, 3)
         for sx in (-1, 1):
             for sy in (-1, 1):
                 self.assertFalse(material(flat, sx * 49, sy * 29))

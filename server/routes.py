@@ -2,10 +2,9 @@
 import base64
 import os
 import re
-import secrets
-import threading
 
-from checks import CLIENT, FILM, FILM_CHECKS, SUFFIXES, Bad, need, number, strings, vector
+from binder import check_report
+from checks import CLIENT, FILM, FILM_CHECKS, SCENE_CHECKS, SUFFIXES, Bad, need, number, strings, vector
 
 NOTES = 1000  # kept
 
@@ -48,6 +47,17 @@ class Routes:
         self.app.rest()
         self.send(200, {})
 
+    def post_check(self, body):
+        wait, app = self.seconds(body), self.app
+
+        def ready():
+            return app.done >= app.wanted and (app.build["status"] != "ok" or app.checks and not app.checks["running"]
+                                               and app.checks["build"] == app.build["shown"])
+        with app.cond:  # asked for: checks start again where the workers were let go
+            app.resting = False
+            app.cond.notify_all()
+        self.send(200, app.wait(ready, wait))
+
     def post_saved(self, body):
         path = self.file_path(body)
         wait = self.seconds({"wait": body.get("wait", 20)})
@@ -65,12 +75,26 @@ class Routes:
         need(number(timeout) and 0 < timeout <= 600, "timeout must be up to 600")
         self.send(200, self.app.run(code, timeout))
 
+    def post_simulate(self, body):
+        code, seconds, wait, app = body.get("code"), body.get("seconds", 3), self.seconds(body), self.app
+        need(type(code) is str and len(code) <= 200_000, "code must be a string")
+        need(number(seconds) and 0 < seconds <= 120, "seconds must be up to 120")
+        run = app.simulate(code, seconds)
+        state = app.wait(lambda: app.simulation is not run or not run["running"], wait)
+        if app.simulation is not run:
+            raise Bad("a newer simulation took its place", 409)
+        self.send(200, state)
+
     def post_export(self, body):
         refs, each, overwrite = body.get("refs", []), body.get("each", False), body.get("overwrite", False)
         need(strings(refs), "refs must be a list of refs")
         need(type(each) is bool and type(overwrite) is bool, "each and overwrite must be true or false")
         kind = body.get("format", "")
         need(type(kind) is str, "format must be a string")
+        need(type(body.get("sheets", False)) is bool, "sheets must be true or false")
+        if body.get("sheets"):
+            need(each and kind.lstrip(".").lower() == "dxf", "sheets needs each and the format dxf")
+            return self.send(200, self.app.nest(self.file_path(body), refs, overwrite, self.by(body)))
         self.send(200, self.app.export_to(self.file_path(body), refs, each, overwrite, kind.lstrip(".").lower(),
                                           self.by(body)))
 
@@ -106,6 +130,15 @@ class Routes:
         need(os.path.isdir(os.path.dirname(path)) and not os.path.isdir(path), "the folder does not exist")
         need(overwrite or not os.path.lexists(path), "the file exists, say overwrite")
         app = self.app
+        with app.cond:
+            if options["motion"] == "simulation":
+                need(app.simulation and app.simulation["summary"] and app.simulation["build"] == app.build["shown"],
+                     "there is no simulation of this build yet, call simulate first")
+                need(options["to"] in (None, app.build["shown"]), "the simulation is of the last build, so the film must end there")
+            else:
+                need(not options["motion"] or app.joints, "nothing in this model has a joint, so it cannot move")
+            for pose in options["motion"] if type(options["motion"]) is list else []:
+                app.need_pose(pose)
         film = app.start_film(path, options, overwrite, by)
         self.send(200, app.wait(lambda: not app.making(film), wait))
 
@@ -126,6 +159,19 @@ class Routes:
             need(self.app.making(film), "no such film")
             self.app.end_film(film, error[:500])
         self.send(200, {})
+
+    def post_record(self, body):
+        self.app.record(body.get("entries"))
+        self.send(200, {})
+
+    def post_report(self, body):
+        path, by, overwrite = self.file_path(body), self.by(body), body.get("overwrite", False)
+        need(type(overwrite) is bool, "overwrite must be true or false")
+        need(path.lower().endswith(".pdf"), "path must end in .pdf")
+        need(os.path.isdir(os.path.dirname(path)) and not os.path.isdir(path), "the folder does not exist")
+        need(overwrite or not os.path.lexists(path), "the file exists, say overwrite")
+        words = check_report({k: v for k, v in body.items() if k not in ("path", "by", "overwrite")})
+        self.send(200, self.app.report(path, words, by))
 
     def post_look(self, body):
         by = self.by(body)
@@ -170,15 +216,24 @@ class Routes:
     def post_shot(self, body):
         width, height = body.get("width", 1200), body.get("height", 800)
         need(all(type(v) is int and 0 < v <= 8192 for v in (width, height)), "width and height must be 1 to 8192")
-        app, key, shot = self.app, secrets.token_hex(8), [threading.Event(), None]
-        with app.cond:
-            if not app.pages:
-                raise Bad("no page is open", 409)
-            app.shots[key] = shot
-            app.pages[-1].append(("shot", {"id": key, "width": width, "height": height}))
-            app.cond.notify_all()
-        answered = shot[0].wait(10)
-        app.shots.pop(key, None)
-        if not answered:
-            raise Bad("the page did not answer", 504)
-        self.send(200, {"png": base64.b64encode(shot[1]).decode()})
+        scene = body.get("scene")
+        need(scene is None or type(scene) is dict, "scene must be an object")
+        for key, value in (scene or {}).items():
+            need(key in SCENE_CHECKS, f"unknown scene key: {key}")
+            need(SCENE_CHECKS[key](value), f"bad value for {key}")
+        if scene and scene.get("refs"):
+            with self.app.cond:
+                self.app.chosen(scene["refs"])  # refuses a part that is not there
+        png = self.app.picture(width, height, scene, 60 if scene else 10)
+        if "path" not in body:
+            return self.send(200, {"png": base64.b64encode(png).decode()})
+        path, overwrite = self.file_path(body), body.get("overwrite", False)
+        need(path.lower().endswith(".png"), "path must end in .png")
+        need(type(overwrite) is bool, "overwrite must be true or false")
+        need(os.path.isdir(os.path.dirname(path)), "the folder does not exist")
+        try:
+            with open(path, "wb" if overwrite else "xb") as f:
+                f.write(png)
+        except FileExistsError:
+            raise Bad("the file exists, say overwrite") from None
+        self.send(200, {"path": path, "size": len(png)})

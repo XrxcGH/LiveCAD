@@ -1,4 +1,5 @@
 """What is kept in the data folder: builds, activity and view changes, and its limits."""
+import contextlib
 import json
 import os
 import re
@@ -193,9 +194,11 @@ class History:
     def part_mesh(self, ref):
         return self.mesh(self.parts[ref]["mesh"]) if ref in self.parts else None
 
+    def load_model(self, number_):
+        return json.loads((self.data / f"b{number_}" / "model.json").read_text("utf-8"))
+
     def load_parts(self, number_):
-        model = json.loads((self.data / f"b{number_}" / "model.json").read_text("utf-8"))
-        return {p["ref"]: p for p in model["parts"]}
+        return {p["ref"]: p for p in self.load_model(number_)["parts"]}
 
     def tidy(self, age=600):
         """Keep the builds under the disk limit and remove meshes that no build uses."""
@@ -253,7 +256,7 @@ class History:
                     "views": read_lines(self.data / "views.jsonl", "time")}
 
     def clear_history(self):
-        """Every kept build but shown and previous, and all of the activity and view changes."""
+        """Every kept build but shown and previous, and all of the activity, view changes, and record."""
         with self.cond:
             keep = (self.build["shown"], self.build["previous"])
             for number_ in [n for n in self.history if n not in keep]:
@@ -262,9 +265,15 @@ class History:
             for folder in self.unread:
                 shutil.rmtree(folder, ignore_errors=True)
             self.unread, self.spared = [], set()
-            for name in ("activity.jsonl", "views.jsonl"):
+            for name in ("activity.jsonl", "views.jsonl", "record.jsonl"):
                 (self.data / name).unlink(missing_ok=True)
+            used = {s.get("field") for s in (self.checks or {}).get("strength", ())} | {(self.simulation or {}).get("id")}
+            files = [f for name in ("kept", "sheets", "fields", "runs") for f in (self.data / name).glob("*")
+                     if f.name.split(".")[0] not in used]
             self.activity.clear()
             self.viewed = None
             self.touch()
+        for file in files:  # there can be thousands, and nobody has to wait for them
+            with contextlib.suppress(OSError):  # a worker may be reading it
+                file.unlink()
         self.collect(age=600)

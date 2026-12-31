@@ -1,6 +1,7 @@
 """Running the script or reading the file, and what it shows."""
 import builtins
 import contextlib
+import json
 import os
 import sys
 import tokenize
@@ -12,8 +13,11 @@ import build123d as b
 from OCP.TopAbs import TopAbs_ShapeEnum as Kind
 from OCP.TopoDS import TopoDS_Shape
 
-from cad_materials import color_of
+from cad_materials import color_of, helped
 from cad_mesh import keys, submap
+from cad_motion import joints_of
+from cad_processes import PROCESSES
+
 
 @contextlib.contextmanager
 def captured(path):
@@ -177,6 +181,40 @@ def material_of(shape):
     return str(name).lower(), density / 1000 if density else None
 
 
+CATALOG = ("bd_warehouse.fastener", "bd_warehouse.bearing", "bd_warehouse.openbuilds")  # modules of parts that are bought
+
+
+def bought(shape):
+    return getattr(shape, "process", None) == "bought" or type(shape).__module__ in CATALOG
+
+
+NEEDED = {"study": {"fixed", "loads", "E", "nu", "yield", "density", "safety"},  # what the checks and report read
+          "wire": {"name", "gauge", "color", "length", "start", "end"}}
+DRAWN = {"tolerance", "finish", "fits", "threads", "datum", "notes"}  # what only the designer can say on a drawing
+
+
+def extra_of(shape, ref):
+    """What the script says about how a part is made and loaded; see Making in docs/protocol.md."""
+    extra = {key: value for key in ("process", "study", "wire", "k", "drawing")
+             if (value := getattr(shape, key, None)) is not None and not callable(value)}  # every Shape has a wire()
+    if bought(shape):
+        extra.setdefault("process", "bought")
+    for key, needed in NEEDED.items():
+        if key in extra and not (isinstance(extra[key], dict) and needed <= extra[key].keys()):
+            raise ValueError(f"{ref} has a {key} that lacks some of {', '.join(sorted(needed))}. "
+                             f"Make it with {'strength.study' if key == 'study' else 'wiring.wire'}().")
+    notes = extra.get("drawing", {})
+    if not isinstance(notes, dict) or not notes.keys() <= DRAWN:
+        raise ValueError(f"{ref} has a drawing that is not a dict of {', '.join(sorted(DRAWN))}.")
+    if extra.get("process", "wire") not in (*PROCESSES, "wire"):
+        raise ValueError(f"{ref} has the process {extra['process']!r}. Use one of: {', '.join(PROCESSES)}, wire.")
+    try:
+        json.dumps(extra, allow_nan=False)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"{ref} has a study, wire, or drawing that cannot be kept: {e}") from None
+    return extra
+
+
 def shown_color(shape, name, color):
     """The color to show. A plain material gives the shape its catalog color, which is only a stand-in."""
     finished = shape.material
@@ -187,10 +225,10 @@ def shown_color(shape, name, color):
 
 
 def parts_of(roots):
-    """Walk the trees. Returns (ref, label, color, material, shape in global position) per part."""
-    used, given, parts = set(), set(), []
+    """Walk the trees. Returns (ref, label, color, material, shape in global position, extra) per part, and the joints."""
+    used, given, parts, joints = set(), set(), [], []
 
-    def walk(shape, parent, fallback, color, forced):
+    def walk(shape, parent, fallback, color, forced, unit=None, carrier=None):
         # a name from a file reaches Claude: no line breaks of any kind, and no essay
         label = "".join(c if c.isprintable() else "_" for c in str(shape.label or fallback or "part"))[:80]
         label = label.replace("/", "_").replace("#", "_")
@@ -201,9 +239,15 @@ def parts_of(roots):
             ref = f"{base}~{n}"
         used.add(ref)
         color = forced or (shape.color if shape.color is not None else color)
+        if isinstance(getattr(shape, "joint", None), dict):  # see library/motion.py
+            carrier = len(joints)
+            trsf = shape.global_location.wrapped.Transformation()
+            joints.append((ref, shape.joint, [[trsf.Value(row, column) for column in range(1, 5)] for row in range(1, 4)]))
         if shape.children:
+            if unit is None and bought(shape):
+                unit = ref  # it comes as one piece, whatever it is drawn of
             for child in shape.children:
-                walk(child, ref + "/", None, color, forced)
+                walk(child, ref + "/", None, color, forced, unit, carrier)
         elif shape._wrapped is not None and not shape.wrapped.IsNull():
             placed = shape.wrapped.Located(shape.global_location.wrapped)
             material = material_of(shape)
@@ -216,12 +260,21 @@ def parts_of(roots):
                 n += 1
                 short = f"{base}~{n}"
             given.add(short)
-            parts.append((short, label, shown_color(shape, material[0], color), material, placed))
+            extra = extra_of(shape, short)
+            if unit and short == ref:
+                extra |= {"process": "bought", "unit": unit}
+            if carrier is not None:
+                extra["joint"] = carrier
+            parts.append((short, label, shown_color(shape, material[0], color), material, placed, extra))
 
     # a color given to show() wins over the shapes' own, as in ocp_vscode
     for shape, name, color in roots:
         walk(shape, "", name, None, color)
-    return parts
+    joints = joints_of(joints)
+    for *_, extra in parts:
+        if "joint" in extra:
+            extra["joint"] = joints[extra["joint"]]["name"]
+    return parts, joints
 
 
 class Empty(Exception):
@@ -241,12 +294,13 @@ def described(error, folder):
     frames = traceback.extract_tb(error.__traceback__)
     mine = [f for f in frames if local(f.filename, folder)]
     where = (mine[-1].filename, mine[-1].lineno) if mine else (None, None)
-    message = f"{type(error).__name__}: {error}"
+    message = helped(f"{type(error).__name__}: {error}")
     if isinstance(error, SyntaxError) and error.filename and local(error.filename, folder):
         where, message = (error.filename, error.lineno), f"{type(error).__name__}: {error.msg}"
     if isinstance(error, Empty):
         where, message, mine = (None, None), str(error), []
-    text = "".join(traceback.format_list(frames[frames.index(mine[0]):] if mine else frames)
+    # their own lines, and the last one inside a library: what lies between tells nobody anything
+    text = "".join(traceback.format_list(mine + ([] if frames[-1:] == mine[-1:] else frames[-1:]) if mine else frames)
                    + traceback.format_exception_only(error))
     files = [f.filename for f in mine] + ([where[0]] if where[0] else [])
     return {"message": message, "file": where[0], "line": where[1], "traceback": text[-6000:]}, files

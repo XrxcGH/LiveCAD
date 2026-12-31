@@ -4,9 +4,9 @@ import { num } from './units.js';
 import { app } from './store.js';
 import { api } from './net.js';
 import { loadHistory } from './playback.js';
-import { makeTimeline, beginning, elapsed } from './timeline.js';
+import { beginning, elapsed } from './timeline.js';
 import { createReplay } from './replay.js';
-import { AHEAD, makeFilm, makeStudio, drawFrame, disposeStudio, canEncode, bitrateFor } from './film.js';
+import { AHEAD, layOut, makeFilm, makeStudio, drawFrame, disposeStudio, canEncode, bitrateFor } from './film.js';
 
 const FORMATS = { '1080p (16:9)': [1920, 1080], '4K (16:9)': [3840, 2160], 'Vertical (9:16)': [1080, 1920], 'Square (1:1)': [1080, 1080] };
 const NO_H264 = 'This browser cannot encode H.264 video, so it cannot make a film.';
@@ -25,7 +25,7 @@ export async function filmDialog() {
   try { history = await loadHistory(); } catch (error) { return say(`No history: ${error.message}`); }
   if (!history.builds?.length) return say('There is no build to film yet.');
   const count = history.builds.length;
-  let preview = null, frame = 0;
+  let preview = null, frame = 0, ticket = 0;
 
   const by = choice('Length in', [['seconds', 'seconds'], ['speed', 'times real speed']], 'seconds', () => {
     amount.value = by.select.value === 'speed' ? 60 : 30;
@@ -33,11 +33,14 @@ export async function filmDialog() {
   });
   const amount = el('input', { type: 'number', min: 1, value: 30, 'aria-label': 'Length or speed', onchange: () => changed() });
   const gap = el('input', { type: 'number', min: 0.1, step: 0.5, value: 2, 'aria-label': 'Longest wait in seconds', title: 'Empty keeps the real waits', onchange: () => changed() });
-  const camera = choice('Camera', [['orbit', 'Orbit'], ['recorded', 'Recorded'], ['fixed', 'Current view']], 'orbit', () => changed());
+  const camera = choice('Camera', [['orbit', 'Orbit'], ['follow', 'Follow new parts'], ['grow', 'Zoom out as it grows'], ['still', 'No movement'], ['recorded', 'As recorded']], 'orbit', () => changed());
   const format = choice('Format', Object.keys(FORMATS).map(k => [k, k]), '1080p (16:9)', () => changed());
   const background = choice('Background', [['light', 'Light'], ['dark', 'Dark']],
     document.documentElement.dataset.theme, () => changed());
   const captions = el('input', { type: 'checkbox', checked: true, onchange: () => changed() }), specs = el('input', { type: 'checkbox', checked: true, onchange: () => changed() });
+  // What the machine does after the last build.
+  const { simulation } = app.state, ran = simulation?.summary && simulation.build === history.builds.at(-1).id;
+  const motion = choice('Motion', [['', 'None'], ...app.viewer.model?.joints.size ? [['joints', 'Move each joint']] : [], ...ran ? [['simulation', 'Simulation']] : []], '', () => changed());
   const pick = (label, value) => {
     const input = el('input', { type: 'range', min: 0, max: count - 1, step: 1, value, 'aria-label': label, oninput: () => changed() });
     const text = el('span', { className: 'u' });
@@ -53,15 +56,18 @@ export async function filmDialog() {
     for (const p of [first, last]) p.text.textContent = history.builds[p.input.value].id;
     const a = Number(first.input.value), b = Number(last.input.value);
     const value = Number(amount.value);
+    // The simulation is of the last build.
+    for (const o of motion.select.options) if (o.value === 'simulation' && (o.disabled = Math.max(a, b) < count - 1) && o.selected) motion.select.value = '';
     return {
       from: history.builds[Math.min(a, b)].id, to: history.builds[Math.max(a, b)].id,
       ...by.select.value === 'speed' ? { speed: value > 0 ? value : 1 } : { seconds: value > 0 ? Math.min(value, 3600) : 30 },
       gap: Number(gap.value) > 0 ? Number(gap.value) : null,
-      camera: camera.select.value, size: FORMATS[format.select.value], fps: 30, captions: captions.checked, specs: specs.checked, background: background.select.value,
+      camera: camera.select.value, size: FORMATS[format.select.value], fps: 30, captions: captions.checked, specs: specs.checked, background: background.select.value, motion: motion.select.value === 'joints' || motion.select.value || false,
     };
   };
 
   const stopPreview = () => {
+    ticket++;
     cancelAnimationFrame(frame);
     if (preview) { preview.replay.forget(); disposeStudio(preview.studio); preview = null; }
   };
@@ -71,7 +77,8 @@ export async function filmDialog() {
 
   async function changed() {
     stopPreview();
-    const chosen = options(), timeline = makeTimeline(history, chosen);
+    const chosen = options(), asked = ticket, timeline = await layOut(history, chosen);
+    if (asked !== ticket) return; // another choice came in between, or the dialog closed
     const bytes = bitrateFor(chosen.size, chosen.fps) * timeline.seconds / 8;
     estimate.textContent = `${elapsed(timeline.seconds)} long, about ${num(bytes / 1e6, bytes < 1e7 ? 1 : 0)} MB.`
       + (timeline.leftOut ? ` ${num(timeline.leftOut)} builds are left out to fit.` : '');
@@ -129,7 +136,7 @@ export async function filmDialog() {
   openDialog({
     id: 'film', title: 'Make a film', closeOnly: true, ok: stopPreview, cancel,
     body: [canvas, el('div', { className: 'form' }, el('span', { textContent: 'Length' }), el('span', { className: 'with' }, amount, by.select), el('span', { textContent: 'Longest wait' }), el('span', { className: 'with' }, gap, el('span', { className: 'u', textContent: 's' })),
-      ...camera.row, ...format.row, ...background.row, ...count > 1 ? [...first.row, ...last.row] : []),
+      ...camera.row, ...motion.select.options.length > 1 ? motion.row : [], ...format.row, ...background.row, ...count > 1 ? [...first.row, ...last.row] : []),
     el('div', { className: 'line' }, el('label', { className: 'check' }, captions, 'Captions'), el('label', { className: 'check' }, specs, 'Specs table')), estimate, bar, el('div', { className: 'buttons' }, save)],
   });
   lock();

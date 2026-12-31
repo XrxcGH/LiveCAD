@@ -22,6 +22,8 @@ const STATE = {
   film: { path: '/work/machine.mp4', done: 0.4, error: null },
 }
 const OK = { ...STATE, build: { ...STATE.build, status: 'ok', error: null } }
+const EXPORTED = { files: [{ path: '/work/out/Plate.pdf', refs: [], count: 4, size: 1500 }], left: ['Gear: too small'] }
+const LAID = { files: [{ path: '/work/out/Laser_Sheet_1.dxf', refs: [], count: 4, size: 1500, used: 0 }], left: [] }
 const PARTS = { parts: [{ ref: 'asm/base', mesh: 'a' }, { ref: 'asm/screw', mesh: 'b' }, { ref: 'asm/screw~2', mesh: 'b' }] }
 const MEASURE = {
   a: 'asm/base',
@@ -43,9 +45,9 @@ const PANE = {
 } as const
 
 // Stands for the engine and the server. Answers the requests the plugin sent.
-async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '' } = {}) {
+async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', clock = {} as any, stopped = new Promise<void>(() => {}) } = {}) {
   const sent: { path: string; port: number; token: string; body: any }[] = []
-  mock.clock(on)
+  Object.assign(clock, { advance: mock.clock(on).advance })
   on('command.register', () => ({ value: { command: 'cad' } }))
   on('tool.register', (_: unknown, e: any) => ({ value: { tool: `mcp__live-cad__${e.name}` } }))
   on('tool.call', { tool: 'Edit' }, () => ({ result: 'edited' }))
@@ -62,7 +64,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: '/data' } }))
   // The first server has port 5, the next one 6.
   on('process.read', (_: unknown, { token }: any) => {
-    if (said.has(token)) return new Promise(() => {})
+    if (said.has(token)) return stopped.then(() => ({ value: { exit: { code: 0, signal: null } } }))
     said.add(token)
     const port = 4 + said.size
     return { value: { stream: 'stdout', text: `{"url":"http://127.0.0.1:${port}/?t=k","port":${port},"token":"k"}\n` } }
@@ -72,7 +74,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
     const port = Number(host.split(':').at(-1))
     sent.push({ path, port, token: e.init.headers['X-Token'], body: e.init.body && JSON.parse(e.init.body) })
     const own = port === 5 ? state : { ...state, model: { path: '/work/arm.py', name: 'arm.py', files: ['/work/arm.py', '/work/sizes.py'] } }
-    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : own)
+    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'export' ? sent.at(-1)!.body?.sheets ? LAID : EXPORTED : own)
     if (path === refused) return { value: { status: 400, ok: false, headers: {}, text: '{"error":"no such part: asm/bolt"}' } }
     return { value: { status: 200, ok: true, headers: {}, text } }
   })
@@ -228,6 +230,62 @@ test('an answer from an older version than the file says so', async ($, on) => {
     expect(String((await $.tool.call(input as any)).result)).toMatch(/^From the last version that built, not from bracket\.py/)
 })
 
+test('a finding comes in full once, then as a number, and all lists it again', async ($, on) => {
+  const cut = (b: string) => ({ a: 'asm/base', b, pairs: [], count: 1, volume: 4, depth: 1, center: [0, 0, 0], kind: 'overlap' })
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [cut('asm/post'), cut('asm/lid')], loose: [], motion: [], making: [], strength: [] }
+  const state = { ...OK, checks }
+  await begin($, on, { state })
+  const check = async (e = {}) => String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1', ...e } as any)).result)
+  const first = await check()
+  expect(first).toContain('- asm/base and asm/post')
+  expect(first).toContain('- asm/base and asm/lid')
+  state.checks = { ...checks, overlaps: [cut('asm/lid'), cut('asm/pin')] }
+  const second = await check()
+  expect(second).toContain('(2):\n- asm/base and asm/pin')
+  expect(second).toContain('and 1 as listed before')
+  expect(second).toContain('1 listed before is gone.')
+  expect(second).not.toContain('asm/lid')
+  expect(await check({ all: true })).toContain('- asm/base and asm/lid')
+})
+
+test('simulate runs the code and says what each joint did, or why it stopped', async ($, on) => {
+  const simulation: Record<string, unknown> = {
+    build: 1, seconds: 2, running: false, done: 1, error: null, output: 'note\n',
+    summary: {
+      joints: {
+        Lift: { end: 300, speed: 812, force: [[0, 0, -52], 0.4], moment: [[1, 0, 0], 0.4], torque: [88, 0.41], power: 61, stall: 0.52, goals: [{ target: 300, settled: 0.7, overshoot: 1.5 }] },
+        Drum: { end: 90, speed: 200, force: [[0, 0, 0], 0], moment: [[0, 0, 0], 0], torque: [1, 0], power: 2, stall: 1, goals: [{ target: 120, settled: 'never', overshoot: 0 }] },
+        Gear: { end: 45, speed: 100, force: [[0, 0, 0], 0], moment: [[0, 0, 0], 0], drive: [0.5, 1.8] },
+      },
+      energy_J: 12, contacts: [{ a: 'line/box', b: 'floor', force: 20, t: 1 }], loose: { 'line/box': { at: [1, 2, 3], moving: true } },
+      notes: ['The pull of the belt is not in it.'],
+    },
+  }
+  const sent = await begin($, on, { state: { ...OK, simulation } })
+  const simulate = () => $.tool.call({ tool: 'mcp__live-cad__simulate', code: 'goal("Lift", 300)', seconds: 2, agentId: 'a1' } as any)
+  const said = String((await simulate()).result)
+  expect(sent.find(one => one.path === 'simulate')?.body).toEqual({ code: 'goal("Lift", 300)', seconds: 2, wait: 570 })
+  expect(said).toContain('- Lift: ends at 300, fastest 812/s; motor at most 88 at 0.41 s, 52% of stall, 61 W; goal 300 reached in 0.7 s, 1.5 too far on the way; force (0, 0, -52) at 0.4 s')
+  expect(said).toContain('goal 120 NEVER REACHED')
+  expect(said).toContain('- line/box and floor press with at most 20 N, at 1 s\n- line/box ends at (1, 2, 3), STILL MOVING\nThe pull of the belt is not in it.\nnote')
+  expect(said).toContain('- Gear: ends at 45, fastest 100/s; driven with at most 0.5 at 1.8 s; force')
+  Object.assign(simulation, { error: 'Line 1: There is no joint Lift.', summary: null })
+  expect(JSON.stringify(await simulate())).toContain('Line 1: There is no joint Lift.')
+})
+
+test('export says how many of each to make, and what could not be drawn', async ($, on) => {
+  const sent = await begin($, on)
+  const answer = await $.tool.call({ tool: 'mcp__live-cad__export', path: 'out', each: true, format: 'pdf', agentId: 'a1' } as any)
+  expect(sent.find(one => one.path === 'export')?.body).toEqual({ path: '/work/out', each: true, format: 'pdf' })
+  expect(String(answer.result)).toContain('/work/out/Plate.pdf (2 KB), make 4\nNot drawn: Gear: too small')
+})
+
+test('a sheet of small parts is not told as one part to make', async ($, on) => {
+  await begin($, on)
+  const answer = await $.tool.call({ tool: 'mcp__live-cad__export', path: 'out', each: true, format: 'dxf', sheets: true, agentId: 'a1' } as any)
+  expect(String(answer.result)).toContain('Laser_Sheet_1.dxf (2 KB), 4 parts, 0% of the sheet')
+})
+
 test('film sends an absolute path and says that it goes on', async ($, on) => {
   const sent = await begin($, on)
   const answer = await $.tool.call({ tool: 'mcp__live-cad__film', path: 'machine.mp4', seconds: 45, agentId: 'a1' } as any)
@@ -286,3 +344,146 @@ test('the panel shows the error, the notes, and what Claude said', async ($, on)
   expect(sent.find(one => one.path === 'notes/done')?.body).toEqual({ id: 3 })
   await ui.unmount()
 })
+
+test('the record of a project holds its request, answers, sources, time, and tokens, and nothing else', async ($, on) => {
+  on('prompt.submit', (_: unknown, e: any) => ({ text: e.text }))
+  on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
+  on('turn.complete', (_: unknown, e: any) => ({ text: e.answer }))
+  on('session.measure', (_: unknown, e: any) => ({ changed: e.changed }))
+  on('agent.list', () => ({ value: [{ id: 'a1', description: 'Bearing data' }] as any }))
+  on('tool.call', { tool: 'AskUserQuestion' }, async () => (await clock.advance(30_000), { result: { answers: { 'Which bearings?': 'Sealed' } } }))
+  on('tool.call', { tool: 'WebFetch' }, async () => (await clock.advance(5_000), { result: 'a page' }))
+  on('turn.step', async function* (_: unknown, e: any) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: { model: 'm', input_tokens: 1, output_tokens: 20, cache_read_input_tokens: 300, cache_creation_input_tokens: 4 } }
+  })
+  const clock: any = {}
+  const sent = await begin($, on, { clock })
+  const plan = (percentUsed: number, resetsAt = 'noon') => $.session.measure({ rateLimits: [{ kind: 'five_hour', percentUsed, resetsAt }], changed: ['rateLimits'] } as any)
+  const turn = async (text: string, act: () => Promise<unknown>) => {
+    await $.prompt.submit({ text, origin: { kind: 'composer' }, wait: false } as any)
+    await $.turn.start({ turnId: 't', text } as any)
+    await act()
+    for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'm', messageCount: 1 } as any));
+    await $.turn.complete({ turnId: 't', answer: '', reason: 'answer' } as any)
+  }
+  const records = () => sent.filter(one => one.path === 'record')
+
+  await plan(10)
+  await turn('What is the weather?', () => $.tool.call({ tool: 'WebFetch', url: 'https://weather.example', prompt: '' } as any))
+  expect(records()).toHaveLength(0)
+
+  await clock.advance(60_000) // the person is away
+  await turn('A gearbox, 12:1', async () => {
+    await $.tool.call({ tool: 'mcp__live-cad__open', path: 'gearbox.py' })
+    await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'Which bearings?' }, { question: 'How heavy?' }] } as any)
+    await $.tool.call({ tool: 'WebFetch', url: 'https://bearings.example/6804', prompt: '', agentId: 'a1' } as any)
+    await plan(12)
+    await plan(3, 'five')
+  })
+  const { body: { entries } } = records()[0]!
+  expect(records()).toHaveLength(1)
+  const of = (kind: string) => entries.filter((one: any) => one.kind === kind)
+  expect(of('request').map((one: any) => one.text)).toEqual(['A gearbox, 12:1'])
+  expect(of('question').map((one: any) => [one.question, one.answer])).toEqual([['Which bearings?', 'Sealed'], ['How heavy?', null]])
+  expect(of('opened').map(({ how, what, by }: any) => [how, what, by])).toEqual([['page', 'https://bearings.example/6804', 'Bearing data']])
+  expect(of('tokens')).toEqual([{ kind: 'tokens', model: 'm', category: 'Planning and other work', input: 1, output: 20, cache_read: 300, cache_write: 4 }])
+  expect(of('plan')).toEqual([{ kind: 'plan', window: 'five_hour', used: 5 }]) // 2 more, and 3 of the next window
+  const seconds = Object.fromEntries(of('time').map((one: any) => [one.category, Math.round(one.seconds)]))
+  expect(seconds['Waiting for the person']).toBe(30)
+})
+
+// Stands for the engine around the record, and runs turns.
+function recording(on: any) {
+  on('prompt.submit', (_: unknown, e: any) => ({ text: e.text }))
+  on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
+  on('turn.complete', (_: unknown, e: any) => ({ text: e.answer }))
+  on('session.state', (_: unknown, e: any) => ({ status: e.status }))
+  on('session.end', (_: unknown, e: any) => ({ sessionId: e.sessionId }))
+  for (const tool of ['WebFetch', 'ToolSearch', 'Read', 'mcp__Claude_Browser__preview_start'])
+    on('tool.call', { tool }, () => ({ result: 'done' }))
+}
+const say = ($: any, text: string, more: object = {}) => $.prompt.submit({ text, origin: { kind: 'composer' }, wait: false, ...more } as any)
+const start = ($: any) => $.turn.start({ turnId: 't', text: '' } as any)
+const stop = ($: any) => $.turn.complete({ turnId: 't', answer: '', reason: 'answer' } as any)
+const written = (sent: any[]) => sent.filter(one => one.path === 'record').map(one => ({
+  port: one.port,
+  requests: one.body.entries.filter((e: any) => e.kind === 'request').map((e: any) => e.text),
+  opened: one.body.entries.filter((e: any) => e.kind === 'opened').map((e: any) => e.what),
+  seconds: Object.fromEntries(one.body.entries.filter((e: any) => e.kind === 'time').map((e: any) => [e.category, Math.round(e.seconds)])),
+}))
+
+test('a server that was stopped is not started again to write the record', async ($, on) => {
+  recording(on)
+  const started: any[] = [], clock: any = {}
+  let end = () => {}
+  const sent = await begin($, on, { started, clock, state: OK, stopped: new Promise<void>(resolve => { end = resolve }) })
+  await say($, 'A bracket')
+  await start($)
+  await show($, 'bracket.py')
+  end()
+  await clock.advance(5_000)
+  await stop($)
+  await say($, 'What changed?')
+  expect(started).toHaveLength(1)
+  expect(written(sent)).toHaveLength(0)
+})
+
+test('a request whose model did not open is kept for the next try', async ($, on) => {
+  recording(on)
+  const sent = await begin($, on, { state: OK, missing: 'braket.py' })
+  await say($, 'A bracket for a shelf')
+  await start($)
+  await show($, 'braket.py')
+  await stop($)
+  await say($, 'It is called bracket.py')
+  await start($)
+  await show($, 'bracket.py')
+  await stop($)
+  expect(written(sent)[0]!.requests).toEqual(['A bracket for a shelf', 'It is called bracket.py'])
+})
+
+test('a slash command is a request, a later message keeps the first, and only the web is research', async ($, on) => {
+  recording(on)
+  const clock: any = {}
+  const sent = await begin($, on, { clock, state: OK })
+  await say($, 'PRIVATE: my landlord')
+  await start($)
+  await stop($)
+  await clock.advance(20_000)
+  await say($, '/live-cad:live-cad a gearbox', { command: { name: 'live-cad:live-cad' } })
+  await start($)
+  await $.tool.call({ tool: 'ToolSearch', query: 'select:WebFetch' } as any)
+  await $.tool.call({ tool: 'Read', file_path: '/work/website/salary.pdf' } as any)
+  await $.tool.call({ tool: 'mcp__Claude_Browser__preview_start', url: 'http://127.0.0.1:5/?t=k' } as any)
+  await $.tool.call({ tool: 'WebFetch', url: 'https://bearings.example', prompt: '' } as any)
+  await say($, 'and in aluminum')
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' } as any)
+  await clock.advance(30_000)
+  await $.session.state({ status: 'busy' } as any)
+  await show($, 'bracket.py')
+  await stop($)
+  await clock.advance(40_000)
+  await start($) // no message from the person, and no agent at work
+  await $.session.end({ reason: 'other', sessionId: 's', resume: {} } as any)
+  const [record, later] = written(sent)
+  expect(later!.seconds).toMatchObject({ 'Waiting for the person': 40 })
+  expect(record!.requests).toEqual(['/live-cad:live-cad a gearbox', 'and in aluminum'])
+  expect(record!.opened).toEqual(['/work/website/salary.pdf', 'https://bearings.example'])
+  expect(record!.seconds['Waiting for the person']).toBe(30) // at the permission prompt
+})
+
+test('each project gets its own work, and other files are not its work', async ($, on) => {
+  recording(on)
+  const sent = await begin($, on, { state: OK })
+  const turn = async (text: string, act: () => Promise<unknown>) => (await say($, text), await start($), await act(), await stop($))
+  const view = (model: string) => $.tool.call({ tool: 'mcp__live-cad__view', model, explode: 0 } as any)
+  await turn('two models', async () => (await show($, 'bracket.py'), await show($, 'arm.py')))
+  const before = written(sent).length
+  await turn('SECRET: the salary page', () => $.tool.call({ tool: 'Read', file_path: '/work/website/salary.html' } as any))
+  expect(written(sent)).toHaveLength(before)
+  await turn('is the BRACKET strong enough?', () => view('bracket.py'))
+  expect(written(sent).at(-1)).toMatchObject({ port: 5, requests: ['is the BRACKET strong enough?'] })
+  await turn('edit the arm', () => $.tool.call({ tool: 'Read', file_path: '/work/arm.py' } as any))
+  expect(written(sent).at(-1)).toMatchObject({ port: 6, requests: ['edit the arm'] })
+})
+

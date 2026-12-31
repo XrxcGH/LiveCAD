@@ -6,17 +6,19 @@ import threading
 import time
 from collections import deque
 
+from binder import Binder, end_tree
 from builder import Builder
-from checks import CLIENT, RECORDED, VIEW_CHECKS, need, new_view
+from checker import Checker
+from checks import CLIENT, RECORDED, VIEW_CHECKS, need, new_view, wrong_pose
 from films import Films
 from history import History, mesh_names, read_entry, read_lines
 from look import Looks
 from pool import Pool
 from queries import Queries
+from simulations import Simulations
 
 
-
-class App(Pool, Builder, Looks, History, Films, Queries):
+class App(Pool, Builder, Checker, Looks, History, Films, Queries, Simulations, Binder):
     def __init__(self, data):
         self.data = data
         (data / "mesh").mkdir(exist_ok=True)
@@ -41,9 +43,12 @@ class App(Pool, Builder, Looks, History, Films, Queries):
         self.history = {e["id"]: e for e in sorted(entries, key=lambda e: e["id"])}  # oldest first
         self.viewed = None  # when the view last changed, until that is recorded
         self.film = None  # {id, path, done, error}
+        self.simulation = None  # the last one, see simulations.py
+        self.solver = None  # its warm process
         self.filming = None  # what the server alone knows of the film being made
         self.looked = None  # the last look change, so that trying a look and undoing it leaves no line
         self.parts = {}  # ref -> model.json entry of the shown build
+        self.joints = {}  # name -> joint of the shown build
         self.headers = {}  # mesh hash -> its JSON
         self.shown_path = None
         self.before = {}  # like parts, of the build before the shown one
@@ -52,6 +57,10 @@ class App(Pool, Builder, Looks, History, Films, Queries):
         self.reload_look = False
         self.catalog = None  # the materials, once a worker has listed them
         self.weighed = None
+        self.checks = None  # of the shown build
+        self.slicing = False  # a check holds a worker just now
+        self.resting = False  # the work went on in another model, so no worker is kept waiting
+        self.reports = set()  # the processes that lay out a report
         self.wanted = 0  # bumped by open, rebuild and saves; the builder catches `done` up to it
         self.done = 0
         self.last_id = max((int(f.name[1:]) for f in folders), default=0)
@@ -80,7 +89,7 @@ class App(Pool, Builder, Looks, History, Films, Queries):
         self.tidy(age=0)
         with self.cond:
             self.idle.append(self.spawn())
-        for target in (self.builder, self.watcher, self.recorder, self.first_ready):
+        for target in (self.builder, self.watcher, self.recorder, self.first_ready, self.checker):
             threading.Thread(target=target, daemon=True).start()
 
     def touch(self):
@@ -95,9 +104,18 @@ class App(Pool, Builder, Looks, History, Films, Queries):
                 model = self.model and {**self.model, "files": list(self.watched) or [self.model["path"]]}
                 self.encoded = self.rev, json.dumps(
                     {"rev": self.rev, "pages": len(self.pages), "model": model, "build": self.build,
-                     "view": self.view, "look": self.look(), "mass": self.weighed, "measure": self.measure,
-                     "notes": self.notes, "activity": list(self.activity), "film": self.film}).encode()
+                     "view": self.view, "look": self.look(), "mass": self.weighed, "checks": self.checks,
+                     "measure": self.measure,
+                     "notes": self.notes, "activity": list(self.activity), "film": self.film,
+                     "simulation": self.simulation}).encode()
             return self.encoded[1]
+
+    def need_pose(self, pose):
+        """Refuse a pose that the joints of the shown model cannot take. Call with the lock held."""
+        for name, value in pose.items():
+            need(name in self.joints, f"no such joint: {name}. The joints: {', '.join(self.joints) or 'none'}")
+            problem = wrong_pose(self.joints[name], value)
+            need(not problem, problem)
 
     def set_view(self, changes, by):
         need(type(by) is str and CLIENT.fullmatch(by), "by must be a short id")
@@ -105,6 +123,9 @@ class App(Pool, Builder, Looks, History, Films, Queries):
             need(key in VIEW_CHECKS, f"unknown view key: {key}")
             need(VIEW_CHECKS[key](value), f"bad value for {key}")
         with self.cond:
+            if "pose" in changes:
+                self.need_pose(changes["pose"] if by == "claude" else {n: v for n, v in changes["pose"].items() if n in self.joints})
+                changes = {**changes, "pose": {n: v for n, v in changes["pose"].items() if n in self.joints}}
             if by == "claude":  # the page compares refs exactly: one that matches nothing would pass as a change
                 for key in ("hidden", "ghost"):
                     if changes.get(key):
@@ -113,6 +134,10 @@ class App(Pool, Builder, Looks, History, Films, Queries):
                     self.need_ref(ref)
                 for ref in changes.get("moves", ()):
                     need(ref in self.parts, f"no such part: {ref}")
+                if changes.get("stress"):
+                    solved = self.checks["strength"] if self.checks else []
+                    need(any(changes["stress"] in s["refs"] and s["stress"] is not None for s in solved),
+                         f"no stress result for {changes['stress']}")
                 fit = (changes.get("goto") or {}).get("fit")
                 if fit:
                     parts = []
@@ -141,6 +166,8 @@ class App(Pool, Builder, Looks, History, Films, Queries):
         self.record_view()
         with self.cond:
             self.closing = True
-            workers = list(self.workers)
+            workers, reports = list(self.workers), list(self.reports)
         for worker in workers:
             worker.kill(now=True)
+        for process in reports:
+            end_tree(process)

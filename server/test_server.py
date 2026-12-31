@@ -281,6 +281,7 @@ class Tests(unittest.TestCase):
         b.cond, b.data, b.wanted, b.current, b.fresh = Saved(), self.folder, 1, None, False
         b.last_id, b.model, b.catalog, b.build = 700, {"path": "a.py"}, {}, {}
         b.take, b.touch, b.drop = lambda fresh: taken.append(fresh) or worker, lambda: None, lambda w: None
+        b.after_slice = lambda fresh: None
         b.run_build(1)
         worker.kill.assert_called()
 
@@ -312,7 +313,7 @@ class Tests(unittest.TestCase):
             self.assertFalse((self.folder / "b2" / "diff.json").exists())
 
         # run code that names a face changes nothing once another build is shown
-        q.build, q.shown_path, applied = {"shown": 1}, "a.py", []
+        q.build, q.model, q.shown_path, applied = {"shown": 1}, {"path": "a.py"}, "a.py", []
         q.set_look, q.set_view = lambda *a: applied.append(a), lambda *a: applied.append(a)
         q.materials = lambda: None
 
@@ -391,12 +392,12 @@ class Tests(unittest.TestCase):
 
     def test_0h_workers_and_the_folder_lock(self):
         import pool
-        from cad_memory import memory
+        from cad_memory import left, memory
         from checks import Bad
         from history import lock
 
         with mock.patch.object(pool.subprocess, "Popen", side_effect=OSError("no")) as started:
-            pool.Worker()
+            pool.Worker(Path("."))
         self.assertIn("--frozen", started.call_args[0][0])  # the lock file binds
 
         # a worker still importing is not waited for when the server stops
@@ -412,6 +413,9 @@ class Tests(unittest.TestCase):
         worker.process.poll.return_value = 0  # or kill would end this process
         with mock.patch.object(pool, "MEMORY_LIMIT", 1000):
             self.assertRaisesRegex(Bad, "too much memory", worker.ask, {}, 30)
+        self.assertGreater(left(), 1_000_000)
+        with mock.patch.object(pool, "LARGE", 1000), mock.patch.object(pool, "left", return_value=1):
+            self.assertRaisesRegex(Bad, "the computer ran out of memory", worker.ask, {}, 30)
         self.assertRaises(queue.Empty, worker.ask, {}, 1.2)
 
         # a lock that an old server lets go of in a moment is waited for
@@ -537,6 +541,8 @@ class Tests(unittest.TestCase):
         state = self.open("again.step")
         self.assertEqual(state["build"]["status"], "ok", state["build"])
         self.assertIn("frame/side/leg~2", " ".join(self.parts(state)))
+        # The library, not the server's module of the same name, for a model without a script too.
+        self.assertIn("library", self.server.ok("/api/run", {"code": "import strength\nstrength.__file__", "timeout": 120})["output"])
 
     def test_4_errors_keep_the_last_good_model(self):
         self.write("helper.py", "def size():\n    return 2\n")
@@ -560,6 +566,8 @@ class Tests(unittest.TestCase):
         build = self.open("uses.py", "from build123d import *\n\nresult = Box(1, 1, 1\n")["build"]
         self.assertEqual((build["status"], build["shown"], build["error"]["line"]), ("error", shown, 3), build)
         self.assertIn("SyntaxError", build["error"]["message"])
+        build = self.open("uses.py", "from build123d import *\nresult = Box(1, 1, 1)\nresult.material = '6061'\n")["build"]
+        self.assertIn("unknown material '6061', did you mean alu_g6061_t6?", build["error"]["message"])
 
     def test_5_latest_save_wins(self):
         marker = self.folder / "running"
@@ -593,6 +601,9 @@ class Tests(unittest.TestCase):
         state = self.open("fresh.py", "from build123d import *\nresult = Compound(label='PMP-000 Water Pump')\n")
         self.assertEqual((state["build"]["status"], state["model"]["title"]), ("new", "PMP-000 Water Pump"), state["build"])
         self.assertEqual(self.server.ok("/api/history")["builds"], builds)
+        ran = self.server.ok("/api/run", {"code": "from machining import fit_size\nimport scipy.optimize\nsay('Bearing seats')\nhull = make_hull(Circle(1).edges())  # build123d loads SciPy only now\nlen(parts), hull.area, fit_size(22, 'press')", "timeout": 120})
+        self.assertIsNone(ran["error"], ran)
+        self.assertIn("Bearing seats", [line["text"] for line in self.server.ok("/api/state")["activity"][-2:]])
         self.write("fresh.py", "from build123d import *\nresult = Compound(label='PMP-000 Water Pump', children=[Box(1, 1, 1)])\n")
         self.assertEqual(self.server.ok("/api/state?wait=60")["build"]["status"], "ok")
 
@@ -831,8 +842,8 @@ result = Box(1, 1, 1)
         self.assertEqual(self.open("look.py")["look"], {})
 
     def test_6ba_a_look_that_is_put_back_leaves_no_line(self):
-        state = self.open("undo.py", "from build123d import *\na = Box(1, 1, 1)\nb = Pos(3) * Box(1, 1, 1)\n")
-        start = state["activity"][-1]["id"]
+        self.open("undo.py", "from build123d import *\na = Box(1, 1, 1)\nb = Pos(3) * Box(1, 1, 1)\n")
+        start = self.server.ok("/api/check", {"wait": 300})["activity"][-1]["id"]  # its line would come between
 
         def lines(where):
             return [line["text"] for line in where["activity"] if line["id"] > start]
@@ -959,7 +970,8 @@ result = Box(1, 1, 1)
         self.assertEqual((line["kind"], line["ok"]), ("note", True))
 
     def test_6da_the_persons_modules_win(self):
-        names = ("history", "look", "app", "checks", "pool", "films", "queries", "builder", "routes", "server", "worker")
+        names = ("history", "look", "app", "checks", "pool", "films", "queries", "builder", "routes", "server", "worker",
+                 "binder", "checker", "report", "stock", "strength")
         folder = self.folder / "mine"
         folder.mkdir()
         for name in names:
@@ -1011,11 +1023,88 @@ result = Box(1, 1, 1)
         red, _, blue = map(float, re.search(r"COLOUR_RGB\('',([^)]+)\)", data)[1].split(","))
         self.assertGreater(red, blue + 0.1)
 
+        # a printed part leaves with its best side up, on the bed, in the middle
+        state = self.open("tee.py", "from build123d import *\nresult = Pos(50, 0, 0) * (Pos(0, 0, 10) * Box(6, 6, 20) + "
+                          "Pos(0, 0, 21) * Box(40, 30, 2))\nresult.label, result.process = 'Tee', 'print'\n")
+        self.assertEqual(state["build"]["status"], "ok", state["build"])
+        for folder, each in (("tee", True), ("tee.stl", False)):
+            status, answer = export(self.folder / folder, **({"each": True, "format": "stl"} if each else {}))
+            self.assertEqual(status, 200, answer)
+            data = Path(answer["files"][0]["path"]).read_bytes()
+            corners = [struct.unpack_from("<3f", data, 84 + 50 * i + 12 + 12 * j)
+                       for i in range(struct.unpack_from("<I", data, 80)[0]) for j in range(3)]
+            wide = max(x for x, _, z in corners if z < 1) - min(x for x, _, z in corners if z < 1)
+            middle = sum(f(x for x, *_ in corners) for f in (min, max)) / 2
+            self.assertEqual((round(wide), round(middle)), (40, 0) if each else (6, 50), folder)
+
     def test_6f_many_parts(self):
         state = self.open("scale.py", scale_script(120))
         self.assertEqual(state["build"]["summary"]["parts"], 120, state["build"])
         parts = self.server.ok(f"/api/model.json?b={state['build']['shown']}")["parts"]
         self.assertLessEqual(len({p["mesh"] for p in parts}), 55)
+
+    def test_6h_joints(self):
+        script = """from build123d import *
+from motion import hinge
+bar, post, drum = Box(100, 10, 10, align=(Align.MIN, Align.CENTER, Align.CENTER)), Pos(0, 80) * Cylinder(5, 40), Pos(0, 0, 20) * Cylinder(5, 5)
+bar.label, post.label, drum.label = "Bar", "Post", "Drum"
+hinge(bar, Axis.Z, "Turn", limits=(0, LIMIT))
+hinge(drum, Axis.Z, "Drum", follows=("Turn", 2))
+result = Compound(label="M", children=[bar, post, drum])
+"""
+        state = self.open("joints.py", script.replace("LIMIT", "120"))
+        self.assertEqual(state["build"]["status"], "ok", state["build"])
+        for pose in ({"Turn": 121}, {"Drum": 5}, {"Other": 5}, {"Turn": "5"}, [5]):
+            self.assertEqual(self.server.request("/api/view", {"pose": pose, "by": "claude"})[0], 400, pose)
+        self.assertEqual(self.server.ok("/api/view", {"pose": {"Turn": 90, "Gone": 1}, "by": "page"})["view"]["pose"], {"Turn": 90})  # a page may be a build behind
+        checks = self.server.ok("/api/check", {"wait": 300})["checks"]
+        self.assertEqual(len(checks["motion"]), 1, checks)
+        found = checks["motion"][0]
+        self.assertEqual((found["joint"], found["kind"], {found["a"], found["b"]}), ("Turn", "hinge", {"M/Bar", "M/Post"}))
+        self.assertTrue(80 < found["from"] < 85 and 95 < found["to"] < 100, found)
+        ran = self.server.ok("/api/run", {"code": "pose({'Turn': 90})\nview(pose={'Turn': 45})\nround(parts['M/Bar'].bounding_box().max.Y, 3), list(joints)", "timeout": 120})
+        self.assertEqual((ran["output"].strip(), ran["error"]), ("(100.0, ['Turn', 'Drum'])", None))
+        film = {"path": str(self.folder / "joints.mp4"), "wait": 0}
+        for motion in ([{"Turn": 121}], [{"Drum": 5}], [{"Other": 5}], [5], [], "x", 1):
+            self.assertEqual(self.server.request("/api/film", {**film, "motion": motion})[0], 400, motion)
+        self.assertEqual(self.server.request("/api/film", {**film, "motion": [{"Turn": 90}, {}]})[0], 409)  # fine, but no page
+        self.write("joints.py", script.replace("LIMIT", "30"))
+        self.assertEqual(self.server.ok("/api/state?wait=60")["view"]["pose"], {})  # 45 is past its limit now
+        self.write("joints.py", script.replace("LIMIT", "30").replace('"Turn", 2', '"Turning", 2'))
+        self.assertIn("no joint of that name", self.server.ok("/api/state?wait=60")["build"]["error"]["message"])
+
+    def test_6i_simulation(self):
+        self.open("swing.py", '''from build123d import *
+from motion import hinge
+post, bar = Pos(-20, 0) * Box(10, 10, 40), Box(100, 10, 10, align=(Align.MIN, Align.CENTER, Align.CENTER))
+post.label, bar.label = "Post", "Bar"
+post.material = bar.material = "alu_g6061_t6"
+hinge(bar, Axis.Y, "Swing", limits=(-90, 90))
+result = Compound(label="M", children=[post, bar])
+''')
+        for body in ({}, {"code": 1}, {"code": "", "seconds": 0}, {"code": "", "seconds": 121}, {"code": "", "wait": -1}):
+            self.assertEqual(self.server.request("/api/simulate", body)[0], 400, body)
+        film = {"path": str(self.folder / "swing.mp4"), "wait": 0, "motion": "simulation"}
+        self.assertEqual(self.server.request("/api/film", film)[0], 400)  # nothing was simulated yet
+        code = "motor('Swing', torque=0.2, speed=300)\ngoal('Swing', TO)\nprint('ready')"
+        wrong = self.server.ok("/api/simulate", {"code": code.replace("TO", "200"), "seconds": 1, "wait": 600})["simulation"]
+        self.assertEqual((wrong["running"], wrong["summary"]), (False, None), wrong)
+        self.assertRegex(wrong["error"], r"^Line 2: Swing goes from -90 to 90")
+        self.server.ok("/api/simulate", {"code": code.replace("TO", "-45"), "seconds": 1, "wait": 0})
+        loop = self.server.ok("/api/simulate", {"code": "while True: pass", "seconds": 1, "wait": 3})["simulation"]
+        self.assertTrue(loop["running"], loop)
+        run = self.server.ok("/api/simulate", {"code": code.replace("TO", "-45"), "seconds": 1, "wait": 600})["simulation"]
+        self.assertNotEqual(run["id"], loop["id"])  # the endless one gave way
+        self.assertEqual((run["error"], run["output"]), (None, "ready\n"), run)
+        self.assertAlmostEqual(run["summary"]["joints"]["Swing"]["end"], -45, delta=1)
+        # 27 g at 50 mm, held at 45 degrees, is the least that the motor gives
+        self.assertGreater(run["summary"]["joints"]["Swing"]["torque"][0], 0.027 * 9.81 * 0.05 * 0.7)
+        played = self.server.ok(f"/api/simulation?id={run['id']}")
+        self.assertEqual((played["fps"], len(played["joints"]["Swing"]), played["joints"]["Swing"][0]), (60, 61, 0))
+        self.assertEqual(self.server.request("/api/simulation?id=../x")[0], 400)
+        self.assertEqual(self.server.request("/api/simulation?id=" + "0" * 16)[0], 404)
+        self.assertEqual(self.server.request("/api/film", film)[0], 409)  # fine, but no page
+        self.assertEqual(self.server.request("/api/film", {**film, "to": self.server.ok("/api/state")["build"]["shown"] - 1})[0], 400)
 
     def test_7_picture(self):
         self.assertEqual(self.server.request("/api/shot", {})[0], 409)
@@ -1044,6 +1133,18 @@ result = Box(1, 1, 1)
                 return
             time.sleep(0.1)
         self.fail("the closed page is still counted")
+
+    def test_7a_record_and_report_refuse(self):
+        line = {"kind": "time", "category": "Modeling", "seconds": 1}
+        for entries in (None, [{**line, "seconds": -1}], [{**line, "seconds": "1"}], [{"kind": "other"}], [{"kind": "request"}], ["x"]):
+            self.assertEqual(self.server.request("/api/record", {"entries": entries})[0], 400, entries)
+        self.server.ok("/api/record", {"entries": [line, {"kind": "question", "question": "Which?", "answer": None}]})
+        good = {"path": str(self.folder / "report.pdf"), "purpose": "", "result": ""}
+        for change in ({"path": "report.pdf"}, {"path": str(self.folder / "report.txt")}, {"path": str(self.folder / "no" / "a.pdf")},
+                       {"purpose": 1}, {"open": "x"}, {"plan": "free"}, {"paper": "a3"}, {"more": 1}):
+            self.assertEqual(self.server.request("/api/report", {**good, **change})[0], 400, change)
+        for scene in ({"view": "side"}, {"refs": "x"}, {"refs": ["no/such"]}, {"explode": 2}, {"more": 1}, []):
+            self.assertEqual(self.server.request("/api/shot", {"scene": scene})[0], 400, scene)
 
     def test_7b_film(self):
         target = self.folder / "film.mp4"
@@ -1126,6 +1227,7 @@ result = Box(1, 1, 1)
         second.close()
         self.write("kept.py", "from build123d import *\nresult = Box(2, 1, 1)\n")
         first.ok("/api/saved", {"path": path, "wait": 600})
+        first.ok("/api/check", {"wait": 60})  # its result is a line of the activity
         history = first.ok("/api/history")
         self.assertEqual(len(history["builds"]), 2)
         self.assertEqual([v["explode"] for v in history["views"]], [0.1, 0.4])
@@ -1205,6 +1307,225 @@ result = Box(1, 1, 1)
         self.assertIsNotNone(server.process.poll())
         time.sleep(1)
         self.assertFalse(alive(pid))
+
+
+class FakeWorker:
+    """Stands for a worker process: ready at once unless told otherwise."""
+
+    ever_ready = True
+
+    def __init__(self, data=None, script="worker.py"):
+        self.pid, self.dead, self.used, self.started = 1, False, False, threading.Event()
+        self.started.set()
+
+    def ask(self, job, timeout, progress=None):
+        return {"left": 0, "making": [], "overlaps": [], "loose": [], "motion": []}
+
+    def kill(self, now=False):
+        self.dead = True
+
+
+class Units(unittest.TestCase):
+    """Parts of the app with stand-ins for the workers: no server, no CAD kernel."""
+
+    def setUp(self):
+        import app
+        import pool
+        self.folder = Path(tempfile.mkdtemp(prefix="cad-unit-"))
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        patch = mock.patch.object(pool, "Worker", FakeWorker)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.app = app.App(self.folder)
+        self.addCleanup(self.stop)
+
+    def stop(self):
+        with self.app.cond:
+            self.app.closing = True
+            self.app.cond.notify_all()
+
+    def show(self, number_=1, path=None):
+        """As if build `number_` had just been accepted."""
+        with self.app.cond:
+            self.app.shown_path = path or str(self.folder / "a.py")
+            self.app.build.update(status="ok", shown=number_, summary={"bbox": [[0, 0, 0], [1, 1, 1]]})
+            self.app.touch()
+
+    def until(self, ready):
+        with self.app.cond:
+            self.assertTrue(self.app.cond.wait_for(ready, 10))
+
+    def checked(self, number_):
+        return lambda: self.app.checks and self.app.checks["build"] == number_ and not self.app.checks["running"]
+
+    def test_checker_outlives_anything_and_rests(self):
+        app = self.app
+        with mock.patch.object(app, "shop", side_effect=TypeError("odd")):
+            self.show(1)
+            self.until(self.checked(1))
+        self.assertEqual(app.checks["error"], "odd")
+        app.rest()  # no worker is left, and none is started for a check nobody asked for
+        self.show(2)
+        time.sleep(0.3)
+        self.assertEqual((app.idle, app.checks["build"]), ([], 1))
+        with app.cond:  # asked for: a worker is started for it
+            app.resting = False
+            app.cond.notify_all()
+        self.until(self.checked(2))
+
+        def resting(job, timeout):
+            app.rest()
+            return FakeWorker().ask(job, timeout)
+
+        with mock.patch.object(app, "query", resting):
+            self.show(3)
+            self.until(self.checked(3))
+        self.until(lambda: not app.idle)
+
+    def test_a_check_cut_short_starts_again(self):
+        app = self.app
+
+        def saved(job, timeout):
+            with app.cond:
+                app.wanted += 1
+            return FakeWorker().ask(job, timeout)
+
+        with mock.patch.object(app, "query", saved):
+            self.show(1)
+            self.until(lambda: app.wanted == 1 and app.checks is None)
+        with app.cond:
+            app.done = 1  # that save did not build
+            app.touch()
+        self.until(self.checked(1))
+
+    def test_a_build_waits_for_the_worker_a_check_holds(self):
+        app, cold = self.app, FakeWorker()
+        cold.pid = None
+        with app.cond:
+            app.slicing, app.idle = True, [cold]
+        build = threading.Thread(target=app.after_slice, args=(False,), daemon=True)
+        build.start()
+        build.join(0.3)
+        self.assertTrue(build.is_alive())
+        app.give(FakeWorker())
+        build.join(2)
+        self.assertFalse(build.is_alive())
+
+    def test_what_counts_as_the_same_part(self):
+        def at(z, turned=False):
+            return ([0, 1, 0, 0, -1, 0, 0, 0] if turned else [1, 0, 0, 0, 0, 1, 0, 0]) + [0, 0, 1, 0, 5 * turned, 0, z, 1]
+
+        plain = {"material": None, "density": None, "process": "laser", "mesh": "a", "label": "Block"}
+        app = self.app
+        app.parts = {"M/Block": {**plain, "matrix": None}, "M/Block~2": {**plain, "matrix": at(9), "drawing": {}, "k": None},
+                     "M/Block~3": {**plain, "matrix": None, "drawing": {"notes": ["Tap"]}}, "M/Block~4": {**plain, "matrix": None, "k": 0.4}}
+        for n, (low, high, turned) in enumerate(((0, 10.0625, False), (20, 30.0625, True), (0, 45, False)), 1):
+            for name, mesh, z in (("Body", "b", low), ("Rod", "r", high)):
+                app.parts[f"M/Cylinder~{n}/{name}"] = {**plain, "process": "bought", "unit": f"M/Cylinder~{n}", "mesh": mesh, "matrix": at(z, turned)}
+        with mock.patch.object(app, "mesh", return_value={"volume": 1, "bbox": [[0] * 3, [1] * 3]}):
+            make, buy, _, _ = app.parts_list()
+            self.assertEqual(sorted(r["quantity"] for r in make), [1, 1, 2])
+            self.assertEqual(sorted(r["quantity"] for r in buy), [1, 2])  # the third is run out
+            files = app.per_part("out", [r for r in app.parts if "Block" in r], "dxf")
+        self.assertEqual(sorted(len(refs) for _, _, refs in files), [1, 3])
+
+    def test_sheet_layouts_by_stock(self):
+        from checks import Bad
+        app, folder = self.app, self.folder / "laid"
+        self.show(1, str(self.folder / "a.py"))
+        plain = {"density": None, "process": "laser", "mesh": "a", "matrix": None}
+        app.parts = {"M/A": {**plain, "label": "A", "material": None}, "M/B": {**plain, "label": "B", "material": None},
+                     "M/C": {**plain, "label": "C", "material": "steel", "process": "router"},
+                     "M/D": {**plain, "label": "D", "material": "steel", "process": "mill"}}
+        app.catalog = {"list": [{"name": "steel", "title": "Steel"}, {"name": "alu", "title": "Aluminum"}]}
+        app.part_looks = {"M/A": {"material": "alu"}, "M/B": {"material": "steel"}}  # set in the window
+        sheets = []
+
+        def laid(job, _):
+            if len(job["parts"]) > 1:
+                self.assertEqual((job["parts"], job["materials"]), ([["M/A"], ["M/B"], ["M/C"]],
+                                                                    {"M/A": "Aluminum", "M/B": "Steel", "M/C": "Steel", "M/D": "Steel"}))
+            for n, _ in enumerate(sheets):
+                Path(job["out"], f"{n}.dxf").write_text(str(n))
+            return {"left": [], "files": [{"path": str(Path(job["out"], f"{n}.dxf")), "refs": ["M/A"], "used": 0.5, "process": "laser",
+                                           "material": material, "thickness": 3.0, "number": number} for n, (material, number) in enumerate(sheets)]}
+
+        with mock.patch.object(app, "query", side_effect=laid), mock.patch.object(app, "shown", return_value={}):
+            sheets = [("鋼", 1), ("鋁", 1), ("S235 (hot)", 1), ("S235 hot", 1), ("x" * 90, 1), ("x" * 90, 2)]
+            answer = app.nest(str(folder), [], False, "claude")
+            self.assertEqual(sorted(Path(f["path"]).read_text() for f in answer["files"]), list("012345"))  # no name twice
+            self.assertEqual((len(list(folder.iterdir())), answer["old"]), (6, []))
+            self.assertRaisesRegex(Bad, "say overwrite", app.nest, str(folder), [], False)
+            sheets = sheets[:5]
+            old = app.nest(str(folder), [], True)["old"]
+            self.assertEqual((len(old), old[0][-12:]), (1, "_Sheet_2.dxf"))
+            only = app.nest(str(folder), ["M/A", "M/D"], True)  # one by one: say what is no flat part. In a group, it goes without saying.
+            self.assertEqual(only["left"], ["D: no process that starts from a flat sheet"])
+            self.assertEqual(app.nest(str(folder), ["M"], True)["left"], [])
+            sheets, nothing = [], self.folder / "nothing"
+            self.assertRaisesRegex(Bad, "nothing here can be laid out", app.nest, str(nothing), [], False, "claude")
+            self.assertFalse(nothing.exists())
+            self.assertRaisesRegex(Bad, "one part", app.exporting, [("a.dxf", "dxf", ["M/A", "M/B"])], False)
+        self.assertEqual([a["text"] for a in app.activity if a["kind"] == "export"], ["Laid out 6 sheets in laid"])
+
+    def test_clear_history_leaves_no_shapes_behind(self):
+        for name in ("kept", "sheets", "fields", "runs"):
+            (self.app.data / name).mkdir(exist_ok=True)
+            for file in ("old.brep", "shown"):
+                (self.app.data / name / file).write_text("x")
+        self.app.checks = {"strength": [{"field": "shown"}]}
+        self.app.clear_history()
+        self.assertEqual({f.name for n in ("kept", "sheets", "fields", "runs") for f in (self.app.data / n).iterdir()}, {"shown"})
+
+    def test_report_gathers_one_build_and_every_export(self):
+        import binder
+        app, path = self.app, str(self.folder / "a.py")
+        self.show(1, path)
+        with app.cond:
+            app.parts, app.weighed = {"a": {}}, {"total": 1, "missing": []}
+            entry = {"id": 1, "time": 0, "seconds": 0, "summary": {"parts": 1}, "change": None, "mass": None}
+            app.history[1] = {**entry, "path": path.upper() if os.name == "nt" else path}
+            app.say("export", "Exported a.step")
+            app.say("export", "Exported a.step")
+            app.say("export", "Laid out 3 sheets in cut")
+            for n in range(220):
+                app.say("note", f"line {n}")
+        given = {}
+
+        def process(command, **options):
+            given.update(json.loads(Path(command[-2]).read_text("utf-8")))
+            return mock.Mock(communicate=lambda timeout=None: ('{"pages": 1}', ""))
+
+        with mock.patch.object(app, "parts_list", return_value=([], [], [], [])), mock.patch.object(app, "materials"), \
+                mock.patch.object(app, "sheets", return_value=[]), \
+                mock.patch.object(binder, "built_text", return_value=("", "")):
+            with mock.patch.object(binder.subprocess, "Popen", process):
+                app.report(str(self.folder / "a.pdf"), {}, "claude")
+            self.assertEqual(([(f["file"], f["what"]) for f in given["files"]], len(given["builds"])),
+                             ([("a.step", ""), ("cut", "Stock layout, 3 sheets")], 1))
+            with mock.patch.object(app, "pictured", side_effect=lambda *a: self.show(2, path) or []):
+                self.assertRaisesRegex(Exception, "model changed", app.report, str(self.folder / "b.pdf"), {}, "claude")
+
+    def test_tables_in_linear_time_and_record_times(self):
+        from binder import tables, valid_entry
+        start = time.monotonic()
+        tables("a|b\n" + "-|" * 100_000 + "x\n" + "a|b\n" + "-|\n" * 20_000)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(tables("| A |\n|---|\n| 1 |"), [(["a"], [{"a": "1"}])])
+        self.assertFalse(valid_entry({"kind": "request", "text": "x", "t": "noon"}))
+        self.assertTrue(valid_entry({"kind": "request", "text": "x", "t": time.time() * 1000}))
+
+    def test_a_report_process_ends_with_its_children(self):
+        from binder import end_tree
+        sleep = "import time; time.sleep(60)"
+        parent = subprocess.Popen(
+            [sys.executable, "-c", f"import subprocess, sys; subprocess.run([sys.executable, '-c', {sleep!r}])"],
+            stdout=subprocess.PIPE, start_new_session=True)
+        time.sleep(1)
+        start = time.monotonic()
+        end_tree(parent)
+        parent.communicate(timeout=30)  # the child holds the pipe: this ends only once both have
+        self.assertLess(time.monotonic() - start, 30)
 
 
 def scale(count=1500):

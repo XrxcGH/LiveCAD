@@ -1,0 +1,952 @@
+# /// script
+# requires-python = ">=3.12,<3.15"
+# dependencies = ["reportlab==5.2.*"]
+# ///
+"""One project's JSON as one PDF, a business summary and a technical binder: uv run --script report.py IN.json OUT.pdf.
+
+It knows nothing of CAD. Nothing is made up: what the JSON does not say prints as not recorded.
+"""
+import functools
+import html
+import json
+import math
+import os
+import re
+import secrets
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import reportlab
+from PIL import Image as Pillow
+from reportlab import rl_config
+from reportlab.graphics.shapes import Drawing, Rect
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, letter
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import (BaseDocTemplate, CondPageBreak, Frame, Image, KeepTogether, LongTable,
+                                NextPageTemplate, PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle)
+from reportlab.platypus.tableofcontents import IndexingFlowable, TableOfContents
+
+ACCENT = colors.HexColor("#1f4e79")
+RULE = colors.HexColor("#c9c9c9")
+HEAD = colors.HexColor("#eef1f4")
+GRAY = colors.HexColor("#555555")
+MARGIN = 20 * mm
+NONE = "Not recorded"
+PIECE = 450  # points: the most one table cell holds; a page's frame has over 670
+
+WINDOWS, MAC, LINUX = "C:/Windows/Fonts/", "/System/Library/Fonts/Supplemental/", "/usr/share/fonts/"
+TEXT_FONTS = [  # regular, bold
+    (WINDOWS + "segoeui.ttf", WINDOWS + "seguisb.ttf"),
+    (MAC + "Arial.ttf", MAC + "Arial Bold.ttf"),
+    (LINUX + "truetype/dejavu/DejaVuSans.ttf", LINUX + "truetype/dejavu/DejaVuSans-Bold.ttf"),
+    (LINUX + "truetype/noto/NotoSans-Regular.ttf", LINUX + "truetype/noto/NotoSans-Bold.ttf"),
+    (LINUX + "truetype/liberation/LiberationSans-Regular.ttf", LINUX + "truetype/liberation/LiberationSans-Bold.ttf"),
+    tuple(str(Path(reportlab.__file__).parent / "fonts" / name) for name in ("Vera.ttf", "VeraBd.ttf")),
+]
+# For characters the text font lacks. Fonts with PostScript outlines (some Noto CJK, PingFang) fail to load and are skipped.
+MORE_FONTS = [WINDOWS + "msyh.ttc", WINDOWS + "seguisym.ttf", WINDOWS + "malgun.ttf", "/System/Library/Fonts/PingFang.ttc",
+              MAC + "Arial Unicode.ttf", LINUX + "opentype/noto/NotoSansCJK-Regular.ttc",
+              LINUX + "truetype/droid/DroidSansFallbackFull.ttf", LINUX + "truetype/dejavu/DejaVuSans.ttf"]
+
+
+def load(name, path):
+    try:
+        pdfmetrics.registerFont(TTFont(name, path))
+        return name
+    except Exception:  # not there, or a kind reportlab cannot embed
+        return None
+
+
+def text_fonts():
+    for regular, bold in TEXT_FONTS:
+        if load("R", regular) and load("B", bold):
+            pdfmetrics.registerFontFamily("R", normal="R", bold="B", italic="R", boldItalic="B")
+            return
+    raise OSError("no font could be loaded")
+
+
+@functools.cache
+def more_fonts():
+    return [name for n, path in enumerate(MORE_FONTS) if (name := load(f"F{n}", path))]
+
+
+@functools.cache
+def cid(name):
+    pdfmetrics.registerFont(UnicodeCIDFont(name))
+    return name
+
+
+@functools.cache
+def font_for(char):
+    """The name of a fallback font for a character, or None for the text font."""
+    code = ord(char)
+    if code < 0x250 or code in pdfmetrics.getFont("R").face.charToGlyph:
+        return None
+    for name in more_fonts():
+        if code in pdfmetrics.getFont(name).face.charToGlyph:
+            return name
+    if 0xAC00 <= code <= 0xD7AF:
+        return cid("HYSMyeongJo-Medium")
+    if 0x3040 <= code <= 0x30FF:
+        return cid("HeiseiMin-W3")
+    return cid("STSong-Light") if code >= 0x2E80 else None
+
+
+def clean(text):
+    text = str(text).replace("\r\n", "\n").replace("\t", "    ")
+    return re.sub("[\x00-\x09\x0b-\x1f\x7f-\x9f\ud800-\udfff\ufffe\uffff]", "", text)
+
+
+def markup(text):
+    """Any text as reportlab markup: escaped, its spaces kept, and in fonts that have its characters."""
+    out, run, font = [], [], None
+
+    def close():
+        part = re.sub("(?<= ) ", "\xa0", html.escape("".join(run), quote=False))
+        out.append(f'<font name="{font}">{part}</font>' if font else part)
+        run.clear()
+
+    for char in clean(text):
+        wanted = font_for(char)
+        if wanted != font:
+            close()
+            font = wanted
+        run.append(char)
+    close()
+    return "".join(out).replace("\n", "<br/>")
+
+
+def linked(address):
+    """An address as a link when it is a web address, else as plain text."""
+    text = clean(address)
+    if not re.match(r"https?://[^\s]+$", text, re.I):
+        return markup(text)
+    return f'<a href="{html.escape(text)}" color="#1f4e79">{markup(text)}</a>'
+
+
+def style(name, size=10, leading=14, **more):
+    return ParagraphStyle(name, fontName=more.pop("font", "R"), fontSize=size, leading=leading,
+                          allowWidows=0, allowOrphans=0, **more)
+
+
+BODY = style("body", spaceAfter=6)
+LINE = style("line")
+SMALL = style("small", 8.5, 11, textColor=GRAY, spaceAfter=10)
+CELL = style("cell", 9, 12)
+CELL_R = style("cell-right", 9, 12, alignment=2)
+TH = style("th", 9, 12, font="B")
+TH_R = style("th-right", 9, 12, font="B", alignment=2)
+BULLET = style("bullet", leftIndent=12, bulletIndent=2, spaceAfter=3)
+PART = style("part", 18, 24, font="B", textColor=ACCENT, spaceAfter=10)
+H1 = style("h1", 13, 18, font="B", textColor=ACCENT, spaceBefore=14, spaceAfter=6)
+H2 = style("h2", 10.5, 14, font="B", spaceBefore=8, spaceAfter=4)
+
+
+def P(text, look=BODY):
+    return Paragraph(markup(text), look)
+
+
+def said(value):
+    return NONE if value is None or value == "" else str(value)
+
+
+def known(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def num(value, places=None):
+    """A number with its thousands marked. With no places, up to two and no trailing zeros."""
+    if not known(value):
+        return said(value) if isinstance(value, str) else NONE
+    digits = 2 if places is None else places
+    if value and not round(value, digits):
+        return f"{value:.3g}"  # small, never shown as zero
+    text = f"{value:,.{digits}f}"
+    return text.rstrip("0").rstrip(".") if places is None and "." in text else text
+
+
+def unit(value, name, places=None):
+    return f"{num(value, places)} {name}" if known(value) else NONE
+
+
+def mass(grams):
+    if known(grams) and abs(grams) >= 1000:
+        return unit(grams / 1000, "kg")
+    return unit(grams, "g")
+
+
+def size(values, units):
+    if not values or not all(known(v) for v in values):
+        return NONE
+    return " × ".join(num(v) for v in values) + (" in" if units == "inch" else " mm")
+
+
+def duration(seconds):
+    if not known(seconds):
+        return NONE
+    if seconds < 60:
+        return unit(seconds, "s")
+    minutes = round(seconds / 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:,} h {minutes} min" if hours else f"{minutes} min"
+
+
+def zone(data):
+    """The person's time zone when the JSON gives it, never this computer's: every computer makes the same report."""
+    offset = data.get("utc_offset")
+    if not known(offset) or abs(offset) >= 1440:
+        return timezone.utc, "UTC"
+    hours, minutes = divmod(int(abs(offset)), 60)
+    name = f"UTC{'-' if offset < 0 else '+'}{hours}" + (f":{minutes:02}" if minutes else "")
+    return timezone(timedelta(minutes=int(offset))), name
+
+
+def when(stamp, where):
+    try:
+        return datetime.fromtimestamp(stamp, where).strftime("%Y-%m-%d %H:%M") if known(stamp) else NONE
+    except (OverflowError, OSError, ValueError):
+        return NONE
+
+
+def total(values):
+    """The sum, or None when any part of it is missing."""
+    values = list(values)
+    return sum(values) if values and all(known(v) for v in values) else None
+
+
+def items(data, key):
+    return [x for x in data.get(key) or [] if x is not None]
+
+
+def cell_of(text, width, right):
+    """Text that fits on one line in the text font stays a string: a tenth of the work of a paragraph."""
+    text = clean(text)
+    if "\n" not in text and not any(map(font_for, text)) and pdfmetrics.stringWidth(text, "R", CELL.fontSize) <= width:
+        return text
+    return P(text, CELL_R if right else CELL)
+
+
+def pieces(cell, width):
+    """A cell as one or more, none taller than PIECE."""
+    if isinstance(cell, (str, Drawing)):
+        return [cell]
+    out, used, queue = [[]], 0, list(cell) if isinstance(cell, list) else [cell]
+    while queue:
+        flowable = queue.pop(0)
+        tall = flowable.wrap(width, 1e6)[1]
+        if used + tall <= PIECE:
+            out[-1].append(flowable)
+            used += tall
+            continue
+        parts = flowable.split(width, PIECE - used)
+        if len(parts) == 2:
+            out[-1].append(parts[0])
+            queue.insert(0, parts[1])
+        elif out[-1]:
+            queue.insert(0, flowable)
+        else:
+            out[-1].append(flowable)  # nothing to split it by
+            continue
+        out.append([])
+        used = 0
+    return out
+
+
+def cut_rows(rows, widths):
+    """Rows none of which is taller than a page, and which of them come from a tall row. A tall row is cut here into
+    several: reportlab's own splitting inside a row draws below the page with some fonts."""
+    out, cut = [], []
+    for row in rows:
+        columns = [pieces(cell, width - 8) for cell, width in zip(row, widths)]
+        most = max(map(len, columns))
+        if most > 1:
+            cut += range(len(out), len(out) + most)
+        out += [[column[n] if n < len(column) else "" for column in columns] for n in range(most)]
+    return out, cut
+
+
+def table(width, columns, rows):
+    """columns are (heading, weight, is a number); a cell is text or a flowable. The head repeats on each page."""
+    whole = sum(weight for _, weight, _ in columns)
+    widths = [width * weight / whole for _, weight, _ in columns]
+    cells = [[P(head, TH_R if right else TH) for head, _, right in columns]]
+    for row in rows:
+        cells.append([cell_of(cell, widths[n] - 8, columns[n][2]) if isinstance(cell, str) else cell
+                      for n, cell in enumerate(row)])
+    cells, cut = cut_rows(cells, widths)
+    # Given once, or reportlab measures every row left at every page break: minutes for 2,000 parts.
+    heights = [max(CELL.leading if isinstance(cell, str) else height(cell if isinstance(cell, list) else [cell], w - 8)
+                   for cell, w in zip(row, widths)) + 8 for row in cells]
+    out = LongTable(cells, colWidths=widths, rowHeights=heights, repeatRows=1, spaceAfter=10)
+    out.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("FONT", (0, 1), (-1, -1), "R", CELL.fontSize, CELL.leading),
+        *(("ALIGN", (n, 1), (n, -1), "RIGHT") for n, (_, _, right) in enumerate(columns) if right),
+        ("BACKGROUND", (0, 0), (-1, 0), HEAD),
+        ("LINEBELOW", (0, 0), (-1, -1), 0.5, RULE),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        *(("VALIGN", (0, n), (-1, n), "TOP") for n in cut),
+    ]))
+    return out
+
+
+def height(flowables, width):
+    return sum(f.wrap(width, 1e6)[1] + f.getSpaceBefore() + f.getSpaceAfter() for f in flowables)
+
+
+def block(heading, flowables, width):
+    """A short block stays whole."""
+    whole = [heading, *flowables]
+    if len(flowables) < 12 and height(whole, width) < 230:
+        return [KeepTogether(whole)]
+    return whole
+
+
+def start_height(flowable, width):
+    """How much room a flowable needs to begin on a page."""
+    if isinstance(flowable, KeepTogether):
+        return height(flowable._content, width)
+    if isinstance(flowable, Table):
+        flowable.wrap(width, 1e6)
+        return sum(flowable._rowHeights[:flowable.repeatRows + 1])
+    whole = height([flowable], width)
+    return min(whole, 48) if isinstance(flowable, Paragraph) else whole
+
+
+def keep_headings(story, width, tall):
+    """A new page before any heading that would be left alone at the foot of one."""
+    out, heads = [], []
+    for flowable in story:
+        if hasattr(flowable, "entry"):
+            heads.append(flowable)
+            continue
+        if heads:
+            need = height(heads, width) + start_height(flowable, width) + 8
+            out += [CondPageBreak(min(need, tall - 1)), *heads]
+            heads = []
+        out.append(flowable)
+    return out + heads
+
+
+def heading(text, look, level=None):
+    out = P(text, look)
+    out.entry = None if level is None else (level, text)  # every heading has one: keep_headings looks for it
+    return out
+
+
+def bullets(lines):
+    return [Paragraph(line, BULLET, bulletText="•") for line in lines]
+
+
+def picture(path, width, tall):
+    """The picture fitted into a box, or None when it is missing or damaged."""
+    path = str(path or "")
+    if path.startswith(("\\\\", "//")) or not os.path.isfile(path):  # a share would be the network
+        return None
+    try:
+        with Pillow.open(path, formats=["PNG", "JPEG"]) as image:
+            image.load()
+            w, h = image.size
+        scale = min(width / w, tall / h)
+        return Image(path, w * scale, h * scale, mask="auto")
+    except Exception:  # any damage: the report goes on without it
+        return None
+
+
+def missing(path):
+    return f"Picture missing or damaged, left out: {Path(str(path)).name}"
+
+
+def cover(data, width, tall):
+    build = data.get("build")
+    lines = [P(said(data.get("title")), style("title", 26, 32, font="B", textColor=ACCENT, spaceAfter=4)),
+             P(said(data.get("number")), style("number", 13, 18, spaceAfter=12)),
+             P("Business summary and technical binder", style("kind", 13, 18, spaceAfter=12)),
+             P(f"Date: {said(data.get('date'))}", LINE), P(f"Build: {said(build)}", LINE)]
+    for key, label in (("prepared_for", "Prepared for"), ("prepared_by", "Prepared by")):
+        if data.get(key):
+            lines.append(P(f"{label}: {data[key]}", LINE))
+    open_count = len(items(data.get("summary") or {}, "open"))
+    if open_count:
+        lines += [Spacer(0, 8), P(f"Open questions: {open_count}", style("open", font="B"))]
+    path = data.get("cover")
+    if not path:
+        return [Spacer(0, tall * 0.2), *lines]
+    room = tall - height(lines, width) - 36
+    image = picture(path, width, max(room, 72))
+    return [image or P(missing(path), SMALL), Spacer(0, 24), *lines]
+
+
+def requirement_counts(requirements):
+    met = sum(r.get("result") == "met" for r in requirements)
+    failed = sum(r.get("result") == "not met" for r in requirements)
+    return f"Met: {met}. Not met: {failed}. Not checked: {len(requirements) - met - failed}."
+
+
+def findings(checks):
+    if not checks or checks.get("error"):
+        return NONE
+    count = len(items(checks, "overlaps")) + len(items(checks, "motion")) + len(items(checks, "loose"))
+    count += sum(len(items(m, "findings")) for m in items(checks, "making"))
+    count += sum(s.get("ok") is False for s in items(checks, "strength"))
+    return f"{count:,}"
+
+
+def token_total(data):
+    keys = ("input", "output", "cache_read", "cache_write")
+    return total(row.get(key) for row in items(data, "tokens") for key in keys)
+
+
+def summary_lists(data):
+    """The lists of the business summary, as (heading, lines of markup, where the rest is)."""
+    s = data.get("summary") or {}
+    unmet = [markup(f"{said(r.get('result') or 'not checked').capitalize()}: {said(r.get('requirement'))} "
+                    f"({said(r.get('value'))})")
+             for r in items(data, "requirements") if r.get("result") != "met"]
+    decisions = [f"{markup(said(d.get('what')))}. Why: {markup(said(d.get('why')))}".replace("..", ".")
+                 for d in items(s, "decisions")]
+    questions = [markup(f"Open: {x}") for x in items(s, "open")] + [markup(f"Risk: {x}") for x in items(s, "risks")]
+    return [("Requirements not met or not checked", unmet, "section 2"),
+            ("Decisions", decisions, "section 4"),
+            ("Open questions and risks", questions, "the appendix"),
+            ("Next steps", [markup(x) for x in items(s, "next")], "the appendix")]
+
+
+def business(data, width, limit):
+    s = data.get("summary") or {}
+    requests = items(data, "requests")
+    out = [heading("Purpose", H2), P(said(s.get("purpose")))]
+    if requests:
+        first = str(requests[0].get("text") or "")
+        cut = re.match(r"\s*(?:\S+\s+){0,59}\S+", first)
+        short = (cut.group() if cut else "")[:500]
+        more = "… The full request is in section 1." if len(short) < len(first.strip()) else ""
+        out += [P("The first request, in the words used:", style("lead", spaceAfter=2)),
+                Paragraph(f"“{markup(short)}{'' if more else '”'}{markup(more)}",
+                          style("quote", leftIndent=12, spaceAfter=6))]
+    out += [heading("Result", H2), P(said(s.get("result")))]
+
+    model, requirements = data.get("summary_of_model") or {}, items(data, "requirements")
+    figures = [("Parts", num(model.get("parts"))), ("Mass", mass(model.get("mass"))),
+               ("Size", size(model.get("size"), data.get("units"))),
+               ("Check findings", findings(data.get("checks"))),
+               ("Time worked", duration(total(t.get("seconds") for t in items(data, "time")))),
+               ("Tokens", num(token_total(data)))]
+    out += [Spacer(0, 6), table(width, [(name, w, False) for (name, _), w in zip(figures, (12, 12, 20, 11, 13, 12))],
+                                [[value for _, value in figures]])]
+    if known(model.get("missing_mass")) and model["missing_mass"]:
+        out.append(P(f"Parts with no mass, not in the total: {num(model['missing_mass'])}.", SMALL))
+
+    lists = summary_lists(data)
+    for number, (name, lines, place) in enumerate(lists):
+        if number == 0:
+            head = [heading("Requirements at a glance", H2),
+                    P(requirement_counts(requirements) if requirements else "No requirements were recorded.")]
+            out += head
+            if not lines:
+                continue
+        shown = lines[:limit]
+        if len(lines) > len(shown):
+            shown.append(markup(f"{len(lines) - len(shown):,} more in {place}."))
+        body = bullets(shown) or [P(NONE + ".")]
+        out += body if number == 0 else [heading(name, H2), *body]
+    return out
+
+
+def fitted_business(data, width, tall):
+    """Two pages at most: long lists are shortened, and what they leave out is printed further on."""
+    for limit in (None, 14, 9, 6, 4, 2, 1):
+        out = business(data, width, limit)
+        if height(out, width) < 2 * tall - 100:
+            break
+    return out, limit
+
+
+def at(stamp, where, label):
+    time = when(stamp, where)
+    return "time not recorded" if time == NONE else f"{time} {label}"
+
+
+def requests_section(data, width):
+    where, label = zone(data)
+    out = []
+    for n, r in enumerate(items(data, "requests"), 1):
+        lines = [P(line, LINE) if line.strip() else Spacer(0, 7) for line in clean(r.get("text") or NONE).split("\n")]
+        out += block(heading(f"Request {n}, {at(r.get('time'), where, label)}", H2), lines, width)
+    if not out:
+        out = [P("No request was recorded.")]
+    asked = items(data, "questions")
+    if asked:
+        out.append(heading("Questions and answers", H2))
+    for n, q in enumerate(asked, 1):
+        answer = q.get("answer")
+        out.append(KeepTogether([P(f"Question {n}, {at(q.get('time'), where, label)}: {said(q.get('question'))}", LINE),
+                                 P(f"Answer: {answer}" if answer is not None else "Not answered.",
+                                   style("answer", leftIndent=12, spaceAfter=8))]))
+    return out
+
+
+def requirements_section(data, width):
+    rows = [[str(n), *(said(r.get(k)) for k in ("requirement", "value", "source", "check", "result"))]
+            for n, r in enumerate(items(data, "requirements"), 1)]
+    if not rows:
+        return [P("No requirements were recorded.")]
+    return [table(width, [("No.", 8, True), ("Requirement", 44, False), ("Value", 27, False), ("Source", 28, False),
+                          ("How checked", 33, False), ("Result", 20, False)], rows)]
+
+
+def stacked(first, *rest):
+    """A cell of two lines, the second in gray; both are markup."""
+    return [Paragraph(first, CELL), *(Paragraph(x, style("under", 8, 10, textColor=GRAY)) for x in rest if x)]
+
+
+def research_section(data, width):
+    where, label = zone(data)
+    out = []
+    rows = [[stacked(markup(said(d.get("title"))), linked(d.get("address") or "")),
+             *(said(d.get(k)) for k in ("version", "place", "used_for"))] for d in items(data, "documents")]
+    out += block(heading("Documents used", H2), [
+        table(width, [("Title and address", 62, False), ("Version", 20, False), ("Place", 20, False),
+                      ("What was taken from it", 58, False)], rows) if rows else P("No documents were recorded.")], width)
+    rows = [[when(o.get("time"), where), said(o.get("how")), Paragraph(linked(said(o.get("what"))), CELL), said(o.get("by"))]
+            for o in items(data, "opened")]
+    out += block(heading("What was opened and searched", H2), [
+        table(width, [(f"Time ({label})", 28, False), ("How", 14, False), ("Address, words, or name", 98, False),
+                      ("By", 30, False)], rows) if rows else P("Nothing opened or searched was recorded.")], width)
+    return out
+
+
+def picture_grid(pictures, width, tall):
+    """Two pictures to a row, each with its caption close under it."""
+    cells = []
+    for p in pictures:
+        image = picture(p.get("file"), width / 2 - 8, tall * 0.27)
+        caption = str(p.get("caption") or "")
+        if not image:
+            caption = f"{caption}\n{missing(p.get('file') or 'no file named')}".strip()
+        under = Paragraph(markup(caption), style("caption", 8.5, 11, textColor=GRAY))
+        cells.append([image, Spacer(0, 3), under] if image else [under])
+    if len(cells) % 2:
+        cells.append("")
+    rows, _ = cut_rows([cells[n:n + 2] for n in range(0, len(cells), 2)], [width / 2] * 2)  # a caption can be long
+    out = Table(rows, colWidths=[width / 2] * 2, spaceAfter=6)
+    out.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+    ]))
+    return out
+
+
+def assembly_rows(assemblies):
+    """(level, name, parts, mass), with the copies of an assembly (the same name but for ~2) in one row."""
+    def key(a):
+        level = a.get("level") if known(a.get("level")) else 0
+        return level, re.sub(r"~\d+$", "", said(a.get("name")))
+
+    copied = {key(a) for a in assemblies if key(a)[1] != said(a.get("name"))}
+    groups = {}
+    for n, a in enumerate(assemblies):
+        groups.setdefault(key(a) if key(a) in copied else n, []).append(a)
+    for group in groups.values():
+        level, name = key(group[0])
+        if len(group) == 1:
+            yield level, said(group[0].get("name")), group[0].get("parts"), group[0].get("mass")
+        else:
+            yield (level, f"{name}, {len(group)} of these", total(a.get("parts") for a in group),
+                   total(a.get("mass") for a in group))
+
+
+def design_section(data, width, tall):
+    rows = []
+    for level, name, parts, grams in assembly_rows(items(data, "assemblies")):
+        indent = style("tree", 9, 12, leftIndent=12 * min(max(level, 0), 8))
+        rows.append([P(name, indent), num(parts), num(grams, 1)])
+    out = block(heading("Assembly tree", H2), [
+        table(width, [("Assembly", 110, False), ("Parts", 25, True), ("Mass (g)", 35, True)], rows)
+        if rows else P("No assemblies were recorded.")], width)
+    pictures = items(data, "pictures")
+    out += [heading("Pictures", H2),
+            picture_grid(pictures, width, tall) if pictures else P("No pictures were recorded.")]
+    lines = [f"<b>{markup(said(d.get('what')))}</b><br/>Why: {markup(said(d.get('why')))}"
+             for d in items(data.get("summary") or {}, "decisions")]
+    out += block(heading("Decisions in full", H2), bullets(lines) or [P("No decisions were recorded.")], width)
+    return out
+
+
+def numbered(name):
+    """A part's number and its name, when the name starts with a number such as GBX-101."""
+    found = re.match(r"([A-Za-z0-9]{1,8}(?:-[A-Za-z0-9]{1,8}){0,3}-\d{2,6})\s+(.+)", name, re.S)
+    return found.groups() if found else ("", name)
+
+
+def shared_widths(width, columns, rows):
+    """Columns are (heading, fixed width or None, is a number); those with None share the rest by what they hold."""
+    def wide(text, font="R"):
+        return pdfmetrics.stringWidth(clean(text), font, CELL.fontSize) + 9
+
+    floor, want = {}, {}
+    for n, (head, fixed, _) in enumerate(columns):
+        if fixed is None:
+            floor[n] = max(wide(word, "B") for word in head.split())
+            want[n] = max([floor[n], *(min(wide(row[n]), 250) for row in rows)])
+    columns = [(head, fixed and max([fixed, *(wide(word) for row in rows for word in str(row[n]).split())]), right)
+               for n, (head, fixed, right) in enumerate(columns)]
+    left = width - sum(fixed or 0 for _, fixed, _ in columns)
+    spare, more = left - sum(floor.values()), sum(want[n] - floor[n] for n in want)
+    out = []
+    for n, (head, fixed, right) in enumerate(columns):
+        if fixed is None:
+            fixed = floor[n] + spare * (want[n] - floor[n]) / more if more > spare else want[n] * left / sum(want.values())
+        out.append((head, fixed, right))
+    return out
+
+
+def parts_table(width, columns, rows, shown):
+    """rows hold plain text; shown makes the cells of one. A hyphen is explained under the table."""
+    numbers = [pdfmetrics.stringWidth(clean(row[0]), "R", CELL.fontSize) for row in rows]
+    columns[0] = ("Number", min(max([36, *numbers]) + 9, 90), False)
+    out = [table(width, shared_widths(width, columns, rows), [shown(row) for row in rows])]
+    if any("-" in row for row in rows):
+        out.append(P("A hyphen means that the model does not say.", SMALL))
+    return out
+
+
+def modeled(value, places=None):
+    """What the model says of a part, or a hyphen."""
+    if places is None:
+        return "-" if value is None or value == "" else str(value)
+    return num(value, places) if known(value) else "-"
+
+
+def parts_section(data, width):
+    units, rows, sizes = data.get("units"), [], []
+    for p in items(data, "make"):
+        number, name = numbered(said(p.get("name")))
+        each, count = p.get("mass"), p.get("quantity")
+        rows.append([number, name, num(count), modeled(p.get("process")), modeled(p.get("material")), modeled(each, 1),
+                     modeled(each * count if known(each) and known(count) else None, 1)])
+        sizes.append(size(p.get("size"), units) if p.get("size") else "")
+    under = iter(sizes)
+
+    def make_cells(row):
+        return [row[0], stacked(markup(row[1]), markup(next(under))), *row[2:]]
+
+    out = block(heading("To make", H2), parts_table(
+        width, [None, ("Name", None, False), ("Qty", 30, True), ("Process", None, False), ("Material", None, False),
+                ("Mass each (g)", 48, True), ("Mass total (g)", 48, True)], rows, make_cells)
+        if rows else [P("No parts to make were recorded.")], width)
+    rows = []
+    for p in items(data, "buy"):
+        number, name = numbered(said(p.get("name")))
+        each, count = p.get("mass"), p.get("quantity")
+        rows.append([number, name, num(count), modeled(p.get("material")),
+                     modeled(each * count if known(each) and known(count) else None, 1)])
+    out += block(heading("To buy", H2), parts_table(
+        width, [None, ("Name", None, False), ("Qty", 30, True), ("Material", None, False),
+                ("Mass total (g)", 48, True)], rows, list) if rows else [P("No bought parts were recorded.")], width)
+    rows = [[said(w.get("name")), said(w.get("gauge")), said(w.get("color")), num(w.get("length")),
+             said(w.get("from")), said(w.get("to"))] for w in items(data, "wires")]
+    out += block(heading("Wires", H2), [
+        table(width, [("Name", 36, False), ("Gauge", 20, False), ("Color", 18, False),
+                      (f"Length ({'in' if units == 'inch' else 'mm'})", 22, True), ("From", 37, False),
+                      ("To", 37, False)], rows) if rows else P("No wires were recorded.")], width)
+    return out
+
+
+def checks_section(data, width):
+    checks = data.get("checks")
+    if not checks:
+        return [P("No checks were recorded.")]
+    out = []
+    build, took = checks.get("build"), checks.get("seconds")
+    out.append(P(f"Checks ran on build {said(build)} and took {duration(took)}."))
+    if build is not None and build != data.get("build"):
+        out.append(P(f"The report is of build {said(data.get('build'))}: these results are of another build."))
+    if checks.get("error"):
+        out.append(P(f"The checks reported an error: {checks['error']}"))
+
+    fit = [P(f"Fits checked: {num(checks.get('fits'))}.")]
+    rows = [[said(o.get("a")), said(o.get("b")), num(o.get("count")), num(o.get("volume")), num(o.get("depth"))]
+            for o in items(checks, "overlaps")]
+    fit.append(table(width, [("Part", 55, False), ("Overlaps with", 55, False), ("Count", 16, True),
+                             ("Volume (mm³)", 25, True), ("Depth (mm)", 19, True)], rows)
+               if rows else P("No overlaps were reported."))
+    if items(checks, "motion"):
+        unit = lambda m: "°" if m.get("kind") == "hinge" else " mm"
+        fit.append(P("These collide while a joint moves and the others stand as built:"))
+        fit.append(table(width, [("Part", 50, False), ("Collides with", 50, False), ("Joint", 35, False), ("From", 17, True), ("To", 18, True)], [
+            [said(m.get("a")), said(m.get("b")), said(m.get("joint")), num(m.get("from")) + unit(m), num(m.get("to")) + unit(m)]
+            for m in items(checks, "motion")]))
+    loose = [markup(", ".join(map(str, g)) if isinstance(g, list) else str(g)) for g in items(checks, "loose")]
+    fit += [P("Loose parts:" if loose else "No loose parts were reported."), *bullets(loose)]
+    out += block(heading("Fit", H2), fit, width)
+
+    rows = [[said(m.get("name")), num(m.get("quantity")), said(m.get("process")),
+             "\n".join(map(str, items(m, "findings"))) or "None reported"] for m in items(checks, "making")]
+    out += block(heading("Making", H2), [
+        table(width, [("Part", 45, False), ("Qty", 12, True), ("Process", 30, False), ("Findings", 83, False)], rows)
+        if rows else P("No making findings were reported.")], width)
+
+    cases = items(checks, "strength")
+    rows, notes = [], []
+    for s in cases:
+        limit = f"\nlimit {num(s['limit'])}" if s.get("limit") is not None else ""
+        result = {True: "Passes", False: "Fails"}.get(s.get("ok"), NONE)
+        rows.append([said(s.get("name")), num(s.get("stress"), 1), num(s.get("yield")), num(s.get("safety"), 2),
+                     num(s.get("needs")), num(s.get("deflection")) + limit, result])
+        notes += [markup(f"{said(s.get('name'))}: {note}") for note in items(s, "notes")]
+    strength = [table(width, [("Part and load case", 50, False), ("Stress (MPa)", 20, True), ("Yield (MPa)", 20, True),
+                              ("Safety", 17, True), ("Needed", 17, True), ("Deflection (mm)", 26, True),
+                              ("Result", 20, False)], rows), *bullets(notes)] \
+        if rows else [P("No strength studies were recorded.")]
+    out += block(heading("Strength", H2), strength, width)
+
+    open_checks = sum(r.get("result") not in ("met", "not met") for r in items(data, "requirements"))
+    lines = [f"Strength was studied for the cases listed above ({len(cases):,}). Nothing else was studied for strength."
+             if cases else "No part was studied for strength."]
+    if open_checks:
+        lines.append(f"Requirements not checked: {open_checks:,} (see section 2).")
+    lacking = (data.get("summary_of_model") or {}).get("missing_mass")
+    if lacking:
+        lines.append(f"Parts with no recorded mass: {num(lacking)}.")
+    out += block(heading("What is not covered", H2), bullets(lines), width)
+    return out
+
+
+def files_section(data, width):
+    rows = [[said(f.get("file")), said(f.get("what"))] for f in items(data, "files")]
+    if not rows:
+        return [P("No exported files were recorded.")]
+    return [table(width, [("File", 80, False), ("What it is", 90, False)], rows)]
+
+
+def plan_share(data, width):
+    plan = data.get("plan") or {}
+    name, windows = plan.get("name"), items(plan, "windows")
+    if not windows:
+        return [P("The share of the plan was not measured.")]
+    # Multiples of Pro as Anthropic published them on 2026-12-31. Ultra has no five-hour limit once verified.
+    times = {"five_hour": {"pro": 1, "max": 5}, "seven_day": {"pro": 1, "max": 5, "ultra": 10}}
+    label = {"five_hour": "Five-hour window", "seven_day": "Seven-day window"}
+    rows = []
+    for w in windows:
+        kind, used = w.get("kind"), w.get("used")
+        of = times.get(kind, {})
+        row = [label.get(kind, said(kind)), unit(used, "points")]
+        for other in ("pro", "max", "ultra"):
+            if name == other:
+                row.append(unit(used, "%"))
+            elif name in of and other in of and known(used):
+                row.append(unit(used * of[name] / of[other], "%"))
+            elif kind == "five_hour" and other == "ultra" and name in of:
+                row.append("No five-hour limit once verified")
+            else:
+                row.append("Not known")
+        rows.append(row)
+    return [P(f"Plan: {name.capitalize() if isinstance(name, str) else NONE}. The points used are measured in the "
+              "person's own window, from the first to the last turn of the project, waiting time between turns "
+              "included. Other sessions of the same account count in them."),
+            table(width, [("Window", 38, False), ("Measured", 30, True), ("On Pro", 32, True), ("On Max", 32, True),
+                          ("On Ultra", 38, True)], rows),
+            P("The other plans are figured from Anthropic's published multiples of Pro, read on 2026-12-31: Max is "
+              "5 times Pro in each five-hour window and each week; Ultra is 10 times Pro each week and has no "
+              "five-hour limit once verified. Anthropic publishes no number of tokens for a window.", SMALL)]
+
+
+def record_section(data, width):
+    times = items(data, "time")
+    worked = total(t.get("seconds") for t in times)
+    longest = max([t["seconds"] for t in times if known(t.get("seconds"))], default=0)
+    rows = []
+    for t in times:
+        seconds = t.get("seconds")
+        bar = Drawing(width * 70 / 170 - 8, 4)
+        if longest and known(seconds):
+            bar.add(Rect(0, 0, bar.width * max(seconds, 0) / longest, 4, fillColor=ACCENT, strokeColor=None))
+        rows.append([said(t.get("category")), duration(seconds), bar])
+    if rows:
+        rows.append([P("Working time", TH), P(duration(worked), TH_R), ""])
+    rows.append(["Waiting for the person", duration(data.get("waiting")), ""])
+    out = block(heading("Time by category", H2), [
+        table(width, [("Category", 68, False), ("Time", 32, True), ("", 70, False)], rows)], width)
+
+    keys = ("input", "output", "cache_read", "cache_write")
+    tokens = items(data, "tokens")
+    rows = [[said(m.get("model")), *(num(m.get(k)) for k in keys), num(total(m.get(k) for k in keys))] for m in tokens]
+    if rows:
+        rows.append([P("Total", TH), *(P(num(total(m.get(k) for m in tokens)), TH_R) for k in keys),
+                     P(num(token_total(data)), TH_R)])
+    used = [table(width, [("Model", 45, False), ("Input", 23, True), ("Output", 23, True), ("Cache read", 27, True),
+                          ("Cache write", 25, True), ("Total", 27, True)], rows)
+            if rows else P("No token counts were recorded.")]
+    out += block(heading("Tokens by model", H2), used, width)
+    rows = [[said(t.get("category")), num(t.get("tokens"))] for t in times]
+    out += block(heading("Tokens by category", H2), [
+        table(width, [("Category", 120, False), ("Tokens", 50, True)], rows)
+        if rows else P("No categories were recorded.")], width)
+    out += block(heading("Share of the plan", H2), plan_share(data, width), width)
+    where, label = zone(data)
+    rows = [[said(b.get("id")), when(b.get("time"), where), num(b.get("seconds")), num(b.get("parts")),
+             num(b.get("mass"), 1), said(b.get("change"))] for b in items(data, "builds")]
+    out += block(heading("Builds", H2), [
+        table(width, [("Build", 14, True), (f"Time ({label})", 30, False), ("Seconds", 18, True), ("Parts", 15, True),
+                      ("Mass (g)", 22, True), ("What changed", 71, False)], rows)
+        if rows else P("No builds were recorded.")], width)
+    return out
+
+
+class Total(IndexingFlowable):
+    """Asks for passes until the page count that the footer prints is the real one, then for the last one."""
+    pages = shown = 0
+    last = False  # only this pass draws the engineering drawings, they take the most time
+
+    def wrap(self, width, available):
+        return 0, 0
+
+    def draw(self):
+        pass
+
+    def isSatisfied(self):
+        done, self.last = self.last, self.last or self.shown == self.pages
+        return done and self.shown == self.pages
+
+
+def one_line(text, look, width):
+    """The running head: the only place where text is shortened, for it is in full on the cover."""
+    text = " ".join(clean(text).split())
+    line, keep = P(text, look), min(len(text), 200)
+    while line.wrap(width, 100)[1] > look.leading or (keep < len(text) and "…" not in line.text):
+        line = P(text[:keep].rstrip() + "…", look)
+        keep = int(keep * 0.9)
+    line.wrap(width, 100)
+    return line
+
+
+def drawings_section(data, doc, count):
+    """The engineering drawings, each on a page of its own size. The answer is what goes into the story."""
+    from drawing import check, draw_sheet  # it takes its fonts from here
+
+    sheets = json.loads(Path(data["drawings"]).read_bytes()) if data.get("drawings") else []
+    if not sheets:
+        return []
+    story = [PageBreak(), heading("Engineering drawings", H1, 0),
+             P(f"{len(sheets)} {'sheet follows' if len(sheets) == 1 else 'sheets follow'}, each at its own paper size. "
+               "Where a sheet says that something is not stated, nobody has decided it yet.")]
+    for n, sheet in enumerate(sheets):
+        check(sheet)
+        size = sheet["width"] * mm, sheet["height"] * mm
+
+        def put(canvas, doc, sheet=sheet):
+            if count.last:
+                draw_sheet(canvas, sheet)
+
+        doc.addPageTemplates(PageTemplate(f"sheet {n}", [Frame(0, 0, *size, 0, 0, 0, 0)], onPage=put, pagesize=size))
+        title = Spacer(1, 1)
+        title.sheet = f"{sheet.get('title') or 'Drawing'}, sheet {n + 1}"
+        story += [NextPageTemplate(f"sheet {n}"), PageBreak(), title]
+    return story
+
+
+def report(data, path):
+    text_fonts()
+    paper = str(data.get("paper") or ("letter" if data.get("units") == "inch" else "a4")).lower()
+    page = letter if paper == "letter" else A4
+    width, tall = page[0] - 2 * MARGIN, page[1] - 2 * MARGIN
+    title = said(data.get("title"))
+    count = Total()
+
+    head_left = one_line(title, SMALL, width * 0.7)
+    head_right = one_line(said(data.get("number")), style("head", 8.5, 11, textColor=GRAY, alignment=2), width * 0.28)
+    foot = f"Build {said(data.get('build'))}, {said(data.get('date'))}"
+    foot_left = one_line(foot, SMALL, width * 0.7)
+
+    def furniture(canvas, doc):
+        canvas.saveState()
+        head_left.drawOn(canvas, MARGIN, page[1] - 14 * mm)
+        head_right.drawOn(canvas, page[0] - MARGIN - head_right.width, page[1] - 14 * mm)
+        canvas.setStrokeColor(RULE)
+        canvas.setLineWidth(0.5)
+        canvas.line(MARGIN, page[1] - 15.5 * mm, page[0] - MARGIN, page[1] - 15.5 * mm)
+        foot_left.drawOn(canvas, MARGIN, 10 * mm)
+        number = P(f"Page {doc.page} of {count.pages}", style("folio", 8.5, 11, textColor=GRAY, alignment=2))
+        number.wrap(width * 0.28, 20)
+        number.drawOn(canvas, page[0] - MARGIN - width * 0.28, 10 * mm)
+        canvas.restoreState()
+
+    temporary = Path(path).with_name(f".{secrets.token_hex(8)}.part")
+    doc = BaseDocTemplate(str(temporary), pagesize=page, title=clean(title),
+                          subject="Business summary and technical binder",
+                          author=clean(data.get("prepared_by") or ""), creator="LiveCAD", lang="en-US", invariant=1)
+    frame = Frame(MARGIN, MARGIN, width, tall, 0, 0, 0, 0)
+    doc.addPageTemplates([PageTemplate("cover", [frame]), PageTemplate("body", [frame], onPage=furniture)])
+
+    def mark(flowable):
+        if name := getattr(flowable, "sheet", None):
+            key = f"sheet-{doc.page}"
+            doc.canv.bookmarkPage(key)
+            doc.canv.addOutlineEntry(clean(name), key, 1)
+        entry = getattr(flowable, "entry", None)
+        if entry:
+            level, text = entry
+            key = re.sub(r"\W", "-", text)
+            doc.canv.bookmarkPage(key, fit="XYZ", left=0, top=doc.frame._y + flowable.height + 20)
+            doc.canv.addOutlineEntry(text, key, level)
+            doc.notify("TOCEntry", (level, markup(text), doc.page, key))
+
+    doc.afterFlowable = mark
+    count.afterBuild = lambda: (setattr(count, "shown", count.pages), setattr(count, "pages", doc.page))
+
+    contents = TableOfContents(dotsMinLevel=0)
+    contents.levelStyles = [style("toc0", 11, 16, font="B", spaceBefore=10),
+                            style("toc1", leftIndent=16, spaceBefore=3)]
+    summary, limit = fitted_business(data, width, tall)
+    story = [*cover(data, width, tall), count, NextPageTemplate("body"), PageBreak(),
+             P("Contents", PART), contents, PageBreak(),
+             heading("Part A: Business summary", PART, 0), *summary, PageBreak(),
+             heading("Part B: Technical binder", PART, 0)]
+    sections = [("Request", requests_section(data, width)),
+                ("Requirements", requirements_section(data, width)),
+                ("Research and sources", research_section(data, width)),
+                ("Design", design_section(data, width, tall)),
+                ("Parts and materials", parts_section(data, width)),
+                ("Checks", checks_section(data, width)),
+                ("Files", files_section(data, width)),
+                ("Project record", record_section(data, width))]
+    for n, (name, body) in enumerate(sections, 1):
+        story += [heading(f"{n} {name}", H1, 1), *body]
+    story += [heading("Appendix: how the numbers were made", H1, 0)]
+    story += [P(x) for x in items(data, "method")] or [P("No method was recorded.")]
+    for name, lines, place in summary_lists(data):
+        if place == "the appendix" and limit and len(lines) > limit:
+            story += block(heading(f"{name} in full", H2), bullets(lines), width)
+    story += drawings_section(data, doc, count)
+    try:
+        doc.multiBuild(keep_headings(story, width, tall))
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return doc.page
+
+
+def main(argv):
+    try:
+        source, target = argv
+        data = json.loads(Path(source).read_text(encoding="utf-8-sig"))
+        rl_config.invariant = 1
+        print(json.dumps({"pages": report(data, target)}))
+    except Exception as e:
+        print(json.dumps({"error": f"{type(e).__name__}: {e}"[:500]}))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

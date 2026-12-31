@@ -1,6 +1,6 @@
 /* Rows, tables, menus, and dialogs. 12 px from an edge to what is in it; 12 above a heading and 6 below; 6 between fields. */
 .small { font-size: var(--small); line-height: 16px; color: var(--quiet); }
-.node .title > :empty { display: none; }
+.node .title :empty { display: none; }
 .none { padding: 12px; color: var(--quiet); }
 .u { color: var(--quiet); }
 .vlist { position: relative; }
@@ -28,7 +28,8 @@
 .node .mark .icon { width: 18px; height: 18px; }
 .node .mark[style*="--part"] .i-t { fill: var(--part); }
 .node .title { flex: 0 1 auto; min-width: 0; display: flex; flex-wrap: wrap; column-gap: 7px; height: 26px; line-height: 26px; overflow: hidden; }
-.node .name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.node .who { display: flex; max-width: 100%; gap: 7px; }
+.node .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Without room beside the name it wraps out of sight. */
 .node :is(.count, .number) { color: var(--quiet); font-size: var(--small); font-weight: 400; white-space: nowrap; }
 .node .meta { flex: 1 1 0; min-width: 0; margin: 0 6px 0 8px; color: var(--quiet); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -209,3 +210,16 @@ summary { cursor: pointer; }
 .materials small::first-letter { text-transform: uppercase; }
 .materials button:hover { background: var(--hover); }
 .materials [aria-selected=true] { background: var(--row) !important; } .materials [aria-selected=true] small { color: var(--ink); }
+
+/* Motion */
+.joint { display: grid; grid-template-columns: minmax(0, 1fr) 72px auto auto; align-items: center; gap: 4px 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.joint b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.joint input[type=number] { width: 100%; text-align: right; }
+.joint .quiet, .joint-ends { color: var(--quiet); }
+.joint input[type=range], .joint-ends { grid-column: 1 / -1; }
+.joint-ends { display: flex; justify-content: space-between; gap: 8px; font-size: var(--small); line-height: 16px; font-variant-numeric: tabular-nums; }
+.joint-ends span { overflow-wrap: anywhere; }
+.joint .clock { grid-column: 2 / 4; font-variant-numeric: tabular-nums; text-align: right; }
+.run-facts { grid-column: 1 / -1; }
+.joints + .buttons, .joints-none { padding: 10px 12px; }
+.joints-none { color: var(--quiet); }

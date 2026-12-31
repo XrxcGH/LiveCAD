@@ -1,7 +1,27 @@
-"""How much memory a process uses. Standard library only: the server and its workers both ask."""
+"""How much memory a process uses, and how much is left. Standard library only: the server and its workers both ask."""
+import math
 import os
 import subprocess
 import sys
+
+
+def left():
+    """Bytes that programs can still reserve; endless where that cannot be told, such as on macOS."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class Status(ctypes.Structure):
+                _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+                    (n, ctypes.c_ulonglong) for n in ("total", "free", "most", "reservable", "a", "b", "c")]
+
+            status = Status(length=ctypes.sizeof(Status))
+            return status.reservable if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)) else math.inf
+        with open("/proc/meminfo") as f:
+            lines = dict(line.split(":") for line in f)
+        return 1024 * sum(int(lines[k].split()[0]) for k in ("MemAvailable", "SwapFree"))
+    except (OSError, ValueError, KeyError):
+        return math.inf
 
 
 def memory(pid=None):

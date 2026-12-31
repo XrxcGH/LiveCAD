@@ -1,13 +1,21 @@
 """Questions about a build: measure, run, export, compare."""
 import json
 import os
+import posixpath
 import re
 import secrets
+import shutil
+import tempfile
 import time
 from pathlib import Path
 
-from checks import EXPORTS, Bad, need
+from binder import parted
+from cad_processes import PROCESSES
+from checks import EXPORTS, FLAT, NAMED, Bad, need
 from history import compare, few
+
+PRINTED = 8000  # characters of what `run` printed that go into an answer
+
 
 def safe_name(text):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("._")[:80] or "part"
@@ -36,8 +44,11 @@ class Queries:
     def run(self, code, timeout):
         start = time.monotonic()
         log = self.data / f"run-{secrets.token_hex(8)}.txt"
-        job = {"job": "run", **self.shown(), "code": code, "log": str(log),
-               "folder": os.path.dirname(self.shown_path), "script": self.shown_path.lower().endswith(".py")}
+        with self.cond:
+            need(self.model, "no model is open")
+            path = self.shown_path or self.model["path"]  # a new project can already look things up
+            job = {"job": "run", "data": str(self.data), "build": self.build["shown"], "code": code, "log": str(log),
+                   "folder": os.path.dirname(path), "script": path.lower().endswith(".py")}
         try:
             reply = self.query(job, timeout)
             error, actions = reply["ran"], reply["actions"]
@@ -47,7 +58,11 @@ class Queries:
                 need(self.build["shown"] == job["build"] or not re.search(r"#(face|edge)\d", json.dumps(actions)),
                      "the model was rebuilt during this run, run it again")
                 for action in actions:
-                    if action[0] == "view":
+                    if action[0] == "say":
+                        need(action[1].strip(), "say something")
+                        self.say("say", action[1], "claude")
+                        self.touch()
+                    elif action[0] == "view":
                         self.set_view(action[1], "claude")
                     else:
                         self.set_look(action[1], action[2], "claude")
@@ -56,10 +71,13 @@ class Queries:
         try:
             with open(log, "rb") as f:
                 f.seek(max(0, os.path.getsize(log) - 80_000))
-                output = f.read().decode("utf-8", "replace").replace("\r\n", "\n")[-20_000:]
+                output = f.read().decode("utf-8", "replace").replace("\r\n", "\n")
             log.unlink()
         except OSError:
             output = ""
+        if (more := len(output) - PRINTED) > 0:
+            half = PRINTED // 2
+            output = f"{output[:half]}\n[{more:,} characters are left out here: print less, or write them to a file]\n{output[-half:]}"
         return {"output": output, "error": error, "seconds": round(time.monotonic() - start, 2)}
 
     def chosen(self, refs):
@@ -75,21 +93,58 @@ class Queries:
                 found.update(dict.fromkeys(under))
             return list(found)
 
-    def export(self, targets, own):
-        """Write [(path, format, refs)]. Each file appears whole, under its final name, or not at all."""
+    def drawing(self, refs):
+        """What a drawing of these parts says, apart from what is measured. Call with the lock held."""
+        make, buy, _, _ = self.parts_list(refs)
+        need(make, "a drawing needs a part that is made: these are bought or wires")
+        settings = self.shop().get("drawing", {})
+        usual = {k: v for k, v in settings.items() if k in ("tolerance", "finish")}
+        items = []
+        for row in make + buy:
+            part = self.parts[row["refs"][0][0]]
+            number, name = parted(row["name"])
+            items.append({**{k: row[k] for k in ("quantity", "material", "mass", "refs")}, "label": row["name"], "number": number,
+                          "name": name, "process": part.get("process") or "", "k": part.get("k"), "made": not row["bought"],
+                          "drawing": {**usual, **part.get("drawing", {})}})
+        whole = posixpath.commonpath(refs).split("/")[-1] or Path(self.shown_path).stem
+        number, name = parted(re.sub(r"~\d+$", "", whole))
+        return {"items": items, "options": {**settings, "number": number, "name": name, "date": time.strftime("%Y-%m-%d"), "drawing": usual}}
+
+    def sheets(self, path):
+        """Write the sheets of the whole model as JSON for drawing.py. The answer names what could not be drawn."""
         with self.cond:
-            colors = {r: v.get("color") or self.catalog["color"][v["material"]] for r, v in self.look().items()
-                      if ("color" in v or "material" in v) and "#" not in r}
-        job = {"job": "export", **self.shown(), "log": str(self.data / f"export-{secrets.token_hex(8)}.txt"),
-               "name": safe_name(Path(self.shown_path).stem),
-               "colors": colors}
-        temporary = [Path(path).parent / f".{secrets.token_hex(8)}.{kind}" for path, kind, _ in targets]
-        job["files"] = [{"path": str(t), "format": kind, "refs": refs, "own": own}
-                        for t, (_, kind, refs) in zip(temporary, targets)]
+            what = self.drawing(list(self.parts))
+            job = {"job": "export", **self.shown(), "log": str(self.data / f"export-{secrets.token_hex(8)}.txt"), "name": "", "colors": {}, "materials": {},
+                   "files": [{"path": str(path), "format": "pdf", "refs": [], "own": False, "drawing": what}]}
+        return self.query(job, 900)["left"]
+
+    def exporting(self, targets, own):
+        """The job that writes [(path, format, refs)]. Call with the lock held since the refs were chosen, so that all of
+        it is of one build, and for a format in NAMED after materials()."""
+        for _, kind, refs in targets:
+            need(kind != "dxf" or len({self.flat(r) for r in refs}) == 1,
+                 "a DXF file takes one part: name it with refs, or use each")
+        named = {r for _, kind, refs in targets if kind in ("dxf", "csv") for r in refs}
+        colors = {r: v.get("color") or self.catalog["color"][v["material"]] for r, v in self.look().items()
+                  if ("color" in v or "material" in v) and "#" not in r}
+        return {"job": "export", **self.shown(), "log": str(self.data / f"export-{secrets.token_hex(8)}.txt"),
+                "name": safe_name(Path(self.shown_path).stem),
+                "colors": colors, "materials": self.titles(named), "printer": self.shop().get("print") if own else None,
+                "files": [{"path": str(Path(path).parent / f".{secrets.token_hex(8)}.{kind}"), "format": kind, "refs": refs,
+                           "own": own, "drawing": self.drawing(refs) if kind == "pdf" else None} for path, kind, refs in targets]}
+
+    def export(self, targets, job):
+        """Do the job of `exporting`. Each file appears whole, under its final name, or not at all. The answer names what
+        a drawing lacks."""
+        temporary = [Path(f["path"]) for f in job["files"]]
         try:
-            self.query(job, 600)
-            for source, (path, _, _) in zip(temporary, targets):
-                os.replace(source, path)
+            left = self.query(job, 600)["left"]
+            for source, (path, kind, _) in zip(temporary, targets):
+                if kind == "pdf":  # the worker wrote the sheets
+                    self.printed("drawing.py", source, path)
+                else:
+                    os.replace(source, path)
+            return left
         except OSError as e:
             raise Bad(f"could not write the file: {e}")
         finally:
@@ -98,9 +153,17 @@ class Queries:
 
     def per_part(self, folder, refs, kind):
         """One (path, format, refs) for each different part, under a name of its own."""
+        need(kind != "csv", "a cut list is one file: leave each out")
+        if kind == "pdf":
+            refs = [r for r in refs if self.parts[r].get("process") != "bought" and not self.parts[r].get("wire")]
+            need(refs, "a drawing needs a part that is made: these are bought or wires")
+        if kind == "dxf":
+            refs = [r for r in refs if self.parts[r].get("process") in FLAT]
+            need(refs, "no part here has a process that starts from a flat sheet: " + ", ".join(FLAT))
         different = {}
         for ref in refs:
-            different.setdefault(self.parts[ref]["mesh"], []).append(ref)
+            part = self.parts[ref]
+            different.setdefault(self.flat(ref) if kind == "dxf" else part["mesh"], []).append(ref)
         targets, names = [], set()
         for same in different.values():
             base = name = safe_name(self.parts[same[0]]["label"])
@@ -112,17 +175,78 @@ class Queries:
             targets.append((os.path.join(folder, f"{name}.{kind}"), kind, same))
         return targets
 
+    def not_flat(self, asked):
+        """What to say of parts that were asked for one by one and start from no flat sheet. Call with the lock held."""
+        return [f"{self.parts[r]['label']}: no process that starts from a flat sheet"
+                for r in dict.fromkeys(asked) if r in self.parts and self.parts[r].get("process") not in FLAT]
+
+    def nest(self, folder, asked, overwrite, by=None):
+        """Write all flat patterns laid out on stock sheets, a DXF for each. Answers as export_to does, and with the
+        sheets of an earlier layout that still lie there."""
+        self.materials()  # for their names
+        with tempfile.TemporaryDirectory(dir=self.data) as out:
+            with self.cond:
+                refs, left = self.chosen(asked), self.not_flat(asked)
+                job = {"job": "nest", **self.shown(), "log": str(Path(out, "log.txt")), "out": out, "shop": self.shop(),
+                       "materials": self.titles(refs), "parts": [same for _, _, same in self.per_part("", refs, "dxf")]}
+            answer = self.query(job, 900)
+            left += answer["left"]
+            need(answer["files"], "nothing here can be laid out: " + "; ".join(left[:5]))
+            files, stems = [], {}
+            for f in answer["files"]:
+                stock = f["process"], f["material"], f["thickness"]
+                if stock not in stems:  # two materials can shorten to one name
+                    base = stem = f"{safe_name(f'{PROCESSES[stock[0]]} {stock[1]}')[:60]}_{stock[2]:g}_mm"
+                    while stem.lower() in (s.lower() for s in stems.values()):
+                        stem = f"{base}_{len(stems) + 1}"
+                    stems[stock] = stem
+                files.append({"path": os.path.join(folder, f"{stems[stock]}_Sheet_{f['number']}.dxf"), "refs": f["refs"],
+                              "count": len(f["refs"]), "size": os.path.getsize(f["path"]), "used": f["used"]})
+            existing = [f["path"] for f in files if os.path.lexists(f["path"])]
+            need(overwrite or not existing, f"the file exists, say overwrite: {', '.join(existing[:5])}")
+            try:
+                os.makedirs(folder, exist_ok=True)
+                for made, f in zip(answer["files"], files):
+                    shutil.move(made["path"], f["path"])
+                new = {os.path.basename(f["path"]) for f in files}
+                old = sorted(n for n in os.listdir(folder) if re.fullmatch(r".+_mm(_\d+)?_Sheet_\d+\.dxf", n) and n not in new)
+            except OSError as e:
+                raise Bad(f"could not write the file: {e}")
+        if by:
+            with self.cond:
+                self.say("export", f"Laid out {len(files)} sheet{'s' * (len(files) != 1)} in {os.path.basename(folder)}", by, refs,
+                         detail=few(refs, 20))
+                self.touch()
+        return {"files": files, "left": left, "old": old}
+
+    def material(self, ref):
+        """The one set in the window, or the script's own."""
+        return self.part_looks.get(ref, {}).get("material") or self.parts[ref]["material"]
+
+    def titles(self, refs):
+        """What the materials of these parts are called. Call with the lock held, and after materials()."""
+        titles = {m["name"]: m["title"] for m in self.catalog["list"]} if self.catalog else {}
+        return {r: titles.get(self.material(r), self.material(r)) for r in refs}
+
+    def flat(self, ref):
+        """All that one flat pattern stands for."""
+        part = self.parts[ref]
+        return part["mesh"], part.get("k"), part.get("process"), self.material(ref)
+
     def export_to(self, path, refs, each, overwrite, kind, by):
+        if each:
+            need(kind in EXPORTS, "format must be one of " + ", ".join(EXPORTS))
+        else:
+            kind = os.path.splitext(path)[1][1:].lower()
+            need(kind in EXPORTS, "path must end in ." + ", .".join(EXPORTS))
+            need(os.path.isdir(os.path.dirname(path)), "the folder does not exist")
+        if kind in NAMED:
+            self.materials()
         with self.cond:  # one build's parts throughout
+            left = self.not_flat(refs) if each and kind == "dxf" else []
             refs = self.chosen(refs)
-            if each:
-                need(kind in EXPORTS, "format must be one of " + ", ".join(EXPORTS))
-                targets = self.per_part(path, refs, kind)
-            else:
-                kind = os.path.splitext(path)[1][1:].lower()
-                need(kind in EXPORTS, "path must end in ." + ", .".join(EXPORTS))
-                need(os.path.isdir(os.path.dirname(path)), "the folder does not exist")
-                targets = [(path, kind, refs)]
+            targets = self.per_part(path, refs, kind) if each else [(path, kind, refs)]
+            job = self.exporting(targets, each)
         existing = [t for t, _, _ in targets if os.path.lexists(t)]
         need(overwrite or not existing, f"the file exists, say overwrite: {', '.join(existing[:5])}")
         try:
@@ -130,12 +254,12 @@ class Queries:
                 os.makedirs(path, exist_ok=True)
         except OSError as e:
             raise Bad(f"could not make the folder: {e}")
-        self.export(targets, each)
+        left += self.export(targets, job)
         files = [{"path": t, "refs": r, "count": len(r), "size": os.path.getsize(t)} for t, _, r in targets]
         with self.cond:
             self.say("export", f"Exported {os.path.basename(path)}", by, refs, detail=few(refs, 20))
             self.touch()
-        return {"files": files}
+        return {"files": files, "left": left}
 
     def diff(self, build):
         """diff.json of a kept build, made at the first request."""

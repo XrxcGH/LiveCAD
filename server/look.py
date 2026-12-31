@@ -238,15 +238,19 @@ class Looks:
         except (ValueError, OSError):
             pass  # the file stays as it is
 
+    def density(self, ref, part):
+        """In g/cm3, as the window or else the script has it, or None."""
+        look = self.part_looks.get(ref, {})
+        return look.get("density") or (
+            self.catalog["density"][look["material"]] if "material" in look else part["density"])
+
     def weigh(self):
         total, moment, missing = 0.0, [0.0, 0.0, 0.0], []
         for ref, part in self.parts.items():
             volume = self.mesh(part["mesh"])["volume"]
             if volume <= 0:
                 continue
-            look = self.part_looks.get(ref, {})
-            density = look.get("density") or (
-                self.catalog["density"][look["material"]] if "material" in look else part["density"])
+            density = self.density(ref, part)
             if not density:
                 missing.append(ref)
                 continue
@@ -304,6 +308,8 @@ class Looks:
                 raise Bad(f"could not save the look file: {e}")
             self.part_looks, self.face_looks = parts, records
             self.weigh()
+            if self.checks and "material" in values and any(self.parts.get(ref, {}).get("study") for ref in refs):
+                self.checks["build"] = None  # check again: strength is for the material of the script
             # A change right after one by the same person on the same parts is one line with it, and no line when
             # it puts back what was there: a dialog that is canceled does that, part by part.
             changed, log = dict.fromkeys(values), self.data / "activity.jsonl"

@@ -47,13 +47,15 @@ export function makeTimeline(history, options = {}) {
   const wait = (i, speed) => Math.min(Math.max(waits[i] / speed, built.has(times[i]) && built.has(times[i + 1]) ? 2 * least : least), gap ?? Infinity);
   const span = speed => waits.reduce((sum, _, i) => sum + wait(i, speed), 0);
 
+  // At the end the model stands for a moment. A camera on the new parts needs time to go back to all of it.
+  const rest = options.camera === 'follow' ? 4 : 1.5;
   let speed = options.speed, seconds, stretch = 1, hold;
   if (speed > 0) {
-    hold = 1.5;
+    hold = rest;
     seconds = span(speed) + hold;
   } else {
     seconds = options.seconds > 0 ? options.seconds : 30;
-    hold = Math.min(1.5, seconds * 0.2);
+    hold = Math.min(rest, seconds * 0.2);
     const room = seconds - hold;
     // The speed at which the shortened waits fill the film.
     let lo = 1e-6, hi = 1e9;

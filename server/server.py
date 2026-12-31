@@ -1,6 +1,7 @@
 """Live CAD viewer server: HTTP and main. Standard library only. See docs/protocol.md."""
 import argparse
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -14,14 +15,15 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import zipfile
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from app import App
-from checks import EXPORTS, MESH, Bad, need
+from checks import EXPORTS, MESH, NAMED, Bad, need
 from history import lock
 from queries import safe_name
 from films import FILM_LIMIT
@@ -116,6 +118,10 @@ class Handler(Routes, BaseHTTPRequestHandler):
             self.send(e.status, {"error": str(e)})
         except (ConnectionError, TimeoutError):
             pass
+        except Exception as e:  # say why, rather than close the connection without a word
+            traceback.print_exc()
+            with contextlib.suppress(OSError):
+                self.send(500, {"error": f"{type(e).__name__}: {e}"})
 
     def get(self, path, query):
         app = self.app
@@ -152,6 +158,17 @@ class Handler(Routes, BaseHTTPRequestHandler):
                 raise Bad("that mesh is gone", 404)
             return self.send(200, data, "application/octet-stream",
                              [("Cache-Control", "private, max-age=31536000, immutable")])
+        if path == "/api/field":
+            key = query.get("key", [""])[0]
+            need(MESH.fullmatch(key), "not a field name")
+            try:
+                return self.send(200, (app.data / "fields" / key).read_bytes(), "application/octet-stream")
+            except OSError:
+                raise Bad("that field is gone", 404)
+        if path == "/api/simulation":
+            name = query.get("id", [""])[0]
+            need(re.fullmatch(r"[0-9a-f]{16}", name), "not a simulation")
+            return self.send(200, app.run_file(name))
         if path == "/api/export":
             return self.download(query)
         raise Bad("not found", 404)
@@ -159,16 +176,26 @@ class Handler(Routes, BaseHTTPRequestHandler):
     def download(self, query):
         app, kind = self.app, query.get("format", [""])[0]
         need(kind in EXPORTS, "format must be one of " + ", ".join(EXPORTS))
-        each = query.get("each", ["0"])[0]
-        need(each in ("0", "1"), "each must be 0 or 1")
+        each, sheets = query.get("each", ["0"])[0], query.get("sheets", ["0"])[0]
+        need(each in ("0", "1") and sheets in ("0", "1"), "each and sheets must be 0 or 1")
+        need(sheets == "0" or (each, kind) == ("1", "dxf"), "sheets needs each and the format dxf")
+        if kind in NAMED:
+            app.materials()
         with tempfile.TemporaryDirectory(dir=app.data) as folder:
             with app.cond:  # one build's parts throughout
-                refs = app.chosen(query.get("ref", []))
+                asked = query.get("ref", [])
+                refs, left = app.chosen(asked), app.not_flat(asked) if (each, kind) == ("1", "dxf") else []
                 one = len(refs) == 1 and each == "0"
                 stem = safe_name(app.parts[refs[0]]["label"] if one else Path(app.shown_path).stem)
-                targets = (app.per_part(folder, refs, kind) if each == "1"
-                           else [(os.path.join(folder, f"{stem}.{kind}"), kind, refs)])
-            app.export(targets, each == "1")
+                if sheets == "0":
+                    targets = (app.per_part(folder, refs, kind) if each == "1"
+                               else [(os.path.join(folder, f"{stem}.{kind}"), kind, refs)])
+                    job = app.exporting(targets, each == "1")
+            if sheets == "1":
+                laid = app.nest(folder, asked, False)
+                left, targets = laid["left"], [(f["path"], kind, f["refs"]) for f in laid["files"]]
+            else:
+                left += app.export(targets, job)
             if each == "1":
                 name, pack = f"{stem}.zip", io.BytesIO()
                 with zipfile.ZipFile(pack, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -178,7 +205,8 @@ class Handler(Routes, BaseHTTPRequestHandler):
             else:
                 name, data = f"{stem}.{kind}", Path(targets[0][0]).read_bytes()
         self.send(200, data, "application/octet-stream",
-                  [("Cache-Control", "no-store"), ("Content-Disposition", f'attachment; filename="{name}"')])
+                  [("Cache-Control", "no-store"), ("Content-Disposition", f'attachment; filename="{name}"'),
+                   ("X-Left", quote("; ".join(left)[:1000]))])
 
     def static(self, name):
         # Checked before any file system call: a UNC name would make Windows log in to that host.

@@ -4,6 +4,7 @@ import { icon } from './icons.js';
 import { length, area, mass, degrees, num, words } from './units.js';
 import { app } from './store.js';
 import { splitRef, partRefs, shownName, moveOf } from './refs.js';
+import { isPosed } from './joints.js';
 import { api } from './net.js';
 import { showNote } from './log.js';
 
@@ -29,7 +30,10 @@ export function info(ref) {
 }
 
 // Measurements are of the model as built, so the line is not drawn over moved or exploded parts.
-const asBuilt = m => !view.explode && ![m.a, m.b].some(r => r && moveOf(view, splitRef(r).part));
+const asBuilt = m => !view.explode && ![m.a, m.b].some(r => {
+  const { part } = splitRef(r ?? '');
+  return moveOf(view, part) || isPosed(view.pose) && app.viewer.model?.byRef.get(part)?.info.joint;
+});
 
 function askMeasure() {
   const selected = view.selection;
@@ -77,7 +81,7 @@ export function itemName(ref) {
   const name = shownName(part?.ref ?? ref);
   return !part || kind === 'part' ? name : `${SHAPES[item?.type] ?? 'Curved'} ${kind} ${index + 1} of ${name}`;
 }
-export const measureNote = () => measured?.points && !asBuilt(measured) ? 'Measured as built, without moves or explode.' : '';
+export const measureNote = () => measured?.points && !asBuilt(measured) ? 'Measured as built, without moves, joints, or explode.' : '';
 
 // ---- Mass, angle and length at the bottom right ----
 

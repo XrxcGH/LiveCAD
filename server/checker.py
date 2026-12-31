@@ -1,0 +1,193 @@
+"""Checks of each build in the background: made, fitting, and strong enough. See Checks in docs/protocol.md."""
+import hashlib
+import json
+import os
+import queue
+import threading
+import time
+
+from checks import Bad, need
+from pool import Worker
+
+SLICE = 3  # seconds a check holds a worker, so that a question soon gets its turn
+FIELDS = 200  # stress results kept as files
+
+
+def placed(point, matrix):
+    """A point of a mesh, where the part is."""
+    m = matrix or [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    return [sum(m[4 * k + i] * v for k, v in enumerate([*point, 1])) for i in range(3)]
+
+SETTINGS = {"paper": lambda v: v in ("mm", "inch"), "projection": lambda v: v in ("third", "first"),
+            **{key: lambda v: type(v) is str for key in ("tolerance", "finish", "drawn_by")}}
+
+class Checker:
+    """The part of the app that checks."""
+
+    def checker(self):
+        while True:
+            with self.cond:
+                self.cond.wait_for(lambda: not self.closing and self.checkable())
+                number_ = self.build["shown"]
+                self.checks = {"build": number_, "running": True, "progress": None, "seconds": 0, "error": None,
+                               "overlaps": [], "loose": [], "motion": [], "making": [], "strength": []}
+                self.touch()
+            start = time.monotonic()
+            try:
+                self.fit_and_making(number_, start)
+                self.studies(number_)
+                error = None
+            except Exception as e:  # the checker thread must outlive anything
+                error = str(e) or ("the check took too long" if isinstance(e, queue.Empty) else type(e).__name__)
+            with self.cond:
+                if self.checks["build"] != number_ or not self.current_build(number_):
+                    if self.checks["build"] == number_:  # cut short: it starts again once builds have settled
+                        self.checks = None
+                        self.touch()
+                else:
+                    self.checks.update(running=False, progress=None, error=error,
+                                       seconds=round(time.monotonic() - start, 1))
+                    bad = self.troubles()
+                    self.say("check", "Checks failed" if error else f"Checks found {bad} thing{'s' * (bad != 1)} to look at"
+                             if bad else "All checks passed", ok=not bad and not error, build=number_, detail=error or "")
+                    self.touch()
+                resting = self.resting
+            if resting:
+                self.rest()
+
+    def checkable(self):
+        """Is there a build to check, and a warm worker that no build needs? Call with the lock held."""
+        number_ = self.build["shown"]
+        return (number_ is not None and self.current_build(number_) and (not self.checks or self.checks["build"] != number_)
+                and self.warmed(start=not self.resting))
+
+    def warmed(self, start=True):
+        """Is a warm worker idle? With `start`, one is started when none is there or coming. Call with the lock held."""
+        if start and not self.idle:
+            worker = self.spawn()
+            self.idle.append(worker)
+            threading.Thread(target=self.announce, args=(worker,), daemon=True).start()
+        return any(w.pid and not w.dead for w in self.idle)
+
+    def after_slice(self, fresh):
+        """A build waits for the warm worker that a check holds: its slice ends sooner than a cold one starts."""
+        with self.cond:
+            self.cond.wait_for(lambda: fresh or not self.slicing or any(w.pid and not w.dead for w in self.idle),
+                               SLICE + 2)
+
+    def current_build(self, number_):
+        return self.build["shown"] == number_ and self.wanted == self.done
+
+    def troubles(self):
+        c = self.checks
+        return (sum(o["kind"] == "overlap" for o in c["overlaps"]) + len(c["loose"]) + len(c["motion"])
+                + sum(len(m["findings"]) for m in c["making"])
+                + sum(not s["ok"] for s in c["strength"]))
+
+    def fit_and_making(self, number_, start):
+        limits, most = self.shop(), 0
+        while True:
+            with self.cond:
+                self.cond.wait_for(lambda: self.closing or not self.current_build(number_) or self.warmed())
+                if self.closing or not self.current_build(number_):
+                    return
+                self.slicing = True
+            try:
+                reply = self.query({"job": "check", "data": str(self.data), "build": number_, "limits": limits,
+                                    "seconds": SLICE}, 300)
+            finally:
+                with self.cond:
+                    self.slicing = False
+                    self.cond.notify_all()
+            left = reply["left"]
+            most = max(most, left)
+            with self.cond:
+                if not self.current_build(number_):
+                    return
+                self.checks.update({k: reply[k] for k in ("making", "overlaps", "loose", "motion")},
+                                   seconds=round(time.monotonic() - start, 1),
+                                   progress={"done": most - left, "total": most, "label": "Fit and making"} if left else None)
+                self.touch()
+            if not left:
+                return
+
+    def shop(self):
+        """The person's own limits and drawing settings, from shop.json beside the model: {"laser": {"max_thickness": 10},
+        "drawing": {"paper": "inch"}}."""
+        try:
+            with open(os.path.join(os.path.dirname(self.shown_path), "shop.json"), "rb") as f:
+                limits = json.load(f)
+        except FileNotFoundError:
+            return {}
+        except ValueError as e:
+            raise Bad(f"shop.json is not JSON: {e}")
+        need(isinstance(limits, dict) and all(isinstance(v, dict) for v in limits.values()),
+             "shop.json must name processes, each with its limits")
+        settings = limits.get("drawing", {})
+        need(all(k in SETTINGS and SETTINGS[k](v) for k, v in settings.items()),
+             "drawing in shop.json takes paper (mm or inch), projection (third or first), and the texts tolerance, finish, and drawn_by")
+        return limits
+
+    def studies(self, number_):
+        """Solve the stress study of each different part that has one."""
+        with self.cond:
+            if not self.current_build(number_):
+                return
+            different = {}
+            for ref, part in self.parts.items():
+                if part.get("study"):
+                    key = hashlib.md5(json.dumps([part["mesh"], part["study"], "surface"], sort_keys=True).encode()).hexdigest()
+                    other = self.part_looks.get(ref, {}).get("material")
+                    different.setdefault((key, other if other != part["material"] else None), []).append(ref)
+        if not different:
+            return
+        folder, solver = self.data / "fields", None
+        folder.mkdir(exist_ok=True)
+        try:
+            for n, ((key, other), refs) in enumerate(different.items()):
+                part, answer = self.parts[refs[0]], folder / f"{key}.json"
+                with self.cond:
+                    if not self.current_build(number_):
+                        return
+                    self.checks["progress"] = {"done": n, "total": len(different), "label": f"Strength of {part['label']}"}
+                    self.touch()
+                if not answer.exists():
+                    if solver is None:
+                        solver = Worker(self.data, "strength.py")
+                        with self.cond:
+                            self.workers.add(solver)
+                        solver.started.wait()
+                    self.solve(solver, part, folder / key, answer)
+                found = json.loads(answer.read_text("utf-8"))
+                with self.cond:
+                    if not self.current_build(number_):
+                        return
+                    study = part["study"]
+                    if other:
+                        found["ok"] = False
+                        found["notes"] = [f"The window shows {other}, and this was solved for {part['material'] or 'the material in the script'}. "
+                                          "Set the material in the script.", *found["notes"]]
+                    if found["where"]:
+                        found["where"] = placed(found["where"], part["matrix"])
+                    self.checks["strength"] = [*self.checks["strength"], {
+                        "refs": refs, "field": key if found["where"] else None, "needs": study["safety"],
+                        "limit": study.get("deflection"), "yield": study["yield"], **found}]
+                    self.touch()
+        finally:
+            if solver:
+                self.drop(solver)
+            files = sorted(folder.iterdir(), key=lambda f: f.stat().st_mtime, reverse=True)
+            for old in files[2 * FIELDS:]:
+                old.unlink(missing_ok=True)
+
+    def solve(self, solver, part, field, answer):
+        mesh = self.data / "mesh" / part["mesh"]
+        reply = solver.ask({"brep": f"{mesh}.brep", "study": part["study"], "field": str(field)}, 300)
+        if reply is None or "fatal" in reply:
+            raise Bad(f"the strength solver stopped: {solver.why[-500:]}")
+        if "error" in reply:  # this study cannot be solved as it is
+            reply = {"ok": False, "safety": None, "stress": None, "deflection": None, "where": None, "notes": [reply["error"]]}
+            field.unlink(missing_ok=True)
+        temporary = answer.with_suffix(".part")
+        temporary.write_text(json.dumps(reply), "utf-8")
+        os.replace(temporary, answer)

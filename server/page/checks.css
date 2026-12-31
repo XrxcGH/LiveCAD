@@ -1,0 +1,43 @@
+/* The Checks panel, and the legend of the stress colors. */
+#dockBody:has(.checks) { overflow: hidden; }
+.checks { height: 100%; display: flex; flex-direction: column; user-select: none; }
+.checks-head { display: flex; flex: none; flex-wrap: wrap; align-items: baseline; justify-content: space-between; column-gap: 8px; padding: 12px 12px 8px; border-bottom: 1px solid var(--line); }
+.checks-head b { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.checks-head.passed b { color: var(--ok); }
+.checks-head progress { width: 100%; height: 4px; margin-top: 6px; accent-color: var(--accent); }
+.checks-list { flex: 1; min-height: 0; overflow: hidden auto; }
+.checks-list:focus-visible { outline: 0; }
+.check-row { height: 36px; cursor: pointer; padding: 0 12px; }
+.check-row.entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: 16px 16px; column-gap: 8px; align-content: center;
+  line-height: 16px; border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+.check-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.check-row .why { grid-column: 1 / 3; font-size: var(--small); color: var(--quiet); }
+.check-row .key-number { font-size: var(--small); color: var(--quiet); text-align: right; }
+.check-row.bad .key-number { color: var(--bad); font-weight: 600; }
+.check-row.group { display: flex; align-items: flex-end; justify-content: space-between; padding-bottom: 6px; cursor: default; }
+.check-row.group b { font-weight: 600; }
+.check-row.fold { display: flex; align-items: center; gap: 6px; color: var(--quiet); }
+.check-row.fold .icon { width: 12px; height: 12px; stroke-width: 1.75; }
+.check-row.fold[aria-expanded=true] .icon { transform: rotate(90deg); }
+.check-row.fold .small { margin-left: auto; }
+.check-row.entry:hover:not(.sel), .check-row.fold:hover { background: var(--hover); }
+.check-row.sel { background: var(--row); }
+.check-row.sel :is(.why, .key-number) { color: var(--ink); }
+.checks-list:focus-visible .check-row.active { outline: 1px solid var(--accent); outline-offset: -1px; }
+.checks-detail { flex: none; max-height: 40%; overflow: auto; padding: 12px 12px 8px; border-top: 1px solid var(--line); overflow-wrap: anywhere; user-select: text; }
+.checks-detail b { font-weight: 600; }
+.checks-detail p + p { margin-top: 4px; }
+
+.stress-legend { position: absolute; z-index: 9; left: 8px; top: 8px; width: 176px; max-height: calc(100% - 52px); overflow: auto; padding: 8px 10px;
+  background: var(--raised); border: 1px solid var(--line); border-radius: 3px; box-shadow: var(--shadow); font-size: var(--small); line-height: 16px; }
+.stress-legend h3 { font-size: var(--small); margin-bottom: 8px; }
+.stress-scale { display: flex; gap: 8px; margin-bottom: 8px; }
+.stress-ramp { flex: none; width: 14px; height: 160px; border: 1px solid var(--line); box-sizing: content-box; }
+/* Each number is level with its place on the ramp. */
+.stress-ticks { display: flex; flex-direction: column; justify-content: space-between; height: 176px; margin: -7px 0 0; padding: 0; list-style: none; }
+.stress-ticks li { height: 16px; }
+.stress-fact { display: flex; justify-content: space-between; gap: 8px; font-size: var(--small); }
+.stress-fact span { color: var(--quiet); }
+.stress-fact b { font-weight: 600; text-align: right; }
+.stress-legend .check { align-items: flex-start; gap: 6px; margin: 6px 0 0; min-height: 0; }
+.stress-legend .check input { margin-top: 1px; }

@@ -1,0 +1,336 @@
+"""The project report: gathers what this model, its record, and requirements.md know. report.py lays it out."""
+import contextlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+from collections import Counter
+from pathlib import Path
+
+from cad_processes import PROCESSES
+from checks import Bad, need, number, strings
+from history import NUMBERED, add_line, built_text, read_lines
+from pool import HERE
+
+TEXTS = ("purpose", "result")  # what only the writer of the design can say
+LISTS = ("open", "risks", "next")
+KINDS = {"request": ("text",), "question": ("question", "answer"), "opened": ("how", "what", "by"),
+         "time": ("category", "seconds"), "plan": ("window", "used"),
+         "tokens": ("model", "category", "input", "output", "cache_read", "cache_write")}
+COUNTS = ("input", "output", "cache_read", "cache_write")
+ASSEMBLIES = 12  # pictures of them at most
+IDENTITY = [float(i % 5 == 0) for i in range(16)]
+WAITING = "Waiting for the person"
+METHOD = [
+    "Shapes, sizes, and volumes are exact: they come from the solid model. Mass is volume times the density of the material, or the density that was set.",
+    "Overlaps and loose parts come from the exact shapes of every pair of parts that are near each other. Threads and press fits that overlap on purpose are counted apart.",
+    "The making checks compare each part with usual limits of its process, or with those of the shop when they were given. A shop has the last word.",
+    "A strength study is a linear static calculation of one part, fixed and loaded as stated. It says nothing about buckling, fatigue, impact, joints, or loads that were not stated.",
+    "Times are measured by the clock in the main conversation. Tokens are the counts that the API reported for each answer, agents included.",
+]
+
+
+def valid_entry(e):
+    """Is this a line of the record, as record.ts sends it?"""
+    fields = KINDS.get(e.get("kind")) if type(e) is dict else None
+    return bool(fields) and number(e.get("t", 0), 1e15) and all(k in e and (number(e[k]) and e[k] >= 0 if k in (*COUNTS, "seconds", "used")
+                                            else type(e[k]) is str or k == "answer" and e[k] is None) for k in fields)
+
+
+def saved(activity):
+    """The files that the activity tells of, each once."""
+    files = {}
+    for a in activity:
+        if a["kind"] != "export" or not a["ok"]:
+            continue
+        if layout := re.fullmatch(r"Laid out (\d+ sheets?) in (.+)", a["text"]):
+            files[layout[2]] = f"Stock layout, {layout[1]}"
+        elif a["text"].startswith("Saved "):
+            files[os.path.basename(a["detail"].splitlines()[0])] = "Video of the design" if a["text"].endswith(".mp4") else ""
+        elif a["text"].startswith("Exported "):
+            files[a["text"].split(" ", 1)[1]] = ""
+    return [{"file": file, "what": what} for file, what in files.items()]
+
+
+def tables(text):
+    """The Markdown tables of a text, each as (heads, rows)."""
+    cells = lambda line: [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+    found, lines, end = [], text.splitlines(), 0
+    for i, line in enumerate(lines[1:], 1):
+        # Simple tests, and no row read twice: one pattern for it all takes cubic time, with the interpreter locked.
+        if i >= end and "-" in line and "|" in line and re.fullmatch(r"[\s:|-]+", line) and "|" in lines[i - 1]:
+            heads, rows, end = [h.lower() for h in cells(lines[i - 1])], [], i + 1
+            while end < len(lines) and "|" in lines[end]:
+                rows.append(dict(zip(heads, cells(lines[end]))))
+                end += 1
+            found.append((heads, rows))
+    return found
+
+
+def noted(file):
+    """Requirements, documents, and decisions from the tables of requirements.md."""
+    out = {"requirement": [], "document": [], "decision": []}
+    try:
+        text = file.read_text("utf-8", "replace")
+    except OSError:
+        text = ""
+    for heads, rows in tables(text):
+        kind = next((k for k in out if k in heads), None)
+        if kind:
+            out[kind] += [{k: v for k, v in row.items() if v} for row in rows if row.get(kind)]
+    return out
+
+
+def end_tree(process):
+    """End a process with its children: on Windows killing `uv` leaves its Python running."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+    else:
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)  # it was started as a session of its own
+
+
+def parted(label):
+    """("GBX-101", "Front Plate")"""
+    match = NUMBERED.match(label)
+    return (match[0].strip(), label[match.end():]) if match else (None, label)
+
+
+class Binder:
+    """The part of the app that writes the report."""
+
+    def record(self, entries):
+        need(type(entries) is list and len(entries) <= 5000 and all(map(valid_entry, entries)), "bad record entries")
+        for entry in entries:
+            add_line(self.data / "record.jsonl", entry)
+
+    def recorded(self):
+        """What the record says, summed up."""
+        try:
+            lines = (self.data / "record.jsonl").read_text("utf-8", "replace").splitlines()
+        except OSError:
+            lines = []
+        found = {kind: [] for kind in KINDS}
+        for line in lines:
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if valid_entry(entry):
+                found[entry["kind"]].append(entry)
+        seconds, spent, models, windows = Counter(), Counter(), {}, Counter()
+        for e in found["time"]:
+            seconds[e["category"]] += e["seconds"]
+        for e in found["tokens"]:
+            spent[e["category"]] += sum(e[k] for k in COUNTS)
+            models.setdefault(e["model"], Counter()).update({k: e[k] for k in COUNTS})
+        for e in found["plan"]:
+            windows[e["window"]] += e["used"]
+        waiting = seconds.pop(WAITING, 0)
+        names = sorted({*seconds, *spent}, key=lambda n: -seconds[n])
+        moment = lambda e: {**e, "time": e.get("t", 0) / 1000}
+        return {"requests": [moment(e) for e in found["request"]], "questions": [moment(e) for e in found["question"]],
+                "opened": [moment(e) for e in found["opened"]], "waiting": waiting,
+                "time": [{"category": n, "seconds": seconds[n], "tokens": spent[n]} for n in names],
+                "tokens": [{"model": m, **{k: c[k] for k in COUNTS}} for m, c in models.items()],
+                "windows": [{"kind": w, "used": round(u, 1)} for w, u in windows.items()]}
+
+    def parts_list(self, refs=None):
+        """(make, buy, wires, assemblies) of these parts of the shown build, or of all. Each part that is made or
+        bought has `refs`: for every one of it a list, of one ref or of all in a unit. Call with the lock held."""
+        make, wires, groups, units = {}, [], {}, {}
+        titles = {m["name"]: m["title"] for m in self.catalog["list"]} if self.catalog else {}
+        for ref in self.parts if refs is None else refs:
+            part = self.parts[ref]
+            header, look = self.mesh(part["mesh"]), self.part_looks.get(ref, {})
+            density = look.get("density") or (self.catalog["density"][look["material"]] if "material" in look
+                                              else part["density"])
+            grams = header["volume"] * density / 1000 if density and header["volume"] > 0 else None
+            steps = ref.split("/")
+            inside = part["unit"].count("/") + 1 if part.get("unit") else len(steps)
+            for n in range(1, inside):
+                group = groups.setdefault("/".join(steps[:n]), {"name": steps[n - 1], "level": n - 1, "parts": 0, "mass": 0})
+                group["parts"] += 1
+                group["mass"] += grams or 0
+            if part.get("wire"):
+                w = part["wire"]
+                wires.append({"name": w["name"], "gauge": str(w["gauge"]), "color": str(w["color"]), "length": w["length"],
+                              "from": str(w["start"]), "to": str(w["end"])})
+                continue
+            material = look.get("material") or part["material"]
+            title = titles.get(material, material)
+            if part.get("unit"):  # bought in one piece
+                unit = units.setdefault(part["unit"], {"refs": [], "mass": 0, "materials": set()})
+                unit["refs"].append(ref)
+                unit["mass"] += grams or 0
+                unit["materials"].add(title)
+                continue
+            said = json.dumps([part.get("drawing") or {}, part.get("k")], sort_keys=True)  # its sheet says it too
+            key = part["mesh"], part["label"], part.get("process"), title, grams, said
+            row = make.setdefault(key, {"name": part["label"], "quantity": 0, "process": PROCESSES.get(part.get("process")),
+                                        "material": title, "mass": grams, "size": [round(b - a, 2) for a, b in zip(*header["bbox"])],
+                                        "bought": part.get("process") == "bought", "refs": []})
+            row["quantity"] += 1
+            row["refs"].append([ref])
+        for ref, unit in units.items():
+            name = re.sub(r"~\d+$", "", ref.split("/")[-1])
+            # one that stands otherwise inside, such as a cylinder run out, is drawn on its own
+            home, seats = self.parts[unit["refs"][0]]["matrix"] or IDENTITY, []
+            for r in unit["refs"]:
+                m = self.parts[r]["matrix"] or IDENTITY
+                seats.append((self.parts[r]["mesh"], tuple(
+                    # 0.137: or sizes such as 1.5875 round either way
+                    round(1000 * sum(home[4 * i + k] * (m[4 * j + k] - (home[12 + k] if j == 3 else 0)) for k in range(3)) + 0.137)
+                    for j in range(4) for i in range(3))))
+            row = make.setdefault((name, *sorted(seats)), {
+                "name": name, "quantity": 0, "process": PROCESSES["bought"], "mass": unit["mass"] or None, "bought": True,
+                "material": unit["materials"].pop() if len(unit["materials"]) == 1 else None, "refs": []})
+            row["quantity"] += 1
+            row["refs"].append(unit["refs"])
+        rows = sorted(make.values(), key=lambda r: r["name"])
+        return [r for r in rows if not r["bought"]], [r for r in rows if r["bought"]], wires, list(groups.values())
+
+    def printed(self, script, source, path):
+        """Lay out a PDF in an environment of its own; the script answers with one line of JSON."""
+        uv = os.environ.get("UV") or shutil.which("uv") or "uv"
+        try:
+            process = subprocess.Popen(
+                [uv, "run", "--frozen", "--script", str(HERE / script), str(source), str(path)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                encoding="utf-8", start_new_session=True)
+        except OSError as e:
+            raise Bad(f"the PDF could not be made: {e}")
+        with self.cond:
+            self.reports.add(process)
+        err = ""
+        try:
+            out, err = process.communicate(timeout=300)
+            answer = json.loads(out.strip().splitlines()[-1])
+        except subprocess.TimeoutExpired:
+            end_tree(process)
+            process.communicate()
+            raise Bad("the PDF took longer than 300 s", 504)
+        except (ValueError, IndexError):
+            raise Bad(f"the PDF could not be made: {err[-500:]}")
+        finally:
+            with self.cond:
+                self.reports.discard(process)
+        need("error" not in answer, answer.get("error"))
+        return answer
+
+    def pictured(self, folder, name):
+        """The model from all sides and each assembly alone, as far as a page is open to draw them."""
+        with self.cond:
+            refs = list(self.parts)
+        tops = list(dict.fromkeys("/".join(r.split("/")[:2]) for r in refs if r.count("/") > 1))[:ASSEMBLIES]
+        scenes = [("The whole model", {})]
+        if len(refs) > 1:
+            scenes.append(("The parts moved apart", {"explode": 0.6}))
+        scenes += [(f"{side.capitalize()} view", {"view": side}) for side in ("front", "right", "top")]
+        scenes += [(top.split("/")[-1], {"refs": [top]}) for top in tops]
+        out = []
+        for i, (caption, scene) in enumerate(scenes):
+            try:
+                png = self.picture(1600, 1200, scene, 60)
+            except Bad:  # no page, or it is busy: the report says that there are no pictures
+                break
+            file = Path(folder, f"{i}.png")
+            file.write_bytes(png)
+            out.append({"file": str(file), "caption": caption})
+        return out
+
+    def checked(self):
+        """The checks of the shown build, with names in place of refs. Call with the lock held."""
+        c = self.checks
+        if not c or c["running"] or c["build"] != self.build["shown"]:
+            return None
+        name = lambda ref: re.sub(r"~\d+$", "", ref.split("/")[-1])
+        cuts = {}
+        for o in c["overlaps"]:
+            if o["kind"] == "overlap":  # the same two parts in another place are the same finding
+                row = cuts.setdefault((name(o["a"]), name(o["b"])), {"a": name(o["a"]), "b": name(o["b"]), "count": 0, "volume": 0, "depth": 0})
+                row["count"] += o["count"]
+                row |= {k: max(row[k], o[k]) for k in ("volume", "depth")}
+        return {"build": c["build"], "seconds": c["seconds"], "error": c["error"],
+                "fits": sum(o["kind"] == "fit" for o in c["overlaps"]),
+                "overlaps": list(cuts.values()),
+                "motion": [{**m, "a": name(m["a"]), "b": name(m["b"])} for m in c["motion"]],
+                "loose": [[name(r) for r in group] for group in c["loose"]],
+                "making": [{"name": name(m["refs"][0]), "quantity": len(m["refs"]), "process": m["name"],
+                            "findings": [f["text"] for f in m["findings"]]} for m in c["making"]],
+                "strength": [{"name": name(s["refs"][0]), **{k: s.get(k) for k in (
+                    "ok", "safety", "needs", "stress", "yield", "deflection", "limit", "notes")}} for s in c["strength"]]}
+
+    def report(self, path, body, by):
+        """Write the report to `path`; the answer says how long it is."""
+        self.materials()  # for their names
+        with self.cond:
+            need(self.build["shown"] is not None, "nothing is built yet")
+            need(self.current_build(self.build["shown"]), "the model does not build now: fix it, then make the report")
+            label = next(iter(self.parts)).split("/")[0]
+            code, title = parted(label)
+            make, buy, wires, assemblies = self.parts_list()
+            low, high = self.build["summary"]["bbox"]
+            facts = {"utc_offset": time.localtime().tm_gmtoff // 60, "title": title, "number": code, "file": os.path.basename(self.shown_path), "date": time.strftime("%Y-%m-%d"),
+                     "build": self.build["shown"], "make": make, "buy": buy, "wires": wires, "assemblies": assemblies,
+                     "checks": self.checked(), "method": METHOD,
+                     "summary_of_model": {"parts": len(self.parts), "different": len(make) + len(buy), "mass": self.weighed["total"],
+                                          "size": [b - a for a, b in zip(low, high)], "missing_mass": len(self.weighed["missing"])},
+                     "builds": [{"id": e["id"], "time": e["time"], "seconds": e["seconds"], "parts": e["summary"]["parts"],
+                                 "mass": (e.get("mass") or {}).get("total"), "change": built_text(e["summary"], e["change"])[0]}
+                                for e in self.history.values()
+                                if os.path.normcase(e["path"]) == os.path.normcase(self.shown_path)],
+                     "files": saved(read_lines(self.data / "activity.jsonl", "id"))}
+            beside = Path(self.shown_path).parent
+        notes, told = noted(beside / "requirements.md"), self.recorded()
+        facts |= {k: v for k, v in told.items() if k != "windows"}
+        facts |= {k: body.get(k) for k in ("prepared_for", "prepared_by", "paper")}
+        facts["plan"] = {"name": body.get("plan"), "windows": told["windows"]}
+        facts["requirements"] = [{**r, "result": (r.get("result") or "not checked").lower()} for r in notes["requirement"]]
+        facts["documents"] = [{**d, "title": d["document"], "used_for": d.get("used for")} for d in notes["document"]]
+        facts["summary"] = {**{k: body.get(k) for k in (*TEXTS, *LISTS)},
+                            "decisions": [{"what": d["decision"], "why": d.get("why")} for d in notes["decision"]]}
+        with tempfile.TemporaryDirectory(dir=self.data, ignore_cleanup_errors=True) as folder:
+            facts["pictures"] = self.pictured(folder, label)
+            with self.cond:
+                need(self.current_build(facts["build"]), "the model changed while the report was made, make it again")
+            facts["cover"] = facts["pictures"][0]["file"] if facts["pictures"] else None
+            undrawn = []
+            if body.get("drawings", True):
+                try:
+                    undrawn = self.sheets(Path(folder, "sheets.json"))
+                    facts["drawings"] = str(Path(folder, "sheets.json"))
+                except Bad as e:
+                    undrawn = [f"none, {e}"]
+            source = Path(folder, "report.json")
+            source.write_text(json.dumps(facts), "utf-8")
+            answer = self.printed("report.py", source, path)
+        with self.cond:
+            self.say("export", f"Saved {os.path.basename(path)}", by, detail=path)
+            self.touch()
+        lost = [what for what, there in (("requirements", notes["requirement"]), ("documents", notes["document"]),
+                                         ("decisions", notes["decision"]), ("pictures", facts["pictures"]),
+                                         ("checks of this build", facts["checks"]), ("requests", told["requests"])) if not there]
+        return {"path": path, "pages": answer["pages"], "missing": lost, "undrawn": undrawn}
+
+
+def check_report(body):
+    """The texts of a report request, or Bad."""
+    for key, value in body.items():
+        if key in TEXTS or key in ("prepared_for", "prepared_by"):
+            need(type(value) is str and len(value) <= 5000, f"{key} must be a text")
+        elif key in LISTS:
+            need(strings(value) and len(value) <= 100, f"{key} must be a list of texts")
+        elif key == "plan":
+            need(value in ("pro", "max", "ultra"), "plan must be pro, max, or ultra")
+        elif key == "drawings":
+            need(type(value) is bool, "drawings must be true or false")
+        elif key == "paper":
+            need(value in ("a4", "letter"), "paper must be a4 or letter")
+        else:
+            raise Bad(f"unknown report key: {key}")
+    return body

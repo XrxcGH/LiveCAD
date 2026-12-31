@@ -1,4 +1,4 @@
-"""Films: the page draws them, the server receives the file."""
+"""Films and pictures: the page draws them, the server receives the file."""
 import os
 import secrets
 import threading
@@ -11,7 +11,22 @@ FILM_LIMIT = 4 * 1024 ** 3
 
 
 class Films:
-    """The part of the app that makes one film at a time."""
+    """The part of the app that makes one film at a time, and pictures."""
+
+    def picture(self, width, height, scene=None, wait=10):
+        """The PNG that the newest page draws: its window, or with `scene` a picture made for keeping."""
+        key, shot = secrets.token_hex(8), [threading.Event(), None]
+        with self.cond:
+            if not self.pages:
+                raise Bad("no page is open", 409)
+            self.shots[key] = shot
+            self.pages[-1].append(("shot", {"id": key, "width": width, "height": height, "scene": scene}))
+            self.cond.notify_all()
+        answered = shot[0].wait(wait)
+        self.shots.pop(key, None)
+        if not answered:
+            raise Bad("the page did not answer", 504)
+        return shot[1]
 
     def start_film(self, path, options, overwrite, by):
         with self.cond:

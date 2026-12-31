@@ -1,12 +1,16 @@
 """A kept build's exact shapes: measure, run code, export, compare."""
 import ast
+import csv
+import hashlib
 import json
 import math
 import os
+import re
 import sys
 import traceback
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Mapping
+from pathlib import Path
 
 import build123d as b
 import build123d.exporters3d
@@ -21,8 +25,11 @@ from OCP.BRepTools import BRepTools
 from OCP.TopAbs import TopAbs_ShapeEnum as Kind
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 
-from cad_mesh import HEADERS, Placer, bounds, keys, placement, properties, read_header, submap, write, xyz
-from cad_script import captured
+from cad_flat import _plate, _unfold, cut_list, write_dxf, write_sheet
+from cad_materials import helped
+from cad_mesh import HEADERS, Placer, bounds, keys, placement, properties, read_header, submap, there, write, xyz
+from cad_motion import Joints
+from cad_script import LIBRARY, captured
 
 # build123d passes labels without the multi-byte flag, so STEP and GLB get accented names encoded twice.
 _extended = build123d.exporters3d.TCollection_ExtendedString
@@ -59,9 +66,24 @@ class Build:
     """A kept build: model.json and the exact shapes behind its meshes."""
 
     def __init__(self, data, number):
-        self.data = data
+        self.data, self.number = data, number
+        self.parts, self.joints = {}, Joints([], {})
+        if number is None:  # a new project
+            return
         with open(os.path.join(data, f"b{number}", "model.json"), "rb") as f:
-            self.parts = {p["ref"]: p for p in json.load(f)["parts"]}
+            model = json.load(f)
+        self.parts = {p["ref"]: p for p in model["parts"]}
+        self.joints = Joints(model.get("joints", []), self.parts)  # none in a build of an older version
+        self.home = {ref: part["matrix"] for ref, part in self.parts.items()}
+
+    def pose(self, values):
+        """Move the parts to where they are at these values of the joints."""
+        self.joints.check(values)
+        at = {name: self.joints.matrix(name, values) for name in self.joints.all}
+        for ref, part in self.parts.items():
+            if part.get("joint"):
+                home = np.array(self.home[ref] or np.eye(4).ravel()).reshape(4, 4).T
+                self.parts[ref] = {**part, **there(self.data, part["mesh"], self.header(ref), (at[part["joint"]] @ home).T.ravel().tolist())}
 
     def part(self, ref):
         if ref not in self.parts:
@@ -183,19 +205,28 @@ def measure(job):
 
 
 def run(job):
-    """Python over the shown shapes. view() and look() are only collected; the server applies them."""
+    """Python over the shown shapes. say(), view(), and look() are only collected; the server applies them."""
     model = Build(job["data"], job["build"])
     actions = []
     names = {"__name__": "__run__"}
     exec("from build123d import *", names)
-    names.update(parts=Lazy(model.parts, model.shape), info=Lazy(model.parts, model.info), measure=model.measure,
+    parts, info = Lazy(model.parts, model.shape), Lazy(model.parts, model.info)
+
+    def pose(values):
+        model.pose(values)
+        parts.made.clear()
+        info.made.clear()
+
+    names.update(parts=parts, info=info, measure=model.measure, pose=pose, joints=model.joints.all,
+                 say=lambda text: actions.append(["say", str(text)]),
                  view=lambda **keys: actions.append(["view", keys]),
                  look=lambda refs, **keys: actions.append(
                      ["look", [refs] if isinstance(refs, str) else list(refs), keys]))
     error = None
     os.chdir(job["folder"])
-    if job["script"]:  # beside a STEP or BREP file, Python files are not run
-        sys.path[0] = job["folder"]
+    # Beside a STEP or BREP file, Python files are not run. The server's own folder has modules named as in the library.
+    sys.path[0] = job["folder"] if job["script"] else LIBRARY
+    sys.path.append(LIBRARY)
     with captured(job["log"]):
         try:
             tree = ast.parse(job["code"], "<run>")
@@ -209,12 +240,167 @@ def run(job):
         except BaseException as e:
             lines = [f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename == "<run>"]
             lines = lines or [getattr(e, "lineno", None)]
-            error = "".join(traceback.format_exception_only(e)).strip() + (f" (line {lines[-1]})" if lines[-1] else "")
+            error = helped("".join(traceback.format_exception_only(e)).strip()) + (f" (line {lines[-1]})" if lines[-1] else "")
     return {"ran": error, "actions": [] if error else actions}
 
 
-def export(job):
+def titled(job):
+    """The build, with the materials by the names that the server gives: those set in the window win over the script's."""
     model = Build(job["data"], job["build"])
+    for ref, title in job["materials"].items():
+        model.part(ref)["material"] = title
+    return model
+
+
+def flattened(model, ref):
+    """(flat face, bends, second operations, thickness) of a part that starts from a sheet."""
+    part, shape = model.part(ref), b.Compound.cast(model.raw(ref))
+    if part.get("process") == "bend":
+        face, bends, thickness = _unfold(shape, part.get("k", 0.44))
+        return face, bends, (), thickness
+    face, marks, thickness = _plate(shape)
+    return face, (), marks, thickness
+
+
+def pattern(model, refs, path):
+    """The flat pattern of one part as DXF, with its bend lines, its second operations, and how many to make."""
+    part, (face, bends, marks, thickness) = model.part(refs[0]), flattened(model, refs[0])
+    write_dxf(path, face, bends, marks, ", ".join(filter(None, (
+        part["label"], part["material"], f"{thickness:.2f} mm thick", f"make {len(refs)}"))))
+
+
+def nested(job):
+    """All flat patterns on stock sheets, for each process, material, and thickness: one DXF for each sheet."""
+    from cad_making import LIMITS
+    from cad_nest import nest
+
+    def named(refs):
+        return ", ".join(name + f" ({n})" * (n > 1) for name, n in Counter(model.part(r)["label"] for r in refs).items())
+
+    model, flats, stocks, files, left = titled(job), [], [], [], []
+    with captured(job["log"]):
+        for refs in job["parts"]:  # each a list of equal parts
+            part = model.part(refs[0])
+            try:
+                *flat, t = flattened(model, refs[0])
+            except ValueError as e:
+                left.append(f"{named(refs)}: {e}")
+                continue
+            flats.append(((part["process"], part["material"] or ""), t, refs, flat))
+        for kind, t, refs, flat in sorted(flats, key=lambda f: f[:2]):
+            if not stocks or stocks[-1][0] != kind or t - stocks[-1][1] > 0.005:  # the same but for rounding is one stock
+                stocks.append((kind, t, []))
+            stocks[-1][2].append((refs, flat))
+        for (process, material), t, pieces in stocks:
+            t = round(t + 1e-6, 4)  # 3/32 in ends in a 5, which would round either way
+            limits = {**LIMITS[process], **job["shop"].get(process, {})}
+            gap = max(5, t, 2 * limits.get("tool", 0))  # for the heat of a cut, or for the cutter
+            found = nest([(flat[0], len(refs)) for refs, flat in pieces], limits["sheet"], gap)
+            left += [f"{named(pieces[i][0])}: too large for a sheet of {' x '.join(f'{v:g}' for v in limits['sheet'])} mm"
+                     for i in found["left"]]
+            waiting = [iter(refs) for refs, _ in pieces]
+            for n, sheet in enumerate(found["sheets"], 1):
+                path = os.path.join(job["out"], f"{len(files)}.dxf")
+                there_ = [next(waiting[i]) for i, *_ in sheet["places"]]  # equal parts can have names of their own
+                write_sheet(path, limits["sheet"], [(*pieces[i][1], model.part(ref)["label"], *place)
+                                                    for ref, (i, *place) in zip(there_, sheet["places"])])
+                files.append({"path": path, "refs": there_, "used": round(sheet["used"], 3),
+                              "process": process, "material": material, "thickness": t, "number": n})
+    return {"files": files, "left": left}
+
+
+def table(model, refs, path):
+    """What to cut, print, and buy, as CSV."""
+    rows = cut_list([(p["label"], p.get("process") or "", p["material"] or "", b.Compound.cast(model.raw(r)), p.get("k", 0.44))
+                     for r, p in ((r, model.part(r)) for r in refs) if not p.get("wire") and not p.get("unit")])
+    units = Counter(re.sub(r"~\d+$", "", u.split("/")[-1]) for u in {model.part(r).get("unit") for r in refs} if u)
+    by = lambda sizes: " x ".join(v if isinstance(v, str) else f"{v:g}" for v in sizes)
+    text = lambda v: f"'{v}" if v[:1] in ("=", "+", "-", "@") else v  # or a spreadsheet would run it
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        out = csv.writer(f)
+        out.writerow(["Part", "Make", "Process", "Material", "Section or thickness (mm)", "Length or size (mm)", "Bends", "Ends (degrees)"])
+        for r in rows:
+            out.writerow([text(r["label"]), r["count"], r["process"], r["material"], by(r["section"]),
+                          by(r.get("flat") or r.get("size") or [r["length"]]), r.get("bends", ""), by(r.get("ends", ()))])
+        out.writerows([text(name), count, "bought"] + [""] * 5 for name, count in sorted(units.items()))
+        wires = [w for r in refs if (w := model.part(r).get("wire"))]
+        if wires:
+            out.writerow([])
+            out.writerow(["Wire", "Gauge", "Color", "From", "To", "Cut length (mm)"])
+            out.writerows([text(str(w[k])) for k in ("name", "gauge", "color", "start", "end")] + [round(w["length"])] for w in wires)
+
+
+SHEETS = 600  # kept answers
+
+
+def age(file):
+    try:
+        return os.path.getmtime(file)
+    except OSError:  # the history was just cleared
+        return 0
+
+
+def drawn(folder, item, make):
+    """make(), or what it answered for the same shapes, words, and code before."""
+    code = [Path(f).read_bytes() for f in sorted(Path(__file__).parent.glob("cad_*.py"))]
+    key = hashlib.sha256(b"".join([json.dumps(item, sort_keys=True).encode(), *code])).hexdigest()[:32]
+    place = Path(folder, "sheets")
+    place.mkdir(exist_ok=True)
+    file = place / f"{key}.json"
+    try:
+        found = json.loads(file.read_bytes())
+        os.utime(file)
+        return found
+    except (OSError, ValueError):
+        pass
+    answer = make()
+    write(str(file), json.dumps(answer, allow_nan=False).encode())
+    for old in sorted(place.iterdir(), key=age)[:-SHEETS]:
+        old.unlink(missing_ok=True)
+    return answer
+
+
+def drawing(model, work, path, folder):
+    """The sheets of a drawing as JSON for drawing.py: the assembly when there is more than one kind of part, then each
+    part that is made. The answer names what could not be drawn, or not all of it, and why."""
+    from cad_drawing import assembly, sheets  # only drawings need it
+
+    items, left, out = [], [], []
+    says = [{**{k: v for k, v in item.items() if k != "refs"},  # all that a sheet depends on
+             "shapes": [[model.part(r)["mesh"], model.part(r)["matrix"]] for r in item["refs"][0]]} for item in work["items"]]
+    for item in work["items"]:
+        place = lambda ref: placement(model.part(ref)["matrix"])
+        home = place(item["refs"][0][0])  # a unit is drawn, and put in its places, by its first part
+        shapes = [model.raw(r).Located(home.Inverted().Multiplied(place(r))) for r in item["refs"][0]]
+        items.append({**item, "shape": b.Compound.cast(shapes[0]) if len(shapes) == 1 else b.Compound([b.Shape.cast(s) for s in shapes]),
+                      "places": [model.part(refs[0])["matrix"] for refs in item["refs"]]})
+    if len(items) > 1:
+        places = [i["places"] for i in items]
+        out += drawn(folder, [says, places, work["options"]], lambda: assembly(items, work["options"]))
+    for item, said in zip(items, says):
+        if item["made"]:
+            try:
+                own = [[mesh, matrix if len(said["shapes"]) > 1 else 0] for mesh, matrix in said["shapes"]]
+                out += drawn(folder, [{**said, "shapes": own}, work["options"]], lambda: sheets([item], work["options"]))
+            except ValueError as e:
+                left.append(str(e))
+    if not out:
+        raise ValueError("nothing here can be drawn: " + "; ".join(left or ["it is all bought"]))
+    write(path, json.dumps(out, allow_nan=False).encode())
+    return left + list(dict.fromkeys(text for sheet in out for text in sheet.get("left", [])))
+
+
+def standing(shape, limits):
+    """A printed part the way it goes on the printer: its best side up, on the bed, in the middle."""
+    from cad_making import upright
+
+    shape = shape.moved(b.Plane((0, 0, 0), z_dir=tuple(upright(shape.wrapped, limits))).location.inverse())
+    box = shape.bounding_box()
+    return shape.moved(b.Location((-box.center().X, -box.center().Y, -box.min.Z)))
+
+
+def export(job):
+    model, left = titled(job), []
 
     copies = {}  # parts that share a mesh but not a name or color need a shape each, or the file mixes them up
 
@@ -257,8 +443,16 @@ def export(job):
             elif kind == "glb":
                 # wrapped, because export_gltf turns a root that has a place of its own in the wrong frame
                 b.export_gltf(b.Compound(label=job["name"], children=[tree(refs, own)]), path, binary=True, linear_deflection=0.05, angular_deflection=0.3)
+            elif kind == "dxf":
+                pattern(model, refs, path)
+            elif kind == "csv":
+                table(model, refs, path)
+            elif kind == "pdf":
+                left += drawing(model, item["drawing"], path, job["data"])
             else:
                 shapes_ = [node(ref, own) for ref in (refs[:1] if own else refs)]
+                if own and kind in ("stl", "3mf") and model.part(refs[0]).get("process") == "print":
+                    shapes_ = [standing(shapes_[0], job["printer"])]
                 if kind == "3mf":
                     flat = [r for r in refs if not submap(model.raw(r), Kind.TopAbs_SOLID).Extent()]
                     if flat:
@@ -275,7 +469,7 @@ def export(job):
                         b.export_brep(whole, path)
             if not os.path.isfile(path) or not os.path.getsize(path):
                 raise ValueError(f"the {kind} export wrote nothing")
-    return {}
+    return {"left": left}
 
 
 def cut(a, b_):

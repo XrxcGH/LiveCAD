@@ -97,14 +97,19 @@ export function createReplay(viewer, timeline, ahead = 0) {
     if (key !== shownKey || viewer.model?.of !== now) {
       shownKey = key;
       const byRef = new Map(parts.map(p => [p.ref, p]));
-      viewer.setModel({ of: now, id: now.id, parts, box: now.box, byRef });
+      viewer.setModel({ of: now, id: now.id, parts, box: now.box, byRef, joints: now.joints });
     }
     viewer.effects = effects;
     viewer.apply(view);
   }
 
-  // The boxes of build i's parts, or null before it is loaded.
-  const boxes = i => got.get(i)?.parts.map(p => p.bbox) ?? null;
+  // The boxes of build i's parts, or null before it is loaded. fresh: only of those that are new or changed in it.
+  const boxes = (i, fresh) => {
+    const now = got.get(i), before = got.get(i - 1);
+    if (!now) return null;
+    const diff = fresh && before && changes(before, now);
+    return (diff ? [...diff.added, ...diff.changed].map(ref => now.byRef.get(ref)) : now.parts).map(p => p.bbox);
+  };
 
   return { timeline, prepare, draw, boxes, held: () => [...got.values()], forget() { shownKey = ''; loads.clear(); got.clear(); } };
 }
