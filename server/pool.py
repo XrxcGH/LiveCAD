@@ -150,18 +150,32 @@ class Pool:
                 self.idle.remove(worker)
             else:
                 worker = self.spawn()
-            # Keep one waiting, and after a rebuild one that is unused again.
-            if not self.closing and (not self.idle or fresh and all(w.used for w in self.idle)):
-                self.idle.append(self.spawn())
             extra = self.surplus()
         for old in extra:
             self.drop(old)
+        threading.Thread(target=self.spare, args=(worker, fresh), daemon=True).start()
         return worker
+
+    def spare(self, first, fresh):
+        """Keep one waiting, and after a rebuild one that is unused again."""
+        first.started.wait()  # two that import at once would each take longer, and the first has work
+        with self.cond:
+            if self.closing or first.dead or self.idle and not (fresh and all(w.used for w in self.idle)):
+                return
+            worker = self.spawn()
+            self.idle.append(worker)
+            extra = self.surplus()
+        for old in extra:
+            self.drop(old)
+        worker.started.wait()
+        with self.cond:
+            self.cond.notify_all()  # the checks wait for an idle one
 
     def give(self, worker):
         with self.cond:
             self.idle.append(worker)
             extra = self.surplus()
+            self.cond.notify_all()
         for old in extra:
             self.drop(old)
 

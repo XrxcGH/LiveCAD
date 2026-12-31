@@ -595,7 +595,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.server.ok("/api/history")["builds"], builds)
         ran = self.server.ok("/api/run", {"code": "from machining import fit_size\nimport scipy.optimize\nsay('Bearing seats')\nhull = make_hull(Circle(1).edges())  # build123d loads SciPy only now\nlen(parts), hull.area, fit_size(22, 'press')", "timeout": 120})
         self.assertIsNone(ran["error"], ran)
-        self.assertEqual(self.server.ok("/api/state")["activity"][-1]["text"], "Bearing seats")
+        self.assertIn("Bearing seats", [line["text"] for line in self.server.ok("/api/state")["activity"][-2:]])
         self.write("fresh.py", "from build123d import *\nresult = Compound(label='PMP-000 Water Pump', children=[Box(1, 1, 1)])\n")
         self.assertEqual(self.server.ok("/api/state?wait=60")["build"]["status"], "ok")
 
@@ -838,7 +838,7 @@ result = Box(1, 1, 1)
         start = state["activity"][-1]["id"]
 
         def lines(where):
-            return [line["text"] for line in where["activity"] if line["id"] > start]
+            return [line["text"] for line in where["activity"] if line["id"] > start and line["kind"] != "check"]
 
         def look(refs, **values):
             return lines(self.server.ok("/api/look", {"refs": refs, **values}))

@@ -124,7 +124,7 @@ The server keeps every build, so that the page can play back how the model came 
 
 ### Speed
 
-- One warm worker always waits. A build, a measurement, a question, or an export takes an idle worker, the last used first. When none is left idle, the server starts another in the background. At most two measurements, questions, or exports run at a time; the rest wait their turn, and a build never waits.
+- One warm worker always waits. A build, a measurement, a question, or an export takes an idle worker, the last used first. When none is left idle, the server starts another in the background, once the first one is ready. At most two measurements, questions, or exports run at a time; the rest wait their turn, and a build never waits.
 - A worker goes back to idle after its job. It first forgets the modules it loaded from the person's folders and undoes what a script commonly leaves behind. It is replaced after a crash, a timeout, a thread left running, 100 builds, or 1.5 GB. A worker that passes 4 GB during a job is stopped, and the job fails.
 - A worker runs with the versions in `server/worker.py.lock`, and no other.
 - A save during a build stops that build and starts the new one.
