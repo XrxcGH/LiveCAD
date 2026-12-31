@@ -302,6 +302,22 @@ class Report(unittest.TestCase):
         self.make(data, "b")
         self.assertEqual((self.folder / "a.pdf").read_bytes(), (self.folder / "b.pdf").read_bytes())
 
+    def test_what_to_order(self):
+        link = "https://example.com/91290A140"
+        line = {"part": "Socket screw", "number": "91290A140", "needed": 120, "pack": 100, "packs": 2, "price": 14.25,
+                "total": 28.5, "currency": "USD", "link": link}
+        reader, text = self.make({
+            "buy": [{"name": "Socket screw", "quantity": 120, "order": {"vendor": "Acme"}}, {"name": "Loose clip", "quantity": 3}],
+            "order": {"vendors": [{"vendor": "Acme", "lines": [line, {**line, "part": "=Pin", "price": None, "total": None},
+                                                             {**line, "part": "Washer", "price": 0.0825}],
+                                   "totals": [["USD", 28.5]], "note": "1 line has no price"}]}})
+        flat = " ".join(text.split())
+        for said in ("Acme", "91290A140", "14.25 USD", "0.0825 USD", "No price", "Subtotal: 28.50 USD. 1 line has no price.",
+                     "No vendor yet", "Loose clip", "=Pin"):
+            self.assertIn(said, flat)
+        self.assertEqual(flat.count("Socket screw"), 1)  # not again among those with no vendor
+        self.assertIn(link, self.links(reader))
+
     def test_bad_input(self):
         source = self.folder / "bad.json"
         source.write_text("{", encoding="utf-8")

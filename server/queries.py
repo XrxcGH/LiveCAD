@@ -13,6 +13,7 @@ from binder import parted
 from cad_processes import PROCESSES
 from checks import EXPORTS, FLAT, NAMED, Bad, need
 from history import compare, few
+from cad_orders import listed
 
 PRINTED = 8000  # characters of what `run` printed that go into an answer
 
@@ -247,6 +248,7 @@ class Queries:
             refs = self.chosen(refs)
             targets = self.per_part(path, refs, kind) if each else [(path, kind, refs)]
             job = self.exporting(targets, each)
+            unsourced = len(listed(self.parts[r] for r in refs)["without"]) if kind == "csv" else 0
         existing = [t for t, _, _ in targets if os.path.lexists(t)]
         need(overwrite or not existing, f"the file exists, say overwrite: {', '.join(existing[:5])}")
         try:
@@ -259,7 +261,7 @@ class Queries:
         with self.cond:
             self.say("export", f"Exported {os.path.basename(path)}", by, refs, detail=few(refs, 20))
             self.touch()
-        return {"files": files, "left": left}
+        return {"files": files, "left": left} | ({"unsourced": unsourced} if unsourced else {})
 
     def diff(self, build):
         """diff.json of a kept build, made at the first request."""

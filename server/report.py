@@ -626,6 +626,29 @@ def modeled(value, places=None):
     return num(value, places) if known(value) else "-"
 
 
+def order_section(data, width):
+    """The bought parts that have a vendor. Data kept by an older version has none."""
+    def money(value, currency, places=2):
+        return f"{num(value, places)} {currency}" if known(value) else ""
+
+    def each(price, currency):  # a cheap pack keeps its fractions of a cent, or the total would not add up
+        return money(price, currency, 4 if known(price) and round(price, 2) != price else 2)
+
+    out = []
+    for vendor in items(data.get("order") or {}, "vendors"):
+        rows = [[stacked(markup(said(x.get("part"))), linked(x.get("link") or "")), str(x.get("number") or ""),
+                 num(x.get("needed")), num(x.get("pack")), num(x.get("packs")),
+                 each(x.get("price"), x.get("currency")) or "No price", money(x.get("total"), x.get("currency"))]
+                for x in items(vendor, "lines")]
+        totals = ", ".join(money(total, currency) for currency, total in items(vendor, "totals"))
+        foot = [f"Subtotal: {totals}" if totals else "", vendor.get("note")]
+        out += [heading(said(vendor.get("vendor")), TH), table(width, [
+            ("Part", 60, False), ("Number", 30, False), ("Needed", 16, True), ("Pack", 13, True), ("Packs", 14, True),
+            ("Price of a pack", 25, True), ("Total", 25, True)], rows),
+            P(" ".join(f"{x}." for x in foot if x), LINE)]
+    return out
+
+
 def parts_section(data, width):
     units, rows, sizes = data.get("units"), [], []
     for p in items(data, "make"):
@@ -645,13 +668,18 @@ def parts_section(data, width):
         if rows else [P("No parts to make were recorded.")], width)
     rows = []
     for p in items(data, "buy"):
+        if p.get("order"):  # it stands under its vendor
+            continue
         number, name = numbered(said(p.get("name")))
         each, count = p.get("mass"), p.get("quantity")
         rows.append([number, name, num(count), modeled(p.get("material")),
                      modeled(each * count if known(each) and known(count) else None, 1)])
-    out += block(heading("To buy", H2), parts_table(
-        width, [None, ("Name", None, False), ("Qty", 30, True), ("Material", None, False),
-                ("Mass total (g)", 48, True)], rows, list) if rows else [P("No bought parts were recorded.")], width)
+    buy = order_section(data, width)
+    if rows:
+        buy += [heading("No vendor yet", TH)] if buy else []
+        buy += parts_table(width, [None, ("Name", None, False), ("Qty", 30, True), ("Material", None, False),
+                                   ("Mass total (g)", 48, True)], rows, list)
+    out += block(heading("To buy", H2), buy or [P("No bought parts were recorded.")], width)
     rows = [[said(w.get("name")), said(w.get("gauge")), said(w.get("color")), num(w.get("length")),
              said(w.get("from")), said(w.get("to"))] for w in items(data, "wires")]
     out += block(heading("Wires", H2), [

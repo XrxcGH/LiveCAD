@@ -2,6 +2,12 @@
 
 What changed for you in each version.
 
+## 0.3.0
+
+### New
+
+- **An order list.** A bought part can say its vendor, part number, price of a pack, and link. The cut list (`.csv`) and the project report list what to order by vendor, with the packs you need and a subtotal, and name the bought parts that have no vendor yet.
+
 ## 0.2.0
 
 This version takes Live CAD from a window that shows a model to one that also checks it, moves it, and hands it over.

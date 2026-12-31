@@ -25,6 +25,7 @@ Watch Claude design a part or a whole machine, live, in a 3D window beside the c
 - **Takes notes.** Pin a note to a face, and Claude reads it and marks it done.
 - **Lets you try a move.** Drag a part to where you want it, then ask Claude to put it in the script.
 - **Opens STEP and BREP files** from other CAD programs, and exports STEP, STL, 3MF, GLB, and BREP, as one file or one for each different part. With one file for each part, printed parts go out as STL and 3MF with their best side up. Flat patterns go out as DXF, one by one or laid out on stock sheets, and the cut list as CSV.
+- **Lists what to order.** Say where a bought part comes from, and the cut list and the report group the parts by vendor, with packs, prices, and subtotals.
 - **Draws engineering drawings** as PDF: the assembly with balloons and a parts list, and a dimensioned sheet for each part that is made, with views, hole callouts, bends, fits, and a title block.
 - **Lets Claude work at its own speed.** Claude asks the exact shapes by code instead of looking at pictures, and each edit it makes answers with the build result.
 

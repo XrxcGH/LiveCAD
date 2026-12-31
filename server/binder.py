@@ -14,6 +14,7 @@ from pathlib import Path
 from cad_processes import PROCESSES
 from checks import Bad, need, number, strings
 from history import NUMBERED, add_line, built_text, read_lines
+from cad_orders import listed
 from pool import HERE
 
 TEXTS = ("purpose", "result")  # what only the writer of the design can say
@@ -160,20 +161,22 @@ class Binder:
                 w = part["wire"]
                 wires.append({"name": w["name"], "gauge": str(w["gauge"]), "color": str(w["color"]), "length": w["length"],
                               "from": str(w["start"]), "to": str(w["end"])})
-                continue
+                if part.get("process") != "bought":  # a bought one is to be ordered too
+                    continue
             material = look.get("material") or part["material"]
             title = titles.get(material, material)
             if part.get("unit"):  # bought in one piece
-                unit = units.setdefault(part["unit"], {"refs": [], "mass": 0, "materials": set()})
+                unit = units.setdefault(part["unit"], {"refs": [], "mass": 0, "materials": set(), "order": part.get("order")})
                 unit["refs"].append(ref)
                 unit["mass"] += grams or 0
                 unit["materials"].add(title)
                 continue
-            said = json.dumps([part.get("drawing") or {}, part.get("k")], sort_keys=True)  # its sheet says it too
+            # what its sheet and the order list say counts too
+            said = json.dumps([part.get("drawing") or {}, part.get("k"), part.get("order")], sort_keys=True)
             key = part["mesh"], part["label"], part.get("process"), title, grams, said
             row = make.setdefault(key, {"name": part["label"], "quantity": 0, "process": PROCESSES.get(part.get("process")),
                                         "material": title, "mass": grams, "size": [round(b - a, 2) for a, b in zip(*header["bbox"])],
-                                        "bought": part.get("process") == "bought", "refs": []})
+                                        "bought": part.get("process") == "bought", "order": part.get("order"), "refs": []})
             row["quantity"] += 1
             row["refs"].append([ref])
         for ref, unit in units.items():
@@ -186,9 +189,9 @@ class Binder:
                     # 0.137: or sizes such as 1.5875 round either way
                     round(1000 * sum(home[4 * i + k] * (m[4 * j + k] - (home[12 + k] if j == 3 else 0)) for k in range(3)) + 0.137)
                     for j in range(4) for i in range(3))))
-            row = make.setdefault((name, *sorted(seats)), {
+            row = make.setdefault((name, json.dumps(unit["order"], sort_keys=True), *sorted(seats)), {
                 "name": name, "quantity": 0, "process": PROCESSES["bought"], "mass": unit["mass"] or None, "bought": True,
-                "material": unit["materials"].pop() if len(unit["materials"]) == 1 else None, "refs": []})
+                "material": unit["materials"].pop() if len(unit["materials"]) == 1 else None, "order": unit["order"], "refs": []})
             row["quantity"] += 1
             row["refs"].append(unit["refs"])
         rows = sorted(make.values(), key=lambda r: r["name"])
@@ -276,7 +279,8 @@ class Binder:
             make, buy, wires, assemblies = self.parts_list()
             low, high = self.build["summary"]["bbox"]
             facts = {"utc_offset": time.localtime().tm_gmtoff // 60, "title": title, "number": code, "file": os.path.basename(self.shown_path), "date": time.strftime("%Y-%m-%d"),
-                     "build": self.build["shown"], "make": make, "buy": buy, "wires": wires, "assemblies": assemblies,
+                     "build": self.build["shown"], "make": make, "buy": buy, "order": listed(self.parts.values()),
+                     "wires": wires, "assemblies": assemblies,
                      "checks": self.checked(), "method": METHOD,
                      "summary_of_model": {"parts": len(self.parts), "different": len(make) + len(buy), "mass": self.weighed["total"],
                                           "size": [b - a for a, b in zip(low, high)], "missing_mass": len(self.weighed["missing"])},

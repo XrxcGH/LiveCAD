@@ -17,6 +17,7 @@ from cad_materials import color_of, helped
 from cad_mesh import keys, submap
 from cad_motion import joints_of
 from cad_processes import PROCESSES
+from cad_orders import checked
 
 
 @contextlib.contextmanager
@@ -193,12 +194,22 @@ NEEDED = {"study": {"fixed", "loads", "E", "nu", "yield", "density", "safety"}, 
 DRAWN = {"tolerance", "finish", "fits", "threads", "datum", "notes"}  # what only the designer can say on a drawing
 
 
-def extra_of(shape, ref):
+def order_of(shape):
+    """part.order as the script set it. build123d gives shapes a number of this name, for its own sorting."""
+    order = vars(shape).get("order")
+    return None if isinstance(order, (int, float)) else order
+
+
+def extra_of(shape, ref, inside=False):
     """What the script says about how a part is made and loaded; see Making in docs/protocol.md."""
     extra = {key: value for key in ("process", "study", "wire", "k", "drawing")
              if (value := getattr(shape, key, None)) is not None and not callable(value)}  # every Shape has a wire()
     if bought(shape):
         extra.setdefault("process", "bought")
+    if (order := order_of(shape)) is not None:
+        if extra.get("process") != "bought" and not inside:
+            raise ValueError(f'{ref} has an order but is not bought. Set part.process = "bought", or take the order away.')
+        extra["order"] = checked(order, ref)
     for key, needed in NEEDED.items():
         if key in extra and not (isinstance(extra[key], dict) and needed <= extra[key].keys()):
             raise ValueError(f"{ref} has a {key} that lacks some of {', '.join(sorted(needed))}. "
@@ -228,7 +239,7 @@ def parts_of(roots):
     """Walk the trees. Returns (ref, label, color, material, shape in global position, extra) per part, and the joints."""
     used, given, parts, joints = set(), set(), [], []
 
-    def walk(shape, parent, fallback, color, forced, unit=None, carrier=None):
+    def walk(shape, parent, fallback, color, forced, unit=None, carrier=None, sold=None):
         # a name from a file reaches Claude: no line breaks of any kind, and no essay
         label = "".join(c if c.isprintable() else "_" for c in str(shape.label or fallback or "part"))[:80]
         label = label.replace("/", "_").replace("#", "_")
@@ -238,16 +249,26 @@ def parts_of(roots):
             n += 1
             ref = f"{base}~{n}"
         used.add(ref)
+        if unit is not None and sold is None and order_of(shape) is not None:
+            raise ValueError(f"{ref} has an order but is inside {unit}, which comes in one piece. "
+                             "Put the order on that assembly.")
         color = forced or (shape.color if shape.color is not None else color)
         if isinstance(getattr(shape, "joint", None), dict):  # see library/motion.py
             carrier = len(joints)
             trsf = shape.global_location.wrapped.Transformation()
             joints.append((ref, shape.joint, [[trsf.Value(row, column) for column in range(1, 5)] for row in range(1, 4)]))
         if shape.children:
-            if unit is None and bought(shape):
+            outermost = unit is None and bought(shape)
+            if outermost:
                 unit = ref  # it comes as one piece, whatever it is drawn of
+            if (order := order_of(shape)) is not None:
+                if unit is None:
+                    raise ValueError(f'{ref} has an order but is not bought. Set its process to "bought", '
+                                     "or give each bought part in it an order of its own.")
+                if outermost:
+                    sold = checked(order, ref)
             for child in shape.children:
-                walk(child, ref + "/", None, color, forced, unit, carrier)
+                walk(child, ref + "/", None, color, forced, unit, carrier, sold)
         elif shape._wrapped is not None and not shape.wrapped.IsNull():
             placed = shape.wrapped.Located(shape.global_location.wrapped)
             material = material_of(shape)
@@ -260,9 +281,12 @@ def parts_of(roots):
                 n += 1
                 short = f"{base}~{n}"
             given.add(short)
-            extra = extra_of(shape, short)
+            extra = extra_of(shape, short, unit is not None)
             if unit and short == ref:
                 extra |= {"process": "bought", "unit": unit}
+                extra.pop("order", None)  # what comes in one piece is ordered as one
+                if sold:
+                    extra["order"] = sold
             if carrier is not None:
                 extra["joint"] = carrier
             parts.append((short, label, shown_color(shape, material[0], color), material, placed, extra))
