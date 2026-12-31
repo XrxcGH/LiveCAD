@@ -43,9 +43,9 @@ const PANE = {
 } as const
 
 // Stands for the engine and the server. Answers the requests the plugin sent.
-async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '' } = {}) {
+async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', clock = {} as any } = {}) {
   const sent: { path: string; port: number; token: string; body: any }[] = []
-  mock.clock(on)
+  Object.assign(clock, { advance: mock.clock(on).advance })
   on('command.register', () => ({ value: { command: 'cad' } }))
   on('tool.register', (_: unknown, e: any) => ({ value: { tool: `mcp__live-cad__${e.name}` } }))
   on('tool.call', { tool: 'Edit' }, () => ({ result: 'edited' }))
@@ -285,4 +285,51 @@ test('the panel shows the error, the notes, and what Claude said', async ($, on)
   await ui.press({ key: 'done 3' })
   expect(sent.find(one => one.path === 'notes/done')?.body).toEqual({ id: 3 })
   await ui.unmount()
+})
+
+test('the record of a project holds its request, answers, sources, time, and tokens, and nothing else', async ($, on) => {
+  on('prompt.submit', (_: unknown, e: any) => ({ text: e.text }))
+  on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
+  on('turn.complete', (_: unknown, e: any) => ({ text: e.answer }))
+  on('session.measure', (_: unknown, e: any) => ({ changed: e.changed }))
+  on('agent.list', () => ({ value: [{ id: 'a1', description: 'Bearing data' }] }))
+  on('tool.call', { tool: 'AskUserQuestion' }, async () => (await clock.advance(30_000), { result: { answers: { 'Which bearings?': 'Sealed' } } }))
+  on('tool.call', { tool: 'WebFetch' }, async () => (await clock.advance(5_000), { result: 'a page' }))
+  on('turn.step', async function* (_: unknown, e: any) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: { model: 'm', input_tokens: 1, output_tokens: 20, cache_read_input_tokens: 300, cache_creation_input_tokens: 4 } }
+  })
+  const clock: any = {}
+  const sent = await begin($, on, { clock })
+  const plan = (percentUsed: number, resetsAt = 'noon') => $.session.measure({ rateLimits: [{ kind: 'five_hour', percentUsed, resetsAt }], changed: ['rateLimits'] } as any)
+  const turn = async (text: string, act: () => Promise<unknown>) => {
+    await $.prompt.submit({ text, origin: { kind: 'composer' }, wait: false } as any)
+    await $.turn.start({ turnId: 't', text } as any)
+    await act()
+    for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'm', messageCount: 1 } as any));
+    await $.turn.complete({ turnId: 't', answer: '', reason: 'answer' } as any)
+  }
+  const records = () => sent.filter(one => one.path === 'record')
+
+  await plan(10)
+  await turn('What is the weather?', () => $.tool.call({ tool: 'WebFetch', url: 'https://weather.example', prompt: '' } as any))
+  expect(records()).toHaveLength(0)
+
+  await clock.advance(60_000) // the person is away
+  await turn('A gearbox, 12:1', async () => {
+    await $.tool.call({ tool: 'mcp__live-cad__open', path: 'gearbox.py' })
+    await $.tool.call({ tool: 'AskUserQuestion', questions: [{ question: 'Which bearings?' }, { question: 'How heavy?' }] } as any)
+    await $.tool.call({ tool: 'WebFetch', url: 'https://bearings.example/6804', prompt: '', agentId: 'a1' } as any)
+    await plan(12)
+    await plan(3, 'five')
+  })
+  const { body: { entries } } = records()[0]!
+  expect(records()).toHaveLength(1)
+  const of = (kind: string) => entries.filter((one: any) => one.kind === kind)
+  expect(of('request').map((one: any) => one.text)).toEqual(['A gearbox, 12:1'])
+  expect(of('question').map((one: any) => [one.question, one.answer])).toEqual([['Which bearings?', 'Sealed'], ['How heavy?', null]])
+  expect(of('opened').map(({ how, what, by }: any) => [how, what, by])).toEqual([['page', 'https://bearings.example/6804', 'Bearing data']])
+  expect(of('tokens')).toEqual([{ kind: 'tokens', model: 'm', category: 'Planning and other work', input: 1, output: 20, cache_read: 300, cache_write: 4 }])
+  expect(of('plan')).toEqual([{ kind: 'plan', window: 'five_hour', used: 5 }]) // 2 more, and 3 of the next window
+  const seconds = Object.fromEntries(of('time').map((one: any) => [one.category, Math.round(one.seconds)]))
+  expect(seconds['Waiting for the person']).toBe(30)
 })

@@ -28,10 +28,32 @@ export type CadState = {
     moves: Record<string, { position: Point; rotation: Point }>
   }
   mass: { total: number; center: Point; missing: string[] } | null
+  checks: Checks | null
   look: Record<string, { material?: string | null; density?: number | null; color?: string | null }>
   notes: Note[]
   activity: Activity[]
   film: { path: string; done: number; error: string | null } | null
+}
+
+export type Checks = {
+  build: number
+  running: boolean
+  seconds: number
+  error: string | null
+  overlaps: { a: string; b: string; count: number; volume: number; depth: number; center: Point; kind: 'overlap' | 'fit' }[]
+  loose: string[][]
+  making: { refs: string[]; process: string; name: string; findings: { rule: string; text: string; faces: number[] }[] }[]
+  strength: {
+    refs: string[]
+    ok: boolean
+    safety: number | null
+    needs: number
+    stress: number | null
+    deflection: number | null
+    limit: number | null
+    where: Point | null
+    notes: string[]
+  }[]
 }
 
 // One model file is one project, with its own server, history, and window.
@@ -41,7 +63,7 @@ export type Material = { name: string; title: string; group: string; density: nu
 
 export type Shape = { type: string; center: Point; area?: number; length?: number; normal?: Point | null; radius?: number | null }
 
-export type Placed = { ref: string; mesh: string }
+export type Placed = { ref: string; mesh: string; unit?: string }
 
 export type Part = {
   ref: string
@@ -66,11 +88,24 @@ export type Measured = {
   properties: { a: Part | Shape; b?: Part | Shape }
 }
 
+// One line of a project's record.
+export type Entry =
+  | { kind: 'request'; t: number; text: string }
+  | { kind: 'question'; t: number; question: string; answer: string | null }
+  | { kind: 'opened'; t: number; how: 'page' | 'search' | 'file'; what: string; by: string }
+  | { kind: 'time'; category: string; seconds: number }
+  | { kind: 'tokens'; model: string; category: string; input: number; output: number; cache_read: number; cache_write: number }
+  | { kind: 'plan'; window: string; used: number } // percent of the plan's limit
+
+export type Limits = Record<string, { percentUsed: number; resetsAt: string }>
+
 declare module 'claude-code' {
   interface PluginState {
     'live-cad': {
       models: Shaped<Record<string, Model>>
       current: Shaped<string>
+      entries: Shaped<Entry[]>
+      limits: Shaped<Limits>
     }
   }
 }

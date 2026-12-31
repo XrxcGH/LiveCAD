@@ -4,6 +4,7 @@ import { app } from './store.js';
 import { initGrip, setPanel } from './tree.js';
 import { propertiesPanel } from './props.js';
 import { looksPanel, partsTable } from './lists.js';
+import { checksPanel } from './checksui.js';
 import { activityPanel, notesPanel } from './log.js';
 
 // Each panel builds its content once it opens, and answers a function that brings it up to date.
@@ -11,6 +12,7 @@ export const PANELS = {
   properties: { icon: 'properties', label: 'Properties', make: propertiesPanel },
   looks: { icon: 'appearance', label: 'Appearance and material', make: looksPanel },
   table: { icon: 'table', label: 'Parts table', make: partsTable },
+  checks: { icon: 'checks', label: 'Checks', make: checksPanel },
   activity: { icon: 'activity', label: 'Activity', make: activityPanel },
   notes: { icon: 'note', label: 'Notes', make: notesPanel },
 };

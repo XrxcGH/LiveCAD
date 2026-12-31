@@ -6,7 +6,9 @@ import threading
 import time
 from collections import deque
 
+from binder import Binder
 from builder import Builder
+from checker import Checker
 from checks import CLIENT, RECORDED, VIEW_CHECKS, need, new_view
 from films import Films
 from history import History, mesh_names, read_entry, read_lines
@@ -16,7 +18,7 @@ from queries import Queries
 
 
 
-class App(Pool, Builder, Looks, History, Films, Queries):
+class App(Pool, Builder, Checker, Looks, History, Films, Queries, Binder):
     def __init__(self, data):
         self.data = data
         (data / "mesh").mkdir(exist_ok=True)
@@ -52,6 +54,7 @@ class App(Pool, Builder, Looks, History, Films, Queries):
         self.reload_look = False
         self.catalog = None  # the materials, once a worker has listed them
         self.weighed = None
+        self.checks = None  # of the shown build
         self.wanted = 0  # bumped by open, rebuild and saves; the builder catches `done` up to it
         self.done = 0
         self.last_id = max((int(f.name[1:]) for f in folders), default=0)
@@ -80,7 +83,7 @@ class App(Pool, Builder, Looks, History, Films, Queries):
         self.tidy(age=0)
         with self.cond:
             self.idle.append(self.spawn())
-        for target in (self.builder, self.watcher, self.recorder, self.first_ready):
+        for target in (self.builder, self.watcher, self.recorder, self.first_ready, self.checker):
             threading.Thread(target=target, daemon=True).start()
 
     def touch(self):
@@ -95,7 +98,8 @@ class App(Pool, Builder, Looks, History, Films, Queries):
                 model = self.model and {**self.model, "files": list(self.watched) or [self.model["path"]]}
                 self.encoded = self.rev, json.dumps(
                     {"rev": self.rev, "pages": len(self.pages), "model": model, "build": self.build,
-                     "view": self.view, "look": self.look(), "mass": self.weighed, "measure": self.measure,
+                     "view": self.view, "look": self.look(), "mass": self.weighed, "checks": self.checks,
+                     "measure": self.measure,
                      "notes": self.notes, "activity": list(self.activity), "film": self.film}).encode()
             return self.encoded[1]
 
@@ -113,6 +117,10 @@ class App(Pool, Builder, Looks, History, Films, Queries):
                     self.need_ref(ref)
                 for ref in changes.get("moves", ()):
                     need(ref in self.parts, f"no such part: {ref}")
+                if changes.get("stress"):
+                    solved = self.checks["strength"] if self.checks else []
+                    need(any(changes["stress"] in s["refs"] and s["stress"] is not None for s in solved),
+                         f"no stress result for {changes['stress']}")
                 fit = (changes.get("goto") or {}).get("fit")
                 if fit:
                     parts = []

@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12,<3.15"
-# dependencies = ["build123d==0.13.*", "bd_warehouse==0.4.*"]
+# dependencies = ["build123d==0.13.*", "bd_warehouse==0.4.*", "manifold3d==4.*"]
 # ///
 """A warm CAD process: builds, measures, runs questions and exports, one job at a time. See docs/protocol.md."""
 import builtins
@@ -21,11 +21,13 @@ JOBS = os.fdopen(os.dup(0), "r", encoding="utf-8")
 os.dup2(2, 1)
 os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
 
+import cad_lazy  # noqa: F401  (first: it makes the next import twice as fast)
 import build123d as b
 import build123d.importers
 from bd_warehouse import fastener  # noqa: F401  (imported here so scripts do not wait for it)
 from OCP.STEPConstruct import STEPConstruct_ExternRefs
 
+from cad_check import check
 from cad_materials import catalog
 from cad_memory import memory
 from cad_mesh import HEADERS, Placer, hex_color, write
@@ -78,7 +80,7 @@ def save(parts, data, out, build_id):
     """Write model.json and the meshes it needs; return the summary."""
     placer, entries, warnings, headers = Placer(data), [], [], []
     told = 0.0
-    for done, (ref, label, color, (material, density), shape) in enumerate(parts):
+    for done, (ref, label, color, (material, density), shape, extra) in enumerate(parts):
         if time.monotonic() - told > 0.1:
             send({"progress": {"done": done, "total": len(parts), "label": label}})
             told = time.monotonic()
@@ -90,7 +92,7 @@ def save(parts, data, out, build_id):
             warnings.append(f"{ref} is not a valid solid")
         entries.append({"ref": ref, "label": label, **place,
                         "color": color if color is None or type(color) is str else hex_color(color),
-                        "material": material, "density": density})
+                        "material": material, "density": density, **extra})
     if not entries:
         raise Empty()
     write(os.path.join(out, "model.json"),
@@ -162,6 +164,7 @@ def main():
     sys.dont_write_bytecode = True  # leave no __pycache__ in the user's folder
     clean = Clean()
     handlers = {"build": build, "measure": measure, "run": run, "export": export, "diff": diff,
+                "check": check,
                 "materials": lambda job: {"materials": catalog()}}
     builds = 0
     send({"ready": os.getpid()})

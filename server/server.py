@@ -152,6 +152,13 @@ class Handler(Routes, BaseHTTPRequestHandler):
                 raise Bad("that mesh is gone", 404)
             return self.send(200, data, "application/octet-stream",
                              [("Cache-Control", "private, max-age=31536000, immutable")])
+        if path == "/api/field":
+            key = query.get("key", [""])[0]
+            need(MESH.fullmatch(key), "not a field name")
+            try:
+                return self.send(200, (app.data / "fields" / key).read_bytes(), "application/octet-stream")
+            except OSError:
+                raise Bad("that field is gone", 404)
         if path == "/api/export":
             return self.download(query)
         raise Bad("not found", 404)

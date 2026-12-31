@@ -61,6 +61,7 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
     "section": null,               // or { "axis": "x"|"y"|"z", "offset": 12.5, "flip": false }
     "explode": 0,                  // 0 to 1
     "mode": "shaded",              // shaded | plain (no edges) | wireframe | xray
+    "stress": null,                // or the ref of a part to draw in the colors of its stress study
     "by": "claude",                // who sent the last change: claude, person, or a page's own id
     "compare": 0,                  // 0: only the new model, 1: only the previous one
     "moves": {}                    // part ref -> { "position": [dx,dy,dz], "rotation": [rx,ry,rz] }
@@ -70,6 +71,7 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
     "bracket/post#face2": { "color": "#d33" }
   },
   "mass": { "total": 58.2, "center": [x,y,z], "missing": ["bracket/screw"] },   // grams, moves ignored; null without a model
+  "checks": null,                  // or what was found in the shown build, see Checks
   "measure": null,                 // or the last answer of /api/measure
   "notes": [ { "id": 3, "ref": "bracket/post#face2", "point": [x,y,z], "text": "too thin", "by": "person", "done": false } ],
   "film": null,                    // or { "id", "path", "done": 0.4, "error": null } while one is made and until the next
@@ -95,6 +97,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `POST /api/saved` | `{ "path": "...", "wait": 20 }` | Says that a file was just saved. When it is watched, builds at once instead of waiting for the watcher, then answers the state. Otherwise answers `null`. |
 | `POST /api/rest` | `{}` | Stops the idle workers, because the work went on in another model. The next job starts one again. |
 | `POST /api/rebuild` | `{ "wait": 60 }` | Builds again in a new process, then answers the state. |
+| `POST /api/check` | `{ "wait": 60 }` | Waits up to `wait` seconds for the checks of the newest build, then answers the state. |
 | `POST /api/run` | `{ "code": "...", "timeout": 30 }` | Runs Python on the shown shapes, see Asking by code. |
 | `POST /api/export` | `{ "path", "refs"?, "each"?, "overwrite"? }` | Writes a file, see Exporting. |
 | `GET /api/export?format=step&ref=..` | | The same as a download. `ref` may repeat; none means everything. With `each=1`, one `.zip` with a file per different part, named as `each` names them. |
@@ -112,6 +115,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `GET /api/diff.json?b=6` | | What build 6 added and removed, see Compare. |
 | `POST /api/shot` | `{ "width": 1200, "height": 800 }` | Asks the newest page for a picture, answers `{ "png": "base64" }`. 409 when no page is open, 504 after 10 s without an answer. |
 | `GET /api/model.json?b=6` | | The build's parts, see Build files. 404 when it is gone. |
+| `GET /api/field?key=KEY` | | A stress result, see Checks. |
 | `GET /api/mesh/HASH` | | One mesh, see Build files. It never changes. |
 
 The server keeps every build, so that the page can play back how the model came to be. Builds share meshes, so an old one costs little.
@@ -139,9 +143,40 @@ The server keeps every build, so that the page can play back how the model came 
 
 It answers `{ "output": "what it printed, last 20,000 characters", "error": null, "seconds": 0.1 }`. `error` is null or a string. When another build is shown by the time the code ends, changes that name a face or edge are not applied, because it may be numbered differently, and `error` says to run it again. A last line that is an expression is printed. Changing a shape there changes nothing in the model.
 
+### Checks
+
+After every build the server checks it in the background, in slices of about 3 seconds in a warm worker that no build needs. A newer build ends the check. What was looked at once is kept in `checks.json` in the data folder, so the next check looks only at what changed.
+
+```jsonc
+"checks": {
+  "build": 7, "running": false, "seconds": 8.2, "error": null,
+  "progress": null,                // or { "done": 40, "total": 200, "label": "Fit and making" }
+  "overlaps": [ { "a": ref, "b": ref, "pairs": [[ref, ref]], "count": 4, "volume": 35.2, "depth": 0.8, "center": [x,y,z],
+                  "kind": "overlap" } ],   // or "fit": a thread or a press fit, which overlaps on purpose
+  "loose": [[ref, ref]],           // parts, or groups of parts, that touch nothing else
+  "making": [ { "refs": [ref], "process": "laser", "name": "Laser cut",
+                "findings": [ { "rule": "hole-size", "text": "...", "faces": [3, 5] } ] } ],   // only parts with findings
+  "strength": [ { "refs": [ref], "ok": true, "safety": 3.1, "needs": 2, "stress": 88, "yield": 276, "deflection": 0.2, "limit": null,
+                  "where": [x,y,z], "field": KEY, "notes": ["..."] } ]   // the numbers are null when it could not be solved
+}
+```
+
+A script says on the part itself how it is made and loaded. Set these last: a boolean, a fillet, or a mirror gives a new shape without them.
+
+| Attribute | Value |
+| --- | --- |
+| `part.process` | `laser`, `waterjet`, `router`, `bend`, `tube`, `mill`, `mill5`, `turn`, `print`, `bought`, or `wire`. Without it a part is not checked for making, and the last two never are. |
+| `part.k` | The K-factor of a bent part, for its flat pattern, 0.44 when it sets none. `library/sheet_metal.py` sets it. |
+| `part.wire` | From `library/wiring.py`: name, gauge, color, ends, and cut length, for the cut list. |
+| `part.study` | From `strength.study(...)` in `library/`. Solved by `server/strength.py`, in a process of its own. |
+
+They stand in `model.json` as `process` and `study`. An assembly that is `bought`, such as a bearing, comes in one piece: its parts carry `unit`, the ref of that assembly, and count as one in lists and checks. Screws, nuts, washers, and bearings of `bd_warehouse` are `bought` by themselves. Your own shop's limits go into `shop.json` beside the model, by process: `{ "laser": { "max_thickness": 10 } }`.
+
+`GET /api/field?key=KEY` answers little-endian float32: for each vertex of the part's mesh, in its order, the stress in MPa and the displacement x, y, z in mm, in the mesh's own coordinates.
+
 ### Exporting
 
-`path` is absolute, and its ending gives the format: `.step`, `.stl`, `.3mf`, `.glb`, or `.brep`. With `each`, `path` is a folder, `format` is needed, and every different part becomes one file. The answer is `{ "files": [ { "path", "refs", "count", "size" } ] }`. A file that exists answers 400 without `overwrite`.
+`path` is absolute, and its ending gives the format: `.step`, `.stl`, `.3mf`, `.glb`, `.brep`, `.dxf`, or `.csv`. A `.dxf` is the flat pattern of one part whose process starts from a sheet, in mm, with the layers `CUT`, `BEND`, and `MARK`. A `.csv` is the cut list: what to make, buy, and wire. With `each`, `path` is a folder, `format` is needed, and every different part becomes one file. The answer is `{ "files": [ { "path", "refs", "count", "size" } ] }`. A file that exists answers 400 without `overwrite`.
 
 ### Moving the camera
 
@@ -179,7 +214,7 @@ A film is playback saved as an MP4 file (H.264). The page draws every frame at i
   "speed": 1,                      // times real time, or
   "seconds": 45,                   // how long the film is, up to 3600; one of the two, 30 seconds when neither is given
   "gap": 2,                        // no wait between two events lasts longer than this many seconds of the film (above 0, up to 3600); null keeps the real waits
-  "camera": "orbit",               // orbit | recorded | fixed; only recorded shows the cuts and hidden parts of the time
+  "camera": "orbit",               // orbit | follow | grow | still | recorded, see below
   "size": [1920, 1080],            // even numbers from 64 to 4096
   "fps": 30,                       // a whole number from 1 to 60
   "captions": true,                // one line on what is being done, with the timeline
@@ -188,6 +223,14 @@ A film is playback saved as an MP4 file (H.264). The page draws every frame at i
   "wait": 120                      // answer when it is done, or after this many seconds
 }
 ```
+
+| Camera | Direction | In frame |
+|---|---|---|
+| `orbit` | turns slowly | the whole model, from further away as it grows |
+| `follow` | turns slowly | the parts that are new or changed in each build, and the whole model at the end |
+| `grow` | the angle of the window now | the whole model, from further away as it grows |
+| `still` | the angle of the window now | room for the largest build, from the first frame to the last |
+| `recorded` | as the window turned at the time, with its cuts and hidden parts | the whole model |
 
 The server sends event `film` with this and an `id` to the newest page. The page sends its progress to `POST /api/film/ID/progress` as `{ "done": 0.4 }` and the finished file to `POST /api/film/ID`, or `{ "error": "..." }` to `POST /api/film/ID/error`. The server writes the file as it arrives, up to 4 GB, to a temporary name beside `path`, and then renames it. Progress shows in `film`. The person's own film from the page is a download and does not pass through the server.
 

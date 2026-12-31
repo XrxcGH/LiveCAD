@@ -2,7 +2,11 @@
 import re
 
 SUFFIXES = (".py", ".step", ".stp", ".brep")
-EXPORTS = ("step", "stl", "3mf", "glb", "brep")
+EXPORTS = ("step", "stl", "3mf", "glb", "brep", "dxf", "csv")
+FLAT = ("laser", "waterjet", "router", "bend")  # processes that start from a flat sheet
+PROCESSES = {"laser": "Laser cut", "waterjet": "Waterjet cut", "router": "Routed plate", "bend": "Bent sheet metal",
+             "tube": "Cut tube", "mill": "Machined, 3 axes", "mill5": "Machined, 5 axes", "turn": "Turned",
+             "print": "3D printed", "bought": "Bought"}
 COLOR = re.compile(r"#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,30}")
 CLIENT = re.compile(r"[A-Za-z0-9-]{1,40}")
 FACE = re.compile(r"(.*)#face([1-9][0-9]{0,8})", re.DOTALL)
@@ -57,6 +61,7 @@ VIEW_CHECKS = {
         and number(v["offset"]) and type(v["flip"]) is bool),
     "explode": lambda v: number(v) and 0 <= v <= 1,
     "mode": lambda v: v in ("shaded", "plain", "wireframe", "xray"),
+    "stress": lambda v: v is None or type(v) is str,
     "compare": lambda v: number(v) and 0 <= v <= 1,
     "moves": lambda v: type(v) is dict and all(
         keys(m, ("position", "rotation")) and vector(m["position"]) and vector(m["rotation"]) for m in v.values()),
@@ -81,7 +86,7 @@ FILM_CHECKS = {
     "speed": lambda v: v is None or (number(v) and v > 0),
     "seconds": lambda v: v is None or (number(v) and 0 < v <= 3600),
     "gap": lambda v: v is None or (number(v) and 0 < v <= 3600),
-    "camera": lambda v: v in ("recorded", "orbit", "fixed"),
+    "camera": lambda v: v in ("orbit", "follow", "grow", "still", "recorded"),
     "size": lambda v: type(v) is list and len(v) == 2 and all(type(n) is int and 64 <= n <= 4096 and not n % 2
                                                             for n in v),
     "fps": lambda v: type(v) is int and 1 <= v <= 60,
@@ -91,9 +96,18 @@ FILM_CHECKS = {
 }
 
 
+SCENE_CHECKS = {
+    "view": lambda v: v in ("iso", "front", "back", "left", "right", "top", "bottom"),
+    "refs": strings,
+    "explode": VIEW_CHECKS["explode"],
+    "section": VIEW_CHECKS["section"],
+    "background": lambda v: v in ("white", "light", "dark"),
+}
+
+
 def new_view():
     return {"camera": None, "goto": None, "hidden": [], "ghost": [], "highlight": {}, "selection": [],
-            "section": None, "explode": 0, "mode": "shaded", "by": "person", "compare": 0, "moves": {}}
+            "section": None, "explode": 0, "mode": "shaded", "by": "person", "compare": 0, "moves": {}, "stress": None}
 
 
 def failure(message):

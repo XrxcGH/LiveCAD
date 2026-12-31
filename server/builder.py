@@ -230,6 +230,7 @@ class Builder:
         view["ghost"] = [r for r in view["ghost"] if part_of(r) in parts]
         view["selection"] = [r for r in view["selection"] if keep(r)]
         view["highlight"] = {r: c for r, c in view["highlight"].items() if keep(r)}
+        view["stress"] = None  # of the last build
         view["moves"] = {r: m for r, m in view["moves"].items()
                          if r in parts and (r not in old or same_box(old[r], parts[r]))}
         self.parts, self.measure, self.before = parts, None, before

@@ -1,11 +1,13 @@
 """A kept build's exact shapes: measure, run code, export, compare."""
 import ast
+import csv
 import json
 import math
 import os
+import re
 import sys
 import traceback
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Mapping
 
 import build123d as b
@@ -21,8 +23,9 @@ from OCP.BRepTools import BRepTools
 from OCP.TopAbs import TopAbs_ShapeEnum as Kind
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 
+from cad_flat import cut_list, flat_of, second_operations, unfold, write_dxf
 from cad_mesh import HEADERS, Placer, bounds, keys, placement, properties, read_header, submap, write, xyz
-from cad_script import captured
+from cad_script import LIBRARY, captured
 
 # build123d passes labels without the multi-byte flag, so STEP and GLB get accented names encoded twice.
 _extended = build123d.exporters3d.TCollection_ExtendedString
@@ -60,6 +63,9 @@ class Build:
 
     def __init__(self, data, number):
         self.data = data
+        self.parts = {}
+        if number is None:  # a new project
+            return
         with open(os.path.join(data, f"b{number}", "model.json"), "rb") as f:
             self.parts = {p["ref"]: p for p in json.load(f)["parts"]}
 
@@ -183,12 +189,13 @@ def measure(job):
 
 
 def run(job):
-    """Python over the shown shapes. view() and look() are only collected; the server applies them."""
+    """Python over the shown shapes. say(), view(), and look() are only collected; the server applies them."""
     model = Build(job["data"], job["build"])
     actions = []
     names = {"__name__": "__run__"}
     exec("from build123d import *", names)
     names.update(parts=Lazy(model.parts, model.shape), info=Lazy(model.parts, model.info), measure=model.measure,
+                 say=lambda text: actions.append(["say", str(text)]),
                  view=lambda **keys: actions.append(["view", keys]),
                  look=lambda refs, **keys: actions.append(
                      ["look", [refs] if isinstance(refs, str) else list(refs), keys]))
@@ -196,6 +203,7 @@ def run(job):
     os.chdir(job["folder"])
     if job["script"]:  # beside a STEP or BREP file, Python files are not run
         sys.path[0] = job["folder"]
+    sys.path.append(LIBRARY)
     with captured(job["log"]):
         try:
             tree = ast.parse(job["code"], "<run>")
@@ -211,6 +219,40 @@ def run(job):
             lines = lines or [getattr(e, "lineno", None)]
             error = "".join(traceback.format_exception_only(e)).strip() + (f" (line {lines[-1]})" if lines[-1] else "")
     return {"ran": error, "actions": [] if error else actions}
+
+
+def pattern(model, refs, path):
+    """The flat pattern of one part as DXF, with its bend lines, its second operations, and how many to make."""
+    part, shape = model.part(refs[0]), b.Compound.cast(model.raw(refs[0]))
+    face, bends, marks = None, (), ()
+    if part.get("process") == "bend":
+        face, bends = unfold(shape, part.get("k", 0.44))
+    else:
+        face, marks = flat_of(shape), second_operations(shape)
+    thickness = model.header(refs[0])["volume"] / face.area
+    write_dxf(path, face, bends, marks, ", ".join(filter(None, (
+        part["label"], part["material"], f"{thickness:.2f} mm thick", f"make {len(refs)}"))))
+
+
+def table(model, refs, path):
+    """What to cut, print, and buy, as CSV."""
+    rows = cut_list([(p["label"], p.get("process") or "", p["material"] or "", b.Compound.cast(model.raw(r)))
+                     for r, p in ((r, model.part(r)) for r in refs) if not p.get("wire") and not p.get("unit")])
+    units = Counter(re.sub(r"~\d+$", "", u.split("/")[-1]) for u in {model.part(r).get("unit") for r in refs} if u)
+    by = lambda sizes: " x ".join(f"{v:g}" for v in sizes)
+    text = lambda v: f"'{v}" if v[:1] in ("=", "+", "-", "@") else v  # or a spreadsheet would run it
+    with open(path, "w", newline="", encoding="utf-8-sig") as f:
+        out = csv.writer(f)
+        out.writerow(["Part", "Make", "Process", "Material", "Section or thickness (mm)", "Length or size (mm)", "Bends", "Ends (degrees)"])
+        for r in rows:
+            out.writerow([text(r["label"]), r["count"], r["process"], r["material"], by(r["section"]),
+                          by(r.get("flat") or r.get("size") or [r["length"]]), r.get("bends", ""), by(r.get("ends", ()))])
+        out.writerows([text(name), count, "bought"] + [""] * 5 for name, count in sorted(units.items()))
+        wires = [w for r in refs if (w := model.part(r).get("wire"))]
+        if wires:
+            out.writerow([])
+            out.writerow(["Wire", "Gauge", "Color", "From", "To", "Cut length (mm)"])
+            out.writerows([text(str(w[k])) for k in ("name", "gauge", "color", "start", "end")] + [round(w["length"])] for w in wires)
 
 
 def export(job):
@@ -257,6 +299,10 @@ def export(job):
             elif kind == "glb":
                 # wrapped, because export_gltf turns a root that has a place of its own in the wrong frame
                 b.export_gltf(b.Compound(label=job["name"], children=[tree(refs, own)]), path, binary=True, linear_deflection=0.05, angular_deflection=0.3)
+            elif kind == "dxf":
+                pattern(model, refs, path)
+            elif kind == "csv":
+                table(model, refs, path)
             else:
                 shapes_ = [node(ref, own) for ref in (refs[:1] if own else refs)]
                 if kind == "3mf":

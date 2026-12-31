@@ -33,7 +33,7 @@ export async function filmDialog() {
   });
   const amount = el('input', { type: 'number', min: 1, value: 30, 'aria-label': 'Length or speed', onchange: () => changed() });
   const gap = el('input', { type: 'number', min: 0.1, step: 0.5, value: 2, 'aria-label': 'Longest wait in seconds', title: 'Empty keeps the real waits', onchange: () => changed() });
-  const camera = choice('Camera', [['orbit', 'Orbit'], ['recorded', 'Recorded'], ['fixed', 'Current view']], 'orbit', () => changed());
+  const camera = choice('Camera', [['orbit', 'Orbit'], ['follow', 'Follow new parts'], ['grow', 'Zoom out as it grows'], ['still', 'No movement'], ['recorded', 'As recorded']], 'orbit', () => changed());
   const format = choice('Format', Object.keys(FORMATS).map(k => [k, k]), '1080p (16:9)', () => changed());
   const background = choice('Background', [['light', 'Light'], ['dark', 'Dark']],
     document.documentElement.dataset.theme, () => changed());

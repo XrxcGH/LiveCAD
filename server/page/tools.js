@@ -199,7 +199,7 @@ export function noteDialog(at) {
   });
 }
 
-const FORMATS = [['step', 'STEP, exact shapes'], ['stl', 'STL, for printing'], ['3mf', '3MF, with colors'], ['glb', 'GLB, for the web']];
+const FORMATS = [['step', 'STEP, exact shapes'], ['stl', 'STL, for printing'], ['3mf', '3MF, with colors'], ['glb', 'GLB, for the web'], ['dxf', 'DXF, flat patterns'], ['csv', 'CSV, cut list']];
 let format = 'step';
 export function exportDialog(refs) {
   const all = app.viewer.model?.parts.length ?? 0;

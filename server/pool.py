@@ -19,11 +19,12 @@ MEMORY_LIMIT = 4_000_000_000  # of a worker at its job; a file can ask for any a
 
 
 class Worker:
-    """One `uv run --script worker.py`: a warm process that takes one job at a time."""
+    """One `uv run --script`: a warm process that takes one job at a time."""
 
     ever_ready = False  # until then a build waits for `setup`: the CAD kernel may be downloading
 
-    def __init__(self):
+    def __init__(self, data, script="worker.py"):
+        self.script = script
         self.pid = None
         self.used = False  # has it had a job
         self.started = threading.Event()  # set when ready, or when it died before that
@@ -32,11 +33,12 @@ class Worker:
         self.process = None
         uv = os.environ.get("UV") or shutil.which("uv") or "uv"
         # Without compiled bytecode every worker would take most of a minute to import the CAD kernel.
-        env = {**os.environ, "PYTHONUTF8": "1", "UV_COMPILE_BYTECODE": "1"}
+        env = {**os.environ, "PYTHONUTF8": "1", "UV_COMPILE_BYTECODE": "1",
+               "LIVE_CAD_KEEP": str(data / "kept")}  # for keep.py and strength.py in library/
         env.pop("PYTHONDONTWRITEBYTECODE", None)
         try:
             self.process = subprocess.Popen(
-                [uv, "run", "--frozen", "--script", str(HERE / "worker.py")], stdin=subprocess.PIPE,
+                [uv, "run", "--frozen", "--script", str(HERE / script)], stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE, env=env)
         except OSError as e:
@@ -60,7 +62,7 @@ class Worker:
                 continue
             if "ready" in message:
                 self.pid = message["ready"]
-                Worker.ever_ready = True
+                Worker.ever_ready = Worker.ever_ready or self.script == "worker.py"
                 self.started.set()
             else:
                 self.replies.put(message)
@@ -132,7 +134,7 @@ class Pool:
     """The part of the app that lends workers out."""
 
     def spawn(self):
-        worker = Worker()
+        worker = Worker(self.data)
         self.workers.add(worker)
         return worker
 

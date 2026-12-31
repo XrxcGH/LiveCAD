@@ -253,7 +253,7 @@ class History:
                     "views": read_lines(self.data / "views.jsonl", "time")}
 
     def clear_history(self):
-        """Every kept build but shown and previous, and all of the activity and view changes."""
+        """Every kept build but shown and previous, and all of the activity, view changes, and record."""
         with self.cond:
             keep = (self.build["shown"], self.build["previous"])
             for number_ in [n for n in self.history if n not in keep]:
@@ -262,7 +262,7 @@ class History:
             for folder in self.unread:
                 shutil.rmtree(folder, ignore_errors=True)
             self.unread, self.spared = [], set()
-            for name in ("activity.jsonl", "views.jsonl"):
+            for name in ("activity.jsonl", "views.jsonl", "record.jsonl"):
                 (self.data / name).unlink(missing_ok=True)
             self.activity.clear()
             self.viewed = None

@@ -40,18 +40,22 @@ NOTE_TEXT = """() => {
 }"""
 BEGINNING = "import('/static/timeline.js').then(m => m.beginning([{ path: 'a' }, { path: 'b' }, { path: 'b' }]))"
 # A model that grows by one box a second, twice in quick succession: how unevenly the camera moves from
-# frame to frame, as a share of its distance, and how much of the frame the model fills at most.
-CAMERA = """async () => {
+# frame to frame, as a share of its distance, how far it goes in all, how much of the frame the model (or
+# for follow, the new box) fills at most, and the camera's distance at the end over that at the first
+# build, and at the last build over that at the end.
+CAMERA = """async how => {
   const [{ viewAt }, { makeTimeline }, THREE] = await Promise.all(['/static/film.js', '/static/timeline.js', 'three'].map(m => import(m)));
-  const builds = [0, 9, 10, 30, 60].map((time, i) => ({ id: i + 1, time, path: 'a', name: 'a' }));
+  const builds = [0, 9, 10, 30, 60].map((time, i) => ({ id: i + 1, time, path: 'a', name: 'a', summary: { bbox: [[0, 0, 0], [i * 60 + 50, 40, 30]] } }));
   const views = [{ time: 9.5, section: { axis: 'x', offset: 0, flip: false }, hidden: ['a'], camera: null }];
-  const timeline = makeTimeline({ builds, views, activity: [] }, { seconds: 12 });
+  const timeline = makeTimeline({ builds, views, activity: [] }, { seconds: 20, camera: how });
   timeline.own = { number: '', name: 'a' };
-  const boxes = i => Array.from({ length: i + 1 }, (_, k) => new THREE.Box3(new THREE.Vector3(k * 60, 0, 0), new THREE.Vector3(k * 60 + 50, 40, 30)));
+  const boxes = (i, fresh) => Array.from({ length: i + 1 }, (_, k) => new THREE.Box3(new THREE.Vector3(k * 60, 0, 0), new THREE.Vector3(k * 60 + 50, 40, 30))).slice(fresh ? -1 : 0);
+  const now = { position: [300, -400, 300], target: [0, 0, 0], up: [0, 0, 1], height: 100, projection: 'orthographic' };
   const seen = [], size = [640, 360];
   let edge = 0, whole = true;
-  for (let t = 0; t < 12; t += 1 / 30) {
-    const view = viewAt(timeline, t, { camera: 'orbit' }, size, null, boxes), c = view.camera;
+  const far = [];
+  for (let t = 0; t < 20; t += 1 / 30) {
+    const view = viewAt(timeline, t, { camera: how }, size, now, boxes), c = view.camera, i = timeline.indexAt(t);
     whole &&= !view.section && !view.hidden.length;
     seen.push(new THREE.Vector3(...c.position));
     const camera = new THREE.PerspectiveCamera(c.fov, size[0] / size[1], 1, 1e5);
@@ -59,13 +63,17 @@ CAMERA = """async () => {
     camera.up.set(...c.up);
     camera.lookAt(...c.target);
     camera.updateMatrixWorld();
-    for (const { min, max } of boxes(timeline.indexAt(t))) for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) {
+    far.push(seen.at(-1).distanceTo(new THREE.Vector3(...c.target)));
+    // On its way to the next parts, the camera leaves these.
+    if (how === 'follow' && (timeline.starts[i + 1] ?? 20) - t < 2 && t < 19.5) continue;
+    for (const { min, max } of boxes(i, how === 'follow' && t < 19.5)) for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) {
       const p = new THREE.Vector3(x, y, z).project(camera);
       edge = Math.max(edge, Math.abs(p.x), Math.abs(p.y));
     }
   }
   const uneven = seen.slice(2).map((p, i) => p.clone().sub(seen[i + 1]).sub(seen[i + 1].clone().sub(seen[i])).length() / p.length());
-  return { uneven: Math.max(...uneven), edge, whole };
+  const path = seen.slice(1).reduce((sum, p, i) => sum + p.distanceTo(seen[i]), 0);
+  return { uneven: Math.max(...uneven), edge, whole, path, back: far.at(-1) / far[0], last: far[Math.ceil(timeline.starts.at(-1) * 30)] / far.at(-1) };
 }"""
 # The share of a picture that is clearly red.
 RED = """async data => {
@@ -247,8 +255,12 @@ def check(ready, model):
         drawn = page.evaluate("[...window.drawn]")
         assert "Post Bracket" in drawn and "BRK-000" in drawn, f"the film does not name the model: {drawn}"
         assert page.evaluate(BEGINNING) == 1, "a film starts with another model"
-        camera = page.evaluate(CAMERA)
-        assert camera["uneven"] < 0.002 and camera["edge"] < 0.9 and camera["whole"], f"the film's camera jumps: {camera}"
+        cameras = {how: page.evaluate(CAMERA, how) for how in ("orbit", "follow", "grow", "still")}
+        for how, camera in cameras.items():
+            assert camera["uneven"] < 0.002 and camera["edge"] < 0.9 and camera["whole"], f"the film's camera jumps with {how}: {camera}"
+        assert cameras["still"]["path"] < 1e-6, f"a film without movement moves: {cameras['still']}"
+        assert cameras["grow"]["back"] > 1.5, f"the camera does not zoom out as the model grows: {cameras['grow']}"
+        assert cameras["follow"]["last"] < 0.7, f"the camera does not go to the new parts: {cameras['follow']}"
         player = browser.new_page()
         # A see-through part is drawn on its own, and still in its color.
         api("look", {"refs": [POST], "color": "#ff0000", "opacity": 0.6})
@@ -259,6 +271,24 @@ def check(ready, model):
         length, *size = player.evaluate(PLAY, "data:video/mp4;base64," + base64.b64encode(film.read_bytes()).decode())
         assert abs(length - 1) < 0.05 and size == [320, 240], (length, size)
         player.close()
+
+        # Pictures and the report come from a studio of their own: the window stays as it is.
+        before = page.screenshot()
+        parts = {}
+        for name, scene in {"whole": {}, "post": {"refs": [POST]}, "front": {"view": "front"}}.items():
+            file = model.with_name(f"{name}.png")
+            assert api("shot", {"width": 400, "height": 300, "scene": scene, "path": str(file)})["size"] == file.stat().st_size
+            parts[name] = file.read_bytes()
+        assert len(set(parts.values())) == 3, "pictures of different things look the same"
+        api("record", {"entries": [{"kind": "request", "t": 1.8e12, "text": "A bracket for a 20 mm post"},
+                                   {"kind": "time", "category": "Modeling", "seconds": 90.5}]})
+        model.with_name("requirements.md").write_text(
+            "| Requirement | Value | Source | Check | Result |\n|---|---|---|---|---|\n| Holds the post | 20 mm | Request | measured | met |\n", "utf-8")
+        pdf = model.with_name("report.pdf")
+        answer = api("report", {"path": str(pdf), "purpose": "Holds a post.", "result": "It fits."})
+        assert pdf.read_bytes()[:5] == b"%PDF-" and answer["pages"] > 4, answer
+        assert not {"requirements", "requests", "pictures"} & set(answer["missing"]), answer
+        assert page.screenshot() == before, "a report changes the window"
 
         fixed(page, api, load, picture, model.parent)
         assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"

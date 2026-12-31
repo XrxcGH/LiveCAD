@@ -312,7 +312,7 @@ class Tests(unittest.TestCase):
             self.assertFalse((self.folder / "b2" / "diff.json").exists())
 
         # run code that names a face changes nothing once another build is shown
-        q.build, q.shown_path, applied = {"shown": 1}, "a.py", []
+        q.build, q.model, q.shown_path, applied = {"shown": 1}, {"path": "a.py"}, "a.py", []
         q.set_look, q.set_view = lambda *a: applied.append(a), lambda *a: applied.append(a)
         q.materials = lambda: None
 
@@ -396,7 +396,7 @@ class Tests(unittest.TestCase):
         from history import lock
 
         with mock.patch.object(pool.subprocess, "Popen", side_effect=OSError("no")) as started:
-            pool.Worker()
+            pool.Worker(Path("."))
         self.assertIn("--frozen", started.call_args[0][0])  # the lock file binds
 
         # a worker still importing is not waited for when the server stops
@@ -593,6 +593,9 @@ class Tests(unittest.TestCase):
         state = self.open("fresh.py", "from build123d import *\nresult = Compound(label='PMP-000 Water Pump')\n")
         self.assertEqual((state["build"]["status"], state["model"]["title"]), ("new", "PMP-000 Water Pump"), state["build"])
         self.assertEqual(self.server.ok("/api/history")["builds"], builds)
+        ran = self.server.ok("/api/run", {"code": "from machining import fit_size\nimport scipy.optimize\nsay('Bearing seats')\nhull = make_hull(Circle(1).edges())  # build123d loads SciPy only now\nlen(parts), hull.area, fit_size(22, 'press')", "timeout": 120})
+        self.assertIsNone(ran["error"], ran)
+        self.assertEqual(self.server.ok("/api/state")["activity"][-1]["text"], "Bearing seats")
         self.write("fresh.py", "from build123d import *\nresult = Compound(label='PMP-000 Water Pump', children=[Box(1, 1, 1)])\n")
         self.assertEqual(self.server.ok("/api/state?wait=60")["build"]["status"], "ok")
 
@@ -1044,6 +1047,18 @@ result = Box(1, 1, 1)
                 return
             time.sleep(0.1)
         self.fail("the closed page is still counted")
+
+    def test_7a_record_and_report_refuse(self):
+        line = {"kind": "time", "category": "Modeling", "seconds": 1}
+        for entries in (None, [{**line, "seconds": -1}], [{**line, "seconds": "1"}], [{"kind": "other"}], [{"kind": "request"}], ["x"]):
+            self.assertEqual(self.server.request("/api/record", {"entries": entries})[0], 400, entries)
+        self.server.ok("/api/record", {"entries": [line, {"kind": "question", "question": "Which?", "answer": None}]})
+        good = {"path": str(self.folder / "report.pdf"), "purpose": "", "result": ""}
+        for change in ({"path": "report.pdf"}, {"path": str(self.folder / "report.txt")}, {"path": str(self.folder / "no" / "a.pdf")},
+                       {"purpose": 1}, {"open": "x"}, {"plan": "free"}, {"paper": "a3"}, {"more": 1}):
+            self.assertEqual(self.server.request("/api/report", {**good, **change})[0], 400, change)
+        for scene in ({"view": "side"}, {"refs": "x"}, {"explode": 2}, {"more": 1}, []):
+            self.assertEqual(self.server.request("/api/shot", {"scene": scene})[0], 400, scene)
 
     def test_7b_film(self):
         target = self.folder / "film.mp4"

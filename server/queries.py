@@ -6,8 +6,11 @@ import secrets
 import time
 from pathlib import Path
 
-from checks import EXPORTS, Bad, need
+from checks import EXPORTS, FLAT, Bad, need
 from history import compare, few
+
+PRINTED = 8000  # characters of what `run` printed that go into an answer
+
 
 def safe_name(text):
     return re.sub(r"[^A-Za-z0-9._-]+", "_", text).strip("._")[:80] or "part"
@@ -36,8 +39,11 @@ class Queries:
     def run(self, code, timeout):
         start = time.monotonic()
         log = self.data / f"run-{secrets.token_hex(8)}.txt"
-        job = {"job": "run", **self.shown(), "code": code, "log": str(log),
-               "folder": os.path.dirname(self.shown_path), "script": self.shown_path.lower().endswith(".py")}
+        with self.cond:
+            need(self.model, "no model is open")
+            path = self.shown_path or self.model["path"]  # a new project can already look things up
+            job = {"job": "run", "data": str(self.data), "build": self.build["shown"], "code": code, "log": str(log),
+                   "folder": os.path.dirname(path), "script": path.lower().endswith(".py")}
         try:
             reply = self.query(job, timeout)
             error, actions = reply["ran"], reply["actions"]
@@ -47,7 +53,11 @@ class Queries:
                 need(self.build["shown"] == job["build"] or not re.search(r"#(face|edge)\d", json.dumps(actions)),
                      "the model was rebuilt during this run, run it again")
                 for action in actions:
-                    if action[0] == "view":
+                    if action[0] == "say":
+                        need(action[1].strip(), "say something")
+                        self.say("say", action[1], "claude")
+                        self.touch()
+                    elif action[0] == "view":
                         self.set_view(action[1], "claude")
                     else:
                         self.set_look(action[1], action[2], "claude")
@@ -56,10 +66,13 @@ class Queries:
         try:
             with open(log, "rb") as f:
                 f.seek(max(0, os.path.getsize(log) - 80_000))
-                output = f.read().decode("utf-8", "replace").replace("\r\n", "\n")[-20_000:]
+                output = f.read().decode("utf-8", "replace").replace("\r\n", "\n")
             log.unlink()
         except OSError:
             output = ""
+        if (more := len(output) - PRINTED) > 0:
+            half = PRINTED // 2
+            output = f"{output[:half]}\n[{more:,} characters are left out here: print less, or write them to a file]\n{output[-half:]}"
         return {"output": output, "error": error, "seconds": round(time.monotonic() - start, 2)}
 
     def chosen(self, refs):
@@ -98,6 +111,10 @@ class Queries:
 
     def per_part(self, folder, refs, kind):
         """One (path, format, refs) for each different part, under a name of its own."""
+        need(kind != "csv", "a cut list is one file: leave each out")
+        if kind == "dxf":
+            refs = [r for r in refs if self.parts[r].get("process") in FLAT]
+            need(refs, "no part here has a process that starts from a flat sheet: " + ", ".join(FLAT))
         different = {}
         for ref in refs:
             different.setdefault(self.parts[ref]["mesh"], []).append(ref)
@@ -122,6 +139,8 @@ class Queries:
                 kind = os.path.splitext(path)[1][1:].lower()
                 need(kind in EXPORTS, "path must end in ." + ", .".join(EXPORTS))
                 need(os.path.isdir(os.path.dirname(path)), "the folder does not exist")
+                need(kind != "dxf" or len({self.parts[r]["mesh"] for r in refs}) == 1,
+                     "a DXF file takes one part: name it with refs, or use each")
                 targets = [(path, kind, refs)]
         existing = [t for t, _, _ in targets if os.path.lexists(t)]
         need(overwrite or not existing, f"the file exists, say overwrite: {', '.join(existing[:5])}")

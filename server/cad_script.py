@@ -1,6 +1,7 @@
 """Running the script or reading the file, and what it shows."""
 import builtins
 import contextlib
+import json
 import os
 import sys
 import tokenize
@@ -12,6 +13,7 @@ import build123d as b
 from OCP.TopAbs import TopAbs_ShapeEnum as Kind
 from OCP.TopoDS import TopoDS_Shape
 
+from checks import PROCESSES
 from cad_materials import color_of
 from cad_mesh import keys, submap
 
@@ -177,6 +179,28 @@ def material_of(shape):
     return str(name).lower(), density / 1000 if density else None
 
 
+CATALOG = ("bd_warehouse.fastener", "bd_warehouse.bearing", "bd_warehouse.openbuilds")  # modules of parts that are bought
+
+
+def bought(shape):
+    return getattr(shape, "process", None) == "bought" or type(shape).__module__ in CATALOG
+
+
+def extra_of(shape, ref):
+    """What the script says about how a part is made and loaded; see Making in docs/protocol.md."""
+    extra = {key: value for key in ("process", "study", "wire", "k")
+             if (value := getattr(shape, key, None)) is not None and not callable(value)}  # every Shape has a wire()
+    if bought(shape):
+        extra.setdefault("process", "bought")
+    if extra.get("process", "wire") not in (*PROCESSES, "wire"):
+        raise ValueError(f"{ref} has the process {extra['process']!r}. Use one of: {', '.join(PROCESSES)}, wire.")
+    try:
+        json.dumps(extra, allow_nan=False)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"{ref} has a study or wire that cannot be kept: {e}") from None
+    return extra
+
+
 def shown_color(shape, name, color):
     """The color to show. A plain material gives the shape its catalog color, which is only a stand-in."""
     finished = shape.material
@@ -187,10 +211,10 @@ def shown_color(shape, name, color):
 
 
 def parts_of(roots):
-    """Walk the trees. Returns (ref, label, color, material, shape in global position) per part."""
+    """Walk the trees. Returns (ref, label, color, material, shape in global position, extra) per part."""
     used, given, parts = set(), set(), []
 
-    def walk(shape, parent, fallback, color, forced):
+    def walk(shape, parent, fallback, color, forced, unit=None):
         # a name from a file reaches Claude: no line breaks of any kind, and no essay
         label = "".join(c if c.isprintable() else "_" for c in str(shape.label or fallback or "part"))[:80]
         label = label.replace("/", "_").replace("#", "_")
@@ -202,8 +226,10 @@ def parts_of(roots):
         used.add(ref)
         color = forced or (shape.color if shape.color is not None else color)
         if shape.children:
+            if unit is None and bought(shape):
+                unit = ref  # it comes as one piece, whatever it is drawn of
             for child in shape.children:
-                walk(child, ref + "/", None, color, forced)
+                walk(child, ref + "/", None, color, forced, unit)
         elif shape._wrapped is not None and not shape.wrapped.IsNull():
             placed = shape.wrapped.Located(shape.global_location.wrapped)
             material = material_of(shape)
@@ -216,7 +242,10 @@ def parts_of(roots):
                 n += 1
                 short = f"{base}~{n}"
             given.add(short)
-            parts.append((short, label, shown_color(shape, material[0], color), material, placed))
+            extra = extra_of(shape, short)
+            if unit and short == ref:
+                extra |= {"process": "bought", "unit": unit}
+            parts.append((short, label, shown_color(shape, material[0], color), material, placed, extra))
 
     # a color given to show() wins over the shapes' own, as in ocp_vscode
     for shape, name, color in roots:

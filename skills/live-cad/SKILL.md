@@ -20,9 +20,10 @@ Each model file has its own window and its own history. So give every new design
    ```
 
    The person sees a new, empty window with that name. What you `say` in `view` shows in it, so say each thing you look up as you start it.
-2. **Find out what the design depends on.** See Requirements.
-3. **Lay it out.** Put each sub-assembly in as a simple block of the right size in the right place, and check reach, clearance, and mass while a change is still cheap.
-4. **Build one sub-assembly at a time**, each in its own file that the main script imports. The person watches every part arrive.
+2. **Ask everything at once**, within the first minutes, so that the person can leave and nothing waits for them later. See Ask first.
+3. **Look up the rest** at the same time as you ask. See Requirements.
+4. **Lay it out.** Put each sub-assembly in as a simple block of the right size in the right place, and check reach, clearance, and mass while a change is still cheap.
+5. **Build one sub-assembly at a time**, each in its own file that the main script imports. The person watches every part arrive.
 
 With several models open, name the one you mean with `model`.
 
@@ -46,15 +47,55 @@ The labels are what the person reads in the tree, the parts list, the drawings, 
 - Copies share one label. The window counts them.
 - A project's own scheme wins. Leave the names in a STEP file as they are.
 
+## Make it so that it can be made
+
+Set `part.process` on every part, last, with its label and material: a boolean, a fillet, or a mirror gives a new shape without them. It is `laser`, `waterjet`, `router`, `bend`, `tube`, `mill`, `mill5`, `turn`, `print`, or `bought`. After each build the window checks by itself whether the part can be made that way, and what is wrong shows in its Checks panel.
+
+Build with the modules below. They come with the plugin, a script imports them by name, and they make shapes that the process can make. Read [library.md](library.md) once before the first part: it lists every function with its arguments.
+
+| For | Use |
+| --- | --- |
+| Bent sheet metal | `sheet_metal`: panels and flanges with bends and reliefs |
+| Plates and tubes | `stock`: rounded inside corners, truss and isogrid pockets, gussets, box and round tube, miters, copes |
+| Milled and turned parts | `machining`: pockets a cutter can reach, bores with ISO fits, tapped holes, shafts, grooves, keyways |
+| Printed parts | `printing`: teardrop holes, insert bosses, clearances, bridged counterbores |
+| Less weight | `lighten`: plate, tube, and pocket patterns sized by their loads |
+| Loads | `strength`: a stress study on a part |
+| Wires and cables | `wiring`: routes with real bends, harnesses, cut lengths |
+| Screws, bearings, gears, keys, rings, sprockets | `bd_warehouse`: `fastener`, `bearing`, `gear`, `shaft_key`, `retaining_ring`, `bushing`, `sprocket` |
+
+- The limits of the person's own shop go into `shop.json` beside the model, such as `{"laser": {"max_thickness": 10}}`.
+- `export` writes the flat patterns of sheet parts as `.dxf`, and the cut list with everything to make, buy, and wire as `.csv`.
+
+## Ask first
+
+Never guess, infer, or assume what the person wants or what a fact is. Every number and every choice in the design comes from one of four places: the person, a document, a calculation from those two, or a measurement of the model. If it comes from none of them, it is a question.
+
+1. **List what decides the design** before you ask, and mark what the request already answers. Go through all of these:
+   - What it does, what it handles or holds, and how it is judged: speed, force, reach, accuracy, life.
+   - The space it has, what it bolts to, and what must stay clear.
+   - The loads, the surroundings (heat, water, dust, people), and the safety it needs.
+   - The rules or standards that apply, and which version.
+   - How it is made: machines, their limits, materials and stock on hand, metric or inch, how many.
+   - What is bought: from which supplier, parts already chosen or on hand, such as motors and controllers.
+   - Limits on mass, size, cost, and noise.
+   - What the person wants at the end: a concept or parts ready to make, drawings, flat patterns, a cut list, a video, colors.
+2. **Sort it.** What an official source answers, look up. What follows from known numbers, calculate. All the rest, ask.
+3. **Ask all of it in one go**, with your question tool, in as many rounds right after each other as it takes. Put the questions that change the whole design first. Give each one choices with what they mean for the design, and say which you would take and why. A recommendation is not an answer: wait for theirs. Never ask what they already said or what you can look up.
+4. **Say back what you will build** in a few lines, with every answer in it. Then build to the end without stopping.
+
+When something new comes up later, do not fill it in. Put the question to the person at once with the others that are open, note it on the part with `note`, and go on with everything that does not depend on it. When nobody can answer, end with the open questions at the top of your answer, and say what waits for them.
+
+"You choose" is an answer: then choose, and write down what and why.
+
 ## Requirements
 
-Limits of a field, a client, or a competition are not built in. Never fill one in from memory. They come from the chat, from a document the person gives you, or from the official source that their request points to.
+Limits of a field, a client, or a competition are not built in. Never fill one in from memory. They come from the person, from a document they give you, or from the official source that their request points to.
 
-- **Ask what decides a dimension**: the rules, what the machine must handle and reach, the place it works in, the loads, and the parts to buy. Look those up, and nothing else.
-- **Look things up at the same time.** Give each topic to its own agent when you have agents. Each one brings back the number, its unit, and where it stands: the document, its version, and the page or section.
+- **Look things up at the same time.** Give each topic to its own agent when you have agents. Each one brings back the number, its unit, and where it stands: the document, its version, and the page or section. What it did not find, it says so.
 - **Use the official document**: the manual, the standard, the drawing, or the maker's data sheet, in its newest version with its corrections. Other pages only help to find it. Confirm a number that the whole design rests on in a second place, such as the drawing.
-- **Write them down** in `requirements.md` beside the model, one line each with number, source, and how it is checked, and as named constants in a module that the parts import. Mark a number without a source as assumed.
-- **Go on.** When the person asked for the whole design, show the list and start. Stop to ask only when two limits conflict, or when a choice would change the whole machine.
+- **Write them down** in `requirements.md` beside the model, one line each with number, source, and how it is checked, and as named constants in a module that the parts import. The source is a document and its page, "the person" with the date, or the calculation. A line without a source is an open question.
+- **Two sources that disagree** are a question too.
 - **Check them** with `run` after a change that could break one. Say which ones you cannot check.
 
 ## Work by code, not by eye
@@ -72,6 +113,7 @@ The window is for the person. You have the exact shapes, which is faster and mor
   print(measure("GBX-000 Gearbox/GBX-101 Front Plate", "GBX-000 Gearbox/GBX-301 Motor")["distance"])
   ```
 
+- `run` also works in a new, empty project: look up the sizes of bought parts there before you design. `say("...")` in it tells the person what you found.
 - Send calls that do not need each other's answers together.
 - Do not click, type, or take screenshots in the Browser pane. `view` moves the same camera at once.
 - Take a `screenshot` only for how something looks, or when the person asks for a picture.
@@ -79,9 +121,10 @@ The window is for the person. You have the exact shapes, which is faster and mor
 ## Large models
 
 - Give every part its own function or file, and build an assembly from them, so that one part can change alone.
-- Place copies with `copy.copy(part)` and a new `location`. Copies share one mesh, so hundreds of screws cost as much as one.
+- Place copies with `part.moved(Location(...))`. It keeps the part's own place, which some bought parts have, such as bearings. Copies share one mesh, so hundreds of screws cost as much as one.
+- Put `@kept` (`from keep import kept`) before each function that builds a part. A save then builds only the parts whose code or numbers changed.
 - Work on a part in its own file, then open the assembly.
-- `film` saves the history as a video, as a timelapse or in real time. The captions are what you said with `say`, so say what a person would want to read there.
+- `film` saves the history as a video, as a timelapse or in real time. Its `camera` can turn around the model, follow the parts being added, zoom out as the model grows, stand still, or turn as the window did. For the ones that keep an angle, set that angle first with `view`. The captions are what you said with `say`, so say what a person would want to read there.
 
 ## Point at things
 
@@ -107,8 +150,10 @@ What the person selects, moves, or notes arrives with their next message, and in
 
 ## Check before you say it is right
 
-- Measure what matters with `run`: walls, clearances, overlaps, and hole spacing.
-- For standard screws, nuts, washers, and bearings use `bd_warehouse`, not a shape of your own. Do not download parts from a supplier's site for the person: many suppliers do not allow it. Ask them for the file.
-- Say what you did not check. This window shows shape and size. It does not say whether a part is strong enough or can be made.
+- Call `check` after each sub-assembly and at the end. It answers with the parts that cut into each other or touch nothing, the parts that cannot be made as they are, and the stress studies. Do not write such checks yourself. Fix what it finds, or say why it is meant to be so.
+- Give the parts that carry the load a study, with the real loads and where they come from. A study is of one part, fixed and loaded by hand, and says nothing about buckling or fatigue.
+- Measure the rest with `run`: clearances of moving parts, hole spacing, and what the requirements ask for. Move a mechanism through its positions there.
+- For standard parts use `bd_warehouse`, not a shape of your own. Do not download parts from a supplier's site for the person: many suppliers do not allow it. Ask them for the file.
+- Say what you did not check.
 
 Only open a script you wrote or have read, because opening it runs it.

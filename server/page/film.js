@@ -16,6 +16,7 @@ const TALL = Math.tan(FOV * Math.PI / 360);
 // How much of the frame the model fills at most.
 const WIDE = 0.86, HIGH = 0.73;
 const ORBIT_SPEED = 6; // degrees a second
+const NEAREST = 0.4; // how close the camera goes to new parts, as a share of its distance from the whole model
 export const AHEAD = 2; // seconds the camera sees a build coming
 
 export const codecFor = ([w, h]) => w * h > 2_100_000 ? 'avc1.640033' : 'avc1.640028';
@@ -36,7 +37,7 @@ const breathe = () => new Promise(done => {
 
 // ---- Camera ----
 
-const plain = { camera: null, hidden: [], ghost: [], highlight: {}, selection: [], section: null, explode: 0, mode: 'shaded', compare: 0, moves: {} };
+export const plain = { camera: null, hidden: [], ghost: [], highlight: {}, selection: [], section: null, explode: 0, mode: 'shaded', compare: 0, moves: {} };
 
 // The recorded camera, averaged over 0.8 s so that it glides.
 function recordedAt(views, t) {
@@ -76,11 +77,12 @@ function safeArea(timeline, size, specs) {
   return area;
 }
 
-// The view to draw film time t with: the direction from the camera option, and always the whole
-// model in frame, in perspective through a long lens. `current` is the page's camera, for camera: fixed.
-// `boxesOf(i)` gives the part boxes of build i.
+// The view to draw film time t with, in perspective through a long lens. The camera option sets the
+// direction and what is in frame: the whole model of the time (orbit, grow, recorded), the largest one of
+// the film (still), or the new parts (follow). `current` is the page's camera, for still and grow.
+// `boxesOf(i, fresh)` gives the part boxes of build i, or only of the parts that are new or changed in it.
 export function viewAt(timeline, t, options, size, current, boxesOf) {
-  const own = options.camera === 'fixed', follows = options.camera === 'recorded' && timeline.views.length;
+  const how = options.camera, own = how === 'still' || how === 'grow', closer = how === 'follow', follows = how === 'recorded' && timeline.views.length;
   const aimAt = own ? () => current : follows ? t => recordedAt(timeline.views, t) : t => turned(t, timeline.seconds);
   // Cuts and hidden parts came and went while the work was done: only the recorded camera shows them.
   const { camera: _, build, time, at, ...kept } = follows ? timeline.views.findLast(v => v.time <= timeline.realAt(t)) ?? {} : {};
@@ -88,14 +90,19 @@ export function viewAt(timeline, t, options, size, current, boxesOf) {
   const area = safeArea(timeline, size, options.specs !== false);
   // Each build has one place for the camera, good for all the time it shows. The camera glides from one
   // to the next, ahead of the build, so that the frame is wide enough before a part appears.
-  const target = new THREE.Vector3(), { starts, seconds, places = timeline.places = new Map() } = timeline;
+  const target = new THREE.Vector3(), { seconds, places = timeline.places = new Map() } = timeline;
+  // After the last new parts, the whole model.
+  const count = timeline.starts.length, starts = closer ? [...timeline.starts, seconds - 0.5] : timeline.starts;
   let distance = 0, sum = 0;
   for (let i = timeline.indexAt(t); i < starts.length && (starts[i] < t + AHEAD || !sum); i++) {
     const share = glide((starts[i + 1] ?? Infinity) - t) - (i ? glide(starts[i] - t) : 0);
-    if (!places.has(i) && boxesOf(i)) {
+    const boxes = places.has(i) ? null : how === 'still' ? largest(timeline.builds) : boxesOf(Math.min(i, count - 1));
+    if (boxes) {
       // An orbit fits the whole turn, so that it moves back only when the model grows.
-      const from = follows ? Math.max(0, starts[i] - AHEAD) : 0, to = follows ? starts[i + 1] ?? seconds : seconds;
-      places.set(i, framed(Array.from({ length: 13 }, (_, k) => aimAt(from + (to - from) * k / 12)), boxesOf(i), size, area));
+      const part = follows || closer, from = part ? Math.max(0, starts[i] - AHEAD) : 0, to = part ? starts[i + 1] ?? seconds : seconds;
+      const aims = Array.from({ length: 13 }, (_, k) => aimAt(from + (to - from) * k / 12));
+      const all = framed(aims, boxes, size, area), near = closer && i < count && framed(aims, boxesOf(i, true), size, area);
+      places.set(i, near ? { target: near.target, distance: Math.max(near.distance, all.distance * NEAREST) } : all);
     }
     const place = places.get(i);
     if (!place || share <= 0) continue;
@@ -112,6 +119,10 @@ export function viewAt(timeline, t, options, size, current, boxesOf) {
     height: 2 * distance * TALL, projection: 'perspective', fov: FOV };
   return { ...base, camera };
 }
+
+// One box round every build of the film.
+const largest = builds => [builds.reduce((box, { summary }) =>
+  summary?.bbox ? box.union(new THREE.Box3(...summary.bbox.map(corner => new THREE.Vector3(...corner)))) : box, new THREE.Box3())];
 
 // How much of the glide is done `left` seconds before its end: 0 to 1, without a start or a stop to notice.
 function glide(left) {
