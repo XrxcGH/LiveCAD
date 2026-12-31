@@ -281,6 +281,23 @@ class Parts(Check):
         self.assertNotIn("DRAWN BY", words(sheet))
         self.assertGreaterEqual(words(sheet).count("Not stated"), 4)
 
+    def test_title_block_rows_have_room(self):
+        """The tails of g and y end above the line under them, also where a long value is set small."""
+        canvas = d.Canvas()
+        d._title_block(canvas, 0, 0, {"MASS": "107 g", "PROCESS": "Machined, 3 axes", "FINISH": "gy " * 40}, False)
+        for item in canvas.items:
+            if item["type"] == "text":
+                above = item["at"][1] % d.TITLE_ROW - 0.3 * item["height"]
+                self.assertGreater(above, 0.8, item["text"])
+        self.assertIn(("Machined, 3 axes", d.H), [(x["text"], x["height"]) for x in canvas.items if x["type"] == "text"])
+
+    def test_material_takes_the_room_of_short_names(self):
+        long = "Alloy Steel 4140, Quenched and Tempered"
+        for name, whole in (("Shaft", True), ("A Name That Fills Its Column to the Very End of the Line", False)):
+            columns = d._parts_columns([(1, "GBX-401", name, 1, long)])
+            self.assertEqual(sum(w for _, w in columns), d.TITLE_W)
+            self.assertEqual(d.fit(long, columns[4][1] - 2, d.SMALL)[0] == long, whole)
+
     def test_no_solid(self):
         with self.assertRaises(ValueError):
             d.sheets([part(b.Rectangle(10, 10))])

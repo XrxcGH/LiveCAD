@@ -2,6 +2,13 @@
 
 What changed for you in each version.
 
+## 0.5.0
+
+### Fixed
+
+- The title block of a drawing has taller rows. Before, letters such as g and y touched the line under them.
+- The parts list of an assembly drawing writes out a long material when the names leave room for it.
+
 ## 0.4.0
 
 ### New

@@ -29,6 +29,10 @@ Watch Claude design a part or a whole machine, live, in a 3D window beside the c
 - **Draws engineering drawings** as PDF: the assembly with balloons and a parts list, and a dimensioned sheet for each part that is made, with views, hole callouts, bends, fits, and a title block.
 - **Lets Claude work at its own speed.** Claude asks the exact shapes by code instead of looking at pictures, and each edit it makes answers with the build result.
 
+A drawing as it comes out, of the example gearbox:
+
+![The assembly drawing of the example gearbox: a view with numbered balloons, front and side views with sizes, the parts list, and the title block](docs/pictures/drawing.png)
+
 ## Install
 
 You need [Claude Code](https://code.claude.com/docs) and [uv](https://docs.astral.sh/uv/getting-started/installation/). uv fetches Python and the CAD kernel by itself.
