@@ -1,7 +1,7 @@
 name: Test
 on:
   push:
-    branches: [main]
+    branches: [main, "test/**"]  # a test branch runs everything before main has it
   pull_request:
 permissions:
   contents: read
