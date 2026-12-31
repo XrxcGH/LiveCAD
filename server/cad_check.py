@@ -33,7 +33,7 @@ def check(job):
         if process in (None, "bought", "wire"):
             continue
         limits = job["limits"].get(process)
-        material = part.get("material") if process == "bend" else None  # the others do not depend on it
+        material = part.get("material") if process in ("bend", "router") else None  # the others do not depend on it
         key = json.dumps(["made", part["mesh"], process, limits, material], sort_keys=True)
         if key not in making:
             if key not in kept and time.monotonic() < end:

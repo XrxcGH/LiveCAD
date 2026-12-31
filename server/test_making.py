@@ -278,6 +278,10 @@ class Making(unittest.TestCase):
         found = self.assert_rules(pocketed(0), "router", ["inside-corner"], "9 places", "4 mm tool")
         self.assertEqual(len(found[0]["faces"]), 9)
         self.assert_rules(pocketed(1), "router", ["inside-corner"], "radius is 1 mm")
+        thick = plate(19.05).wrapped
+        self.assertEqual([[f["rule"] for f in check(thick, "router", limits, material)] for limits, material in (
+            (None, "hardwood_birch"), (None, "alu_g6061_t6"), ({"max_thickness": 15}, "hardwood_birch"))],
+            [[], ["thickness"], ["thickness"]])
         bored = plate(6) - rod(50, 40, -1, 3, 8) - rod(50, 40, 3, 6, 4)
         self.assert_rules(bored, "router", [])
         self.assert_rules(bored, "laser", ["second-operation"])
