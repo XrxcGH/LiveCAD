@@ -1,0 +1,1011 @@
+"""uv run --no-project --python ">=3.12,<3.15" server/test_server.py"""
+import base64
+import http.client
+import io
+import itertools
+import json
+import os
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+SERVER = Path(__file__).resolve().parent / "server.py"
+PNG = b"\x89PNG\r\n\x1a\n" + b"picture"
+
+PARTS = '''
+import os
+from build123d import *
+from ocp_vscode import show, Camera, set_defaults
+set_defaults(reset_camera=Camera.KEEP)
+print("hello from the script \u2713")
+os.write(1, b"written below Python\\n")
+
+block = Box({size}, 20, 30)
+legs = [Pos(x, 0, 0) * Cylinder(2, 10) for x in (0, 40)]
+for leg in legs:
+    leg.label = "leg"
+side = Compound(label="side", children=legs)
+side.location = Location((100, 0, 0))
+flat = Rectangle(3, 4)
+show(block, Compound(label="frame", children=[side]), flat)
+'''
+
+
+def scale_script(count, thickness=4.0):
+    """`count` placed parts from about 60 shapes: plates with holes, tubes, screws and nuts."""
+    return f"""
+from bd_warehouse.fastener import HexNut, SocketHeadCapScrew
+from build123d import *
+
+def plate(width, thickness):
+    body = Box(width, 30, thickness)
+    for x in (-width / 3, 0, width / 3):
+        body -= Pos(x, 0, 0) * Cylinder(3, thickness * 2)
+    return body
+
+shapes = [plate(40 + 2 * i, {thickness} if i == 0 else 4) for i in range(20)]
+shapes += [Cylinder(5 + i / 2, 60) - Cylinder(3 + i / 2, 60) for i in range(20)]
+sizes = ("M3-0.5", "M4-0.7", "M5-0.8", "M6-1", "M8-1.25")
+shapes += [SocketHeadCapScrew(size, length=length, simple=True) for size in sizes for length in (12, 20)]
+shapes += [HexNut(size, simple=True) for size in sizes]
+show(*[Pos(90 * (i % 25), 90 * (i // 25), 0) * shapes[i % len(shapes)] for i in range({count})],
+     names=[f"p{{i}}" for i in range({count})])
+"""
+
+
+class Server:
+    def __init__(self, *arguments, env=None):
+        self.process = subprocess.Popen(
+            ["uv", "run", "--no-project", "--python", ">=3.12,<3.15", str(SERVER), "--parent-stdin", *arguments],
+            env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        info = json.loads(self.process.stdout.readline())
+        self.port, self.token = info["port"], info["token"]
+
+    def request(self, path, body=None, token=None, headers=None, raw=None):
+        """(status, body): parsed when it is JSON. The headers of the answer are left in `self.headers`."""
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=600)
+        headers = {"X-Token": self.token if token is None else token, **(headers or {})}
+        data = raw if raw is not None else None if body is None else json.dumps(body).encode()
+        connection.request("GET" if data is None else "POST", path, data, headers)
+        response = connection.getresponse()
+        content = response.read()
+        self.headers = response.headers
+        connection.close()
+        if response.headers["Content-Type"] == "application/json":
+            content = json.loads(content)
+        return response.status, content
+
+    def ok(self, path, body=None):
+        status, content = self.request(path, body)
+        assert status == 200, (status, content)
+        return content
+
+    def close(self):
+        self.process.stdin.close()
+        self.process.wait(20)
+        self.process.stdout.close()
+
+
+def glb_box(data):
+    """[[x, y, z] low, high] in mm of everything a GLB file places."""
+    doc = json.loads(data[20:20 + struct.unpack_from("<I", data, 12)[0]])
+    found = []
+
+    def times(a, b):  # 4x4, column by column
+        return [sum(a[r + 4 * k] * b[k + 4 * c] for k in range(4)) for c in range(4) for r in range(4)]
+
+    def walk(index, parent):
+        node = doc["nodes"][index]
+        x, y, z, w = node.get("rotation", [0, 0, 0, 1])
+        s, t = node.get("scale", [1, 1, 1]), node.get("translation", [0, 0, 0])
+        local = node.get("matrix") or [
+            (1 - 2 * (y * y + z * z)) * s[0], 2 * (x * y + z * w) * s[0], 2 * (x * z - y * w) * s[0], 0,
+            2 * (x * y - z * w) * s[1], (1 - 2 * (x * x + z * z)) * s[1], 2 * (y * z + x * w) * s[1], 0,
+            2 * (x * z + y * w) * s[2], 2 * (y * z - x * w) * s[2], (1 - 2 * (x * x + y * y)) * s[2], 0, *t, 1]
+        here = times(parent, local)
+        for primitive in doc["meshes"][node["mesh"]]["primitives"] if "mesh" in node else []:
+            ends = doc["accessors"][primitive["attributes"]["POSITION"]]
+            for corner in itertools.product(*zip(ends["min"], ends["max"])):
+                found.append([1000 * sum(here[r + 4 * k] * v for k, v in enumerate((*corner, 1))) for r in range(3)])
+        for child in node.get("children", []):
+            walk(child, here)
+
+    for root in doc["scenes"][doc.get("scene", 0)]["nodes"]:
+        walk(root, [float(i % 5 == 0) for i in range(16)])
+    return [[end(p[k] for p in found) for k in range(3)] for end in (min, max)]
+
+
+def alive(pid):
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+    import ctypes  # os.kill(pid, 0) would interrupt the process on Windows
+    kernel = ctypes.windll.kernel32
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    code = ctypes.c_ulong()
+    running = bool(handle) and kernel.GetExitCodeProcess(handle, ctypes.byref(code)) and code.value == 259
+    kernel.CloseHandle(handle)
+    return running
+
+
+class Tests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = Path(tempfile.mkdtemp(prefix="cad-test-"))
+        cls.server = Server(env={**os.environ, "LIVE_CAD_TOKEN": "from-the-environment"})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.close()
+        shutil.rmtree(cls.folder, ignore_errors=True)
+
+    def write(self, name, text):
+        path = self.folder / name
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def open(self, name, text=None):
+        path = str(self.folder / name) if text is None else self.write(name, text)
+        return self.server.ok("/api/open", {"path": path, "wait": 600})
+
+    def after(self, build_id):
+        """The state once a build newer than `build_id` has finished."""
+        for _ in range(1200):
+            build = self.server.ok("/api/state")["build"]
+            if build["id"] > build_id and build["status"] in ("ok", "error"):
+                return self.server.ok("/api/state")
+            time.sleep(0.1)
+        self.fail("no new build")
+
+    def mesh(self, name):
+        """The JSON of a mesh and the whole block."""
+        status, data = self.server.request(f"/api/mesh/{name}")
+        self.assertEqual(status, 200)
+        return json.loads(data[4:4 + struct.unpack_from("<I", data)[0]]), data
+
+    def parts(self, state):
+        """ref -> model.json entry joined with the JSON of its mesh, whose sizes are checked."""
+        parts = {}
+        for part in self.server.ok(f"/api/model.json?b={state['build']['shown']}")["parts"]:
+            mesh, data = self.mesh(part["mesh"])
+            length = struct.unpack_from("<I", data)[0]
+            floats = mesh["positions"] + mesh["normals"] + mesh["lines"]
+            self.assertEqual(len(data), 4 + length + 4 * (floats + mesh["indices"]))
+            indices = struct.unpack_from(f"<{mesh['indices']}I", data, 4 + length + 4 * floats)
+            self.assertLess(max(indices, default=-1), mesh["positions"] // 3 or 1)
+            parts[part["ref"]] = {**mesh, **part}
+        return parts
+
+    def test_0_activity_words(self):
+        from history import named
+        top = "GBX-000 Gearbox/GBX-200 Drive Train/"
+        for refs, text in (([top + "GBX-201 Input Shaft"], "Input Shaft"), ([top + "M4 Washer", top + "M4 Washer~2"], "M4 Washer ×2"),
+                           ([top + "GBX-201 Input Shaft", top + "Ball~3"], "2 parts of Drive Train"),
+                           (["Gearbox/A", "Gearbox/B"], "2 parts"), (["Plate~2#face3"], "Plate, face3"),
+                           (["Plate#face1", "Plate#face2"], "2 faces"), (["left~wing"], "left~wing")):
+            self.assertEqual(named(refs), text)
+
+    def test_0b_static_touches_no_file_for_a_network_name(self):
+        from checks import Bad
+        from server import Handler
+        with mock.patch.object(Path, "resolve", side_effect=AssertionError("went to the file system")):
+            for name in ("\\\\127.0.0.1\\x\\y", "//127.0.0.1/x/y"):
+                with self.assertRaises(Bad) as refused:
+                    Handler.static(None, name)
+                self.assertEqual(refused.exception.status, 404)
+
+    def test_0c_face_colors_follow_and_are_not_lost(self):
+        from look import follow_faces, read_look
+
+        def face(z, area):
+            return {"type": "plane", "center": [0, 0, z], "normal": [0, 0, 1], "area": area}
+
+        def follow(colored, faces, height=10):
+            record = {"ref": "box#face1", "color": "#f00", **colored, "origin": [0, 0, 0]}
+            mesh = {"bbox": [[-10, -10, -height / 2], [10, 10, height / 2]], "faces": faces}
+            follow_faces([record], lambda ref: mesh)
+            return record["on"] and record["ref"]
+
+        self.assertEqual(follow(face(5, 400), [face(10, 400)], height=20), "box#face1")  # twice as high
+        self.assertFalse(follow(face(5.5, 50), [face(5, 1550)]))  # the boss is gone: not the plate under it
+        self.assertEqual(follow(face(5, 100), [face(5, 125), face(5.5, 100)]), "box#face2")  # by area
+
+        class Faces(list):
+            def __iter__(self):
+                raise AssertionError("looked through every face")
+
+        self.assertEqual(follow(face(5, 400), Faces([face(5, 400)])), "box#face1")
+
+        path = self.folder / "many.look.json"
+        record = {"ref": "box#face1", "color": "#f00", **face(5, 400), "origin": [0, 0, 0]}
+        for text in (json.dumps({"parts": {}, "faces": [record] * 301}), "<<<<<<< a merge"):
+            path.write_text(text)
+            self.assertRaises(ValueError, read_look, str(path), None)
+
+    def test_0d_the_disk_limit_counts_builds_and_meshes_only(self):
+        from history import size
+        data = self.folder / "sized"
+        for name, length in (("b1/log.txt", 10), ("mesh/a", 5), ("views.jsonl", 1000), ("tmp1/x", 100)):
+            (data / name).parent.mkdir(parents=True, exist_ok=True)
+            (data / name).write_bytes(b"x" * length)
+        self.assertEqual(size(data), 15)
+
+    def test_0e_saves_and_late_answers(self):
+        import builder
+        from queries import Queries
+
+        # a save while the watcher holds the change: the build is asked for before the lock is let go
+        b, gap, asked = builder.Builder(), [], []
+
+        class Watched(threading.Condition):
+            def __exit__(self, *error):
+                if b.watched["a.py"] == 2 and not asked:
+                    gap.append(True)
+                return super().__exit__(*error)
+
+        b.cond, b.watched, b.model = Watched(), {"a.py": 1}, {"path": "a.py"}
+        b.request = lambda: asked.append(True)
+        with mock.patch.object(builder, "stat", return_value=2), \
+                mock.patch.object(builder.time, "sleep", side_effect=[None, None, SystemExit]):
+            self.assertRaises(SystemExit, b.watcher)
+        self.assertEqual((asked, gap), ([True], []))
+
+        # a save as soon as the builder lets go of the lock stops the build it just took on
+        b, taken = builder.Builder(), []
+
+        class Saved(threading.Condition):
+            def __exit__(self, *error):
+                super().__exit__(*error)
+                if taken and b.wanted == 1:
+                    b.wanted = 2
+                    if b.current:
+                        b.current.kill()
+
+        worker = mock.Mock(pid=1, dead=False)
+        worker.ask.return_value = {}
+        b.cond, b.data, b.wanted, b.current, b.fresh = Saved(), self.folder, 1, None, False
+        b.last_id, b.model, b.catalog, b.build = 700, {"path": "a.py"}, {}, {}
+        b.take, b.touch, b.drop = lambda fresh: taken.append(fresh) or worker, lambda: None, lambda w: None
+        b.run_build(1)
+        worker.kill.assert_called()
+
+        # a measurement that ends after a new build is not shown on it
+        q = Queries()
+        q.cond, q.build, q.data, q.measure, q.touch = threading.RLock(), {"shown": 1}, ".", None, lambda: None
+
+        def query(job, timeout):
+            q.build["shown"] = 2
+            return {"measure": {"properties": {}}}
+
+        q.query = query
+        q.measure_refs("a", None)
+        self.assertIsNone(q.measure)
+
+        # a comparison whose mesh was removed while it was made is made again, not served
+        q.history = {2: {"previous": 1, "meshes": set()}, 1: {}}
+        q.load_parts, q.mesh = lambda number: {}, None
+        (self.folder / "b2").mkdir()
+        q.query = lambda job, timeout: (self.folder / "b2" / "diff.json").write_text('{"parts": [{"mesh": "gone"}]}')
+        q.data = self.folder
+        self.assertRaisesRegex(Exception, "no comparison", q.diff, 2)
+        self.assertFalse((self.folder / "b2" / "diff.json").exists())
+
+    def test_1_refusals(self):
+        server = self.server
+        self.assertEqual(server.token, "from-the-environment")
+        lock = subprocess.run(["uv", "lock", "--check", "--script", str(SERVER.with_name("worker.py"))],
+                              capture_output=True, text=True)
+        self.assertTrue(SERVER.with_name("worker.py.lock").is_file() and lock.returncode == 0, lock.stderr)
+        self.assertEqual(server.request("/api/state", token="wrong")[0], 403)
+        self.assertEqual(server.request("/api/view", {"explode": 1}, token="")[0], 403)
+        self.assertEqual(server.request("/api/state", headers={"Host": "evil.example"})[0], 403)
+        self.assertEqual(server.request("/", headers={"Host": "evil.example"})[0], 403)
+        for path in ("/static/../server.py", "/static/..%2fserver.py", "/static/..%5cserver.py",
+                     "/static/%2e%2e/worker.py", "/static//etc/passwd"):
+            self.assertEqual(server.request(path)[0], 404, path)
+        for body in ({"path": "relative.py"}, {"path": str(SERVER.with_suffix(".txt"))}, {"path": 3}):
+            self.assertEqual(server.request("/api/open", body)[0], 400, body)
+        self.assertEqual(server.request("/api/view", raw=b" " * 1_000_001)[0], 400)
+        self.assertEqual(server.request("/api/mesh/..%2f..%2fx")[0], 400)
+        server.request("/")
+        self.assertIn("default-src 'none'", server.headers["Content-Security-Policy"])
+        self.assertIn("'sha256-", server.headers["Content-Security-Policy"])
+        server.request("/api/state", token="wrong")
+        self.assertEqual(server.headers["X-Content-Type-Options"], "nosniff")
+        self.assertIsNone(server.headers["Access-Control-Allow-Origin"])
+
+    def test_1b_a_burst_of_connections(self):
+        from server import Handler, Server as Listening
+        server = Listening(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        connections = []
+        for _ in range(100):  # all of them wait at once: nothing accepts yet
+            connections.append(http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5))
+            connections[-1].connect()
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        answers = []
+        for connection in connections:
+            connection.request("GET", "/")
+            answers.append(connection.getresponse().status)
+            connection.close()
+        self.assertEqual(answers, [200] * 100)
+
+    def test_2_view_validation(self):
+        server = self.server
+        before = server.ok("/api/state")
+        for body in ({"nonsense": 1}, {"explode": 2}, {"explode": True}, {"mode": "solid"},
+                     {"highlight": {"a": "url(x)"}}, {"highlight": {"a": "red; x"}},
+                     {"moves": {"a": {"position": [0, 0, 0]}}}, {"section": {"axis": "w", "offset": 0, "flip": False}},
+                     {"goto": {"zoom": 0}}, {"camera": {"position": [0, 0, 1e999]}}, {"explode": 0, "by": "a b"},
+                     {"explode": 0.5, "hidden": [1]}):
+            self.assertEqual(server.request("/api/view", body)[0], 400, body)
+        self.assertEqual(server.ok("/api/state")["view"], before["view"])
+        state = server.ok("/api/view", {"explode": 0.5, "highlight": {"a": "#f00"}, "by": "test"})
+        self.assertEqual((state["view"]["explode"], state["view"]["by"]), (0.5, "test"))
+        self.assertGreater(state["rev"], before["rev"])
+
+    def test_3_build_measure_change(self):
+        state = self.open("parts.py", PARTS.format(size=10))
+        build = state["build"]
+        self.assertEqual(build["status"], "ok", build)
+        self.assertIn("hello from the script \u2713", build["log"])
+        self.assertIn("written below Python", build["log"])
+        parts = self.parts(state)
+        self.assertEqual(sorted(parts), ["block", "flat", "frame/side/leg", "frame/side/leg~2"])
+        self.assertAlmostEqual(parts["block"]["volume"], 6000, places=6)
+        self.assertEqual(parts["flat"]["volume"], 0)
+        self.assertAlmostEqual(parts["frame/side/leg~2"]["center"][0], 140, places=6)  # moved by its parent
+        self.assertEqual(parts["frame/side/leg"]["mesh"], parts["frame/side/leg~2"]["mesh"])  # copies share
+        self.assertAlmostEqual(parts["frame/side/leg~2"]["matrix"][12], 140, places=6)
+        self.assertIsNone(parts["block"]["matrix"])
+        block = parts["block"]
+        right = next(i for i, f in enumerate(block["faces"], 1) if abs(f["center"][0] - 5) < 1e-6)
+        left = next(i for i, f in enumerate(block["faces"], 1) if abs(f["center"][0] + 5) < 1e-6)
+        top = next(i for i, f in enumerate(block["faces"], 1) if abs(f["center"][2] - 15) < 1e-6)
+        for got, want in zip(block["faces"][right - 1]["normal"], (1, 0, 0)):
+            self.assertAlmostEqual(got, want, places=5)
+
+        answer = self.server.ok("/api/measure", {"a": f"block#face{right}", "b": f"block#face{left}"})
+        self.assertAlmostEqual(answer["distance"], 10, places=6)
+        self.assertAlmostEqual(answer["angle"], 0, places=6)
+        answer = self.server.ok("/api/measure", {"a": f"block#face{right}", "b": f"block#face{top}"})
+        self.assertAlmostEqual(answer["angle"], 90, places=6)
+        side = lambda ref: next(i for i, f in enumerate(parts[ref]["faces"], 1) if f["type"] == "cylinder")
+        a, b = (f"{ref}#face{side(ref)}" for ref in ("frame/side/leg", "frame/side/leg~2"))
+        answer = self.server.ok("/api/measure", {"a": a, "b": b})
+        self.assertAlmostEqual(answer["axis_distance"], 40, places=6)
+        self.assertAlmostEqual(answer["distance"], 36, places=6)
+        self.assertEqual(self.server.request("/api/measure", {"a": "block#face99"})[0], 400)
+        self.server.ok("/api/export", {"path": str(self.folder / "again.step")})
+
+        note = self.server.ok("/api/notes", {"text": "too thin", "ref": "block#face1"})
+        self.assertTrue(self.server.ok("/api/notes/done", {"id": note["id"]})["done"])
+
+        # saving rebuilds; the changed part loses its move and face refs, the others keep theirs
+        move = {"position": [1, 2, 3], "rotation": [0, 0, 90]}
+        self.server.ok("/api/view", {"moves": {"block": move, "flat": move},
+                                     "selection": ["block#face1", "block", "gone", "flat#face1"]})
+        self.write("parts.py", PARTS.format(size=12))
+        state = self.after(build["id"])
+        self.assertEqual(state["build"]["change"]["changed"], ["block"])
+        self.assertAlmostEqual(state["build"]["change"]["volume"], 1200, places=6)
+        self.assertEqual(state["build"]["previous"], build["shown"])
+        self.assertEqual(list(state["view"]["moves"]), ["flat"])
+        self.assertEqual(state["view"]["selection"], ["block", "flat#face1"])
+
+        activity = {a["text"]: a["detail"] for a in state["activity"]}
+        self.assertEqual(activity.get("Changed block"), "Changed: block\nVolume: +1200 mm³")
+        history = self.server.ok("/api/history")["builds"]
+        self.assertEqual([h["id"] for h in history][-2:], [build["shown"], state["build"]["shown"]])
+        self.assertEqual(history[-1]["change"]["changed"], ["block"])
+
+        state = self.open("again.step")
+        self.assertEqual(state["build"]["status"], "ok", state["build"])
+        self.assertIn("frame/side/leg~2", " ".join(self.parts(state)))
+
+    def test_4_errors_keep_the_last_good_model(self):
+        self.write("helper.py", "def size():\n    return 2\n")
+        good = ("from build123d import *\nfrom helper import size\n"
+                "with BuildPart() as cube:\n    Box(size(), size(), size())\n")
+        state = self.open("uses.py", good)
+        self.assertEqual(list(self.parts(state)), ["cube"], state["build"])  # no show(), no result
+        shown = state["build"]["shown"]
+
+        self.write("helper.py", "def size():\n    return 1 / 0\n")  # an imported module is watched too
+        build = self.after(state["build"]["id"])["build"]
+        self.assertEqual((build["status"], build["shown"]), ("error", shown))
+        self.assertEqual((Path(build["error"]["file"]).name, build["error"]["line"]), ("helper.py", 2))
+        self.assertIn("ZeroDivisionError", build["error"]["message"])
+
+        self.write("helper.py", "def size():\n    return 3\n")
+        state = self.after(build["id"])
+        self.assertAlmostEqual(state["build"]["summary"]["volume"], 27, places=6)
+        shown = state["build"]["shown"]
+
+        build = self.open("uses.py", "from build123d import *\n\nresult = Box(1, 1, 1\n")["build"]
+        self.assertEqual((build["status"], build["shown"], build["error"]["line"]), ("error", shown, 3), build)
+        self.assertIn("SyntaxError", build["error"]["message"])
+
+    def test_5_latest_save_wins(self):
+        marker = self.folder / "running"
+        slow = ("import pathlib, time\nfrom build123d import *\n"
+                f"pathlib.Path({str(marker)!r}).touch()\ntime.sleep(250)\nresult = Box(1, 1, 1)\n")
+        self.server.ok("/api/open", {"path": self.write("slow.py", slow), "wait": 0})
+        for _ in range(3000):
+            if marker.exists():
+                break
+            time.sleep(0.1)
+        self.assertTrue(marker.exists())
+        start = time.monotonic()
+        self.write("slow.py", "from build123d import *\nresult = Box(2, 2, 2)\n")
+        for _ in range(2000):
+            build = self.server.ok("/api/state")["build"]
+            if build["status"] == "ok" and abs(build["summary"]["volume"] - 8) < 1e-6:
+                break
+            time.sleep(0.1)
+        self.assertAlmostEqual(build["summary"]["volume"], 8, places=6)
+        self.assertLess(time.monotonic() - start, 200)  # the 250 s sleep was not waited for
+
+    def test_6_crash_and_empty(self):
+        build = self.open("crash.py", "import os\nprint('going')\nos._exit(3)\n")["build"]
+        self.assertEqual(build["status"], "error")
+        self.assertIn("crashed", build["error"]["message"])
+        self.assertIn("going", build["log"])
+        build = self.open("nothing.py", "x = 1\n")["build"]
+        self.assertIn("no shapes", build["error"]["message"])
+
+        # a history entry that cannot be written: the build is good all the same
+        state = self.open("full.py", "import os, sys\nfrom build123d import *\nresult = Box(1, 1, 1)\n"
+                          "os.makedirs(os.path.join(os.path.dirname(sys.pycache_prefix), 'entry.part'))\n")
+        self.assertEqual(state["build"]["status"], "ok", state["build"])
+        self.assertIn(state["build"]["shown"], [b["id"] for b in self.server.ok("/api/history")["builds"]])
+
+    def test_6a_what_a_script_shows(self):
+        script = """from build123d import *
+with BuildPart(Plane.XZ.offset(50)) as post:
+    Box(10, 20, 30)
+odd = Pos(40) * Box(1, 1, 1)
+odd.label = "a\\u2028b" + "c" * 100
+loose = Rot(0, 0, 45) * Rectangle(10, 10).wire()
+shell = Pos(100) * Box(20, 20, 20)
+ball = Pos(100) * Sphere(3)
+placed = Pos(10, 20, 50) * Box(4, 6, 8)
+sheet = Pos(0, 0, 90) * Rectangle(5, 5)
+twins = [Pos(x, 60, 0) * Box(2, 2, 2) for x in (0, 10, 20)]
+twins[0].color, twins[1].color = Color("red"), Color("blue")
+show(post, odd, loose, shell, ball, placed, sheet, *twins,
+     names=["post", None, "loose", "shell", "ball", "placed", "sheet", "Tr\u00e4ger", "right", "spacer"],
+     colors=[Color("red")])
+"""
+        state = self.open("shows.py", script)
+        self.assertEqual(state["build"]["status"], "ok", state["build"])
+        parts = self.parts(state)
+        self.assertEqual([round(v) for v in (parts["post"]["bbox"][0][1], parts["post"]["bbox"][1][1])], [-65, -35])
+        self.assertEqual(parts["post"]["color"], "#ff0000")
+        self.assertIn("a_b" + "c" * 77, parts)
+        self.assertAlmostEqual(parts["loose"]["bbox"][1][0], 7.071, places=2)
+
+        measured = self.server.ok("/api/measure", {"a": "shell", "b": "ball"})
+        self.assertEqual(measured["distance"], 0)
+        whole = self.server.ok("/api/measure", {"a": "shell"})["properties"]["a"]
+        self.assertEqual((round(whole["volume"]), len(whole["faces"])), (8000, 6))
+        kept = self.server.ok("/api/state")["measure"]["properties"]["a"]
+        self.assertEqual((round(kept["volume"]), "faces" in kept), (8000, False))
+
+        def export(path, **more):
+            return self.server.request("/api/export", {"path": str(self.folder / path), **more})
+
+        self.assertEqual(export("placed.glb", refs=["placed"])[0], 200)
+        low, high = glb_box((self.folder / "placed.glb").read_bytes())
+        self.assertEqual([round(v) for v in (low[1], high[1], low[2], high[2])], [46, 54, -23, -17])
+
+        refs = ["Tr\u00e4ger", "right", "spacer"]
+        for name in ("twins.glb", "twins.step"):
+            self.assertEqual(export(name, refs=refs)[0], 200)
+        glb = (self.folder / "twins.glb").read_bytes()
+        doc = json.loads(glb[20:20 + struct.unpack_from("<I", glb, 12)[0]])
+        self.assertEqual({m["name"] for m in doc["meshes"]}, set(refs))
+        step = (self.folder / "twins.step").read_text("utf-8", "replace")
+        self.assertEqual(len(re.findall(r"PRODUCT\('(?:right|spacer)'", step)), 2)
+
+        status, answer = export("sheet.3mf")
+        self.assertEqual(status, 400, answer)
+        self.assertRegex(answer["error"], "solids only.*sheet")
+
+    def test_6g_a_step_file_opens_no_other_file(self):
+        script = """from build123d import *
+from OCP.STEPCAFControl import STEPCAFControl_Writer
+from OCP.STEPControl import STEPControl_StepModelType
+from OCP.TCollection import TCollection_ExtendedString
+from OCP.TDocStd import TDocStd_Document
+from OCP.XCAFDoc import XCAFDoc_DocumentTool
+doc = TDocStd_Document(TCollection_ExtendedString("XmlOcaf"))
+tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+tool.AddShape(Compound([Box(1, 1, 1), Pos(3) * Box(2, 2, 2)]).wrapped, True)
+tool.UpdateAssemblies()
+writer = STEPCAFControl_Writer()
+writer.Transfer(doc, STEPControl_StepModelType.STEPControl_AsIs, "ext_")
+writer.Write("refers.step")
+result = Box(1, 1, 1)
+"""
+        self.assertEqual(self.open("writes.py", script)["build"]["status"], "ok")
+        build = self.open("refers.step")["build"]
+        self.assertEqual(build["status"], "error", build["summary"])
+        self.assertIn("refers to other files", build["error"]["message"])
+
+        # beside a STEP file, a Python file is not one of the modules `run` can import
+        bare = self.folder / "bare"
+        bare.mkdir()
+        self.assertEqual(self.open("plain.py", "from build123d import *\nresult = Box(1, 1, 1)\n")["build"]["status"], "ok")
+        self.assertEqual(self.server.request("/api/export", {"path": str(bare / "vendor.step")})[0], 200)
+        (bare / "statistics.py").write_text("raise SystemExit('planted')\n")
+        self.assertEqual(self.open("bare/vendor.step")["build"]["status"], "ok")
+        answer = self.server.ok("/api/run", {"code": "import statistics\nstatistics.mean([1, 3])"})
+        self.assertEqual((answer["output"], answer["error"]), ("2\n", None))
+
+    def look(self, refs, **values):
+        return self.server.request("/api/look", {"refs": refs, **values})
+
+    def test_6b_look_mass_and_materials(self):
+        script = ("from build123d import *\nbox = Box(20, 20, 10)\n{turn}"
+                  "peg = Pos({x}, 0, 0) * Box(10, 10, 10)\npeg.material = 'aluminum'\n")
+        state = self.open("look.py", script.format(turn="", x=40))
+        build = state["build"]
+        parts = self.parts(state)
+        self.assertEqual((parts["peg"]["material"], parts["peg"]["density"]), ("alu_g6061_t6", 2.7))
+        self.assertEqual(parts["peg"]["color"], "#a9aeb5")  # like aluminum, not the catalog's near white
+        self.assertIsNone(parts["box"]["material"])
+        self.assertEqual(state["mass"]["missing"], ["box"])
+        self.assertAlmostEqual(state["mass"]["total"], 2.7, places=6)
+
+        catalog = self.server.ok("/api/materials")
+        self.assertEqual([m["name"] for m in catalog if not m["color"] or m["color"] == "#ffffff"], [])
+        titles = {m["name"]: m["title"] for m in catalog}
+        self.assertEqual(titles["alloysteel_g4140_quenched_tempered"], "Alloy Steel 4140, Quenched and Tempered")
+        self.assertEqual(titles["alu_g6061_t6"], "Aluminum 6061-T6")
+        colors = {m["name"]: m["color"] for m in catalog}
+        self.assertEqual([colors[n] for n in ("mildsteel_g1018_cold_drawn", "gold_pure", "silver_pure", "hardwood_oak",
+                                              "engineeredwood_mdf", "hardwood_beech")],
+                         ["#a3a6ab", "#f2cc6c", "#eeeeec", "#b8925f", "#b29370", "#c79e73"])
+        petg = next(m for m in catalog if m["name"] == "petg_generic")
+        self.assertEqual((petg["group"], petg["density"]), ("plastics", 1.27))
+        for refs, values in ((["box"], {"material": "unobtainium"}), (["box"], {"density": 0}),
+                             (["box"], {"opacity": 0}), (["box"], {"color": "red"}), (["nope"], {"color": "#fff"}),
+                             (["box#face7"], {"color": "#fff"}), (["box#face1"], {"material": "petg"}),
+                             (["box"], {}), (["box", "box#face99"], {"color": "#fff"})):
+            self.assertEqual(self.look(refs, **values)[0], 400, (refs, values))
+        self.assertFalse((self.folder / "look.look.json").exists())
+
+        # part of a name is enough when it fits one material, and otherwise the answer names some
+        self.assertEqual(self.look(["peg"], material="6061")[1]["look"]["peg"], {"material": "alu_g6061_t6"})
+        self.assertEqual(self.look(["peg"], material=None)[1]["look"], {})
+        self.assertRegex(self.look(["peg"], material="stee")[1]["error"], "did you mean .+, .+")
+
+        face = lambda parts, ref: next(i for i, f in enumerate(parts[ref]["faces"], 1) if f["normal"][0] > 0.9)
+        side, peg_side = face(parts, "box"), face(parts, "peg")
+        self.assertEqual(self.look(["box"], material="PETG", opacity=0.5)[0], 200)
+        status, state = self.look([f"box#face{side}", f"peg#face{peg_side}"], color="#d33")
+        self.assertEqual(status, 200, state)
+        self.assertEqual(state["look"]["box"], {"material": "petg_generic", "opacity": 0.5})
+        self.assertAlmostEqual(state["mass"]["total"], 4 * 1.27 + 2.7, places=6)  # no rebuild needed
+        time.sleep(1)
+        self.assertEqual(self.server.ok("/api/state")["build"]["id"], build["id"])  # the look file is not watched
+
+        # the same solid made another way (faces numbered differently) and a moved part: the colors follow
+        other = "box = extrude(Rectangle(20, 20), amount=5, both=True)\n"
+        self.write("look.py", script.format(turn=other, x=90))
+        state = self.after(build["id"])
+        parts = self.parts(state)
+        self.assertEqual(state["look"][f"peg#face{peg_side}"], {"color": "#d33"})
+        colored = [f"box#face{face(parts, 'box')}"]
+        self.assertNotEqual(colored, [f"box#face{side}"])
+        self.assertEqual([r for r in state["look"] if r.startswith("box#")], colored)
+
+        status, state = self.look(["box"], material=None, density=2, opacity=None)
+        self.assertEqual(state["look"]["box"], {"density": 2})
+        self.assertAlmostEqual(state["mass"]["total"], 4 * 2 + 2.7, places=6)
+
+        # a hostile file: what is invalid is ignored
+        stored = json.loads((self.folder / "look.look.json").read_text())
+        stored["parts"]["peg"] = {"color": "url(x)", "material": "nope", "density": -1, "opacity": 0.2}
+        stored["faces"].append({"ref": "box#face1"})
+        self.write("look.look.json", json.dumps(stored))
+        state = self.open("look.py")
+        self.assertEqual(state["look"]["peg"], {"opacity": 0.2})
+        self.assertIn(colored[0], state["look"])
+        self.write("look.look.json", "[" * 100000)
+        self.assertEqual(self.open("look.py")["look"], {})
+
+    def test_6ba_a_look_that_is_put_back_leaves_no_line(self):
+        state = self.open("undo.py", "from build123d import *\na = Box(1, 1, 1)\nb = Pos(3) * Box(1, 1, 1)\n")
+        start = state["activity"][-1]["id"]
+
+        def lines(where):
+            return [line["text"] for line in where["activity"] if line["id"] > start]
+
+        def look(refs, **values):
+            return lines(self.server.ok("/api/look", {"refs": refs, **values}))
+
+        look(["a", "b"], material="brass")
+        self.assertEqual(look(["a", "b"], color="#f00"), ["Set material, color of 2 parts"])  # one line for both
+        look(["a"], material=None, color=None)  # a canceled dialog puts the parts back one by one
+        self.assertEqual(look(["b"], material=None, color=None), [])
+        self.assertEqual(lines(self.server.ok("/api/history")), [])
+
+        look(["a"], color="#f00")
+        self.assertEqual(len(look(["a"], color="#0f0", by="claude")), 2)  # someone else's change is its own line
+
+    def test_6c_compare(self):
+        holes = ("plate = Pos(0, 40) * (Box(80, 20, 4) - [Pos(x) * Cylinder(3, 4) for x in (-{0}, {0})])\n"
+                 "loose = Pos(0, -40) * Rectangle({1}, 10).wire()\n")
+        state = self.open("holes.py", "from build123d import *\n" + holes.format(30, 10))
+        self.write("holes.py", "from build123d import *\n" + holes.format(35, 12))
+        state = self.after(state["build"]["id"])
+        self.assertEqual(sorted(state["build"]["change"]["changed"]), ["loose", "plate"])
+        diff = self.server.ok(f"/api/diff.json?b={state['build']['shown']}")["parts"]
+        self.assertEqual(sorted(p["side"] for p in diff if p["ref"] == "loose"), ["added", "removed"])
+
+        state = self.open("diff.py", "from build123d import *\nbox = Box(10, 10, 10)\ngone = Pos(30) * Box(2, 2, 2)\n")
+        self.assertEqual(self.server.request(f"/api/diff.json?b={state['build']['shown']}")[0], 404)
+        self.write("diff.py", "from build123d import *\nbox = Box(12, 10, 10)\n")
+        state = self.after(state["build"]["id"])
+        diff = self.server.ok(f"/api/diff.json?b={state['build']['shown']}")
+        found = {(p["ref"], p["side"]): self.mesh(p["mesh"])[0]["volume"] for p in diff["parts"]}
+        self.assertEqual(sorted(found), [("box", "added"), ("gone", "removed")])
+        self.assertAlmostEqual(found["box", "added"], 200, places=6)
+
+    def test_6d_code_and_warm_rebuild(self):
+        self.write("sizes.py", "SIDE = 10\n")
+        script = ("from build123d import *\nfrom sizes import SIDE\nassert 'leak' not in globals()\n"
+                  "import builtins\nassert not hasattr(builtins, 'leak')\nbuiltins.leak = 1\n"
+                  "show(Box(SIDE, SIDE, SIDE), Pos(20) * Sphere(2), names=['cube', 'ball'])\n")
+        state = self.open("code.py", script)
+        self.assertEqual(state["build"]["status"], "ok", state["build"])
+        self.assertIn(str(self.folder / "sizes.py"), state["model"]["files"])
+
+        def run(code, **more):
+            return self.server.ok("/api/run", {"code": code, **more})
+
+        answer = run("print(len(parts))\nround(parts['cube'].volume)")
+        self.assertEqual((answer["output"], answer["error"]), ("2\n1000\n", None), answer)
+        answer = run("parts['cube'].move(Location((5, 0, 0)))\nview(hidden=['ball'])\nlook('cube', color='#123456')\n"
+                     "measure('cube', 'ball')['distance']")
+        self.assertIsNone(answer["error"], answer)
+        state = self.server.ok("/api/state")
+        self.assertEqual((state["view"]["hidden"], state["view"]["by"]), (["ball"], "claude"))
+        self.assertEqual(state["look"]["cube"], {"color": "#123456"})
+        self.assertEqual(run("print(info['cube']['bbox'][0][0], len(info['cube']['faces']))")["output"], "-5.0 6\n")
+        answer = run("view(hidden={'ball'})")
+        self.assertEqual((answer["error"], self.server.ok("/api/state")["view"]["hidden"]), (None, ["ball"]))
+
+        # claude is told of a ref that matches nothing; a group stands for its parts
+        for body in ({"hidden": ["nope"]}, {"selection": ["cube", "nope#face1"]}, {"highlight": {"nope": "#f00"}}):
+            self.assertEqual(self.server.request("/api/view", {**body, "by": "claude"})[0], 400, body)
+        self.assertEqual(self.server.ok("/api/view", {"ghost": [], "by": "claude"})["view"]["ghost"], [])
+
+        # questions at the same time share the warm workers
+        pids = []
+        asking = [threading.Thread(target=lambda: pids.append(
+            run("import os, time\ntime.sleep(0.5)\nos.getpid()", timeout=300)["output"])) for _ in range(6)]
+        for thread in asking:
+            thread.start()
+        for thread in asking:
+            thread.join()
+        self.assertLessEqual(len(set(pids)), 3, pids)
+        answer = run("view(hidden=[])\n1 / 0")
+        self.assertIn("ZeroDivisionError", answer["error"])
+        self.assertEqual(self.server.ok("/api/state")["view"]["hidden"], ["ball"])  # nothing applied on error
+        self.assertIn("timed out", run("print('a')\nimport time\ntime.sleep(60)", timeout=3)["error"])
+
+        # saved: builds at once, in a warm process that has forgotten the last script's imports and builtins
+        time.sleep(1)
+        self.write("sizes.py", "SIDE = 11\n")
+        state = self.server.ok("/api/saved", {"path": str(self.folder / "sizes.py"), "wait": 600})
+        self.assertEqual(state["build"]["status"], "ok", state["build"])
+        self.assertAlmostEqual(state["build"]["summary"]["bbox"][0][0], -5.5, places=6)
+        self.assertIsNone(self.server.ok("/api/saved", {"path": str(self.folder / "parts.py")}))
+        times = []
+        for side in (12, 13, 14):
+            start, build = time.monotonic(), state["build"]["id"]
+            self.write("sizes.py", f"SIDE = {side}\n")
+            state = self.after(build)
+            times.append(time.monotonic() - start)
+            self.assertAlmostEqual(state["build"]["summary"]["bbox"][0][0], -side / 2, places=6)
+        print(f"\n  save to ok with a warm worker: {', '.join(f'{t:.2f} s' for t in times)}", file=sys.stderr)
+
+        # rebuild runs in a process that has had no job; other builds reuse a warm one
+        self.write("pid.py", "import os\nfrom build123d import *\nprint(os.getpid(), os.environ.get('LIVE_CAD_TOKEN'))\n"
+                             "result = Box(1, 1, 1)\n")
+        first = self.open("pid.py")["build"]["log"]
+        again = self.server.ok("/api/rebuild", {"wait": 600})["build"]["log"]
+        self.assertNotEqual(first, again)
+        self.assertEqual(again.split()[1], "None")  # no script inherits the server's token
+
+        self.assertEqual(self.server.request("/api/notes", {"text": "x", "by": "a b"})[0], 400)
+
+        line = self.server.ok("/api/activity", {"text": "Checking the wall", "by": "claude"})
+        self.assertEqual((line["kind"], line["ok"]), ("note", True))
+
+    def test_6da_the_persons_modules_win(self):
+        names = ("history", "look", "app", "checks", "pool", "films", "queries", "builder", "routes", "server", "worker")
+        folder = self.folder / "mine"
+        folder.mkdir()
+        for name in names:
+            (folder / f"{name}.py").write_text(f"WHO = 'mine {name}'\n")
+        script = ("from build123d import *\n" + "".join(f"import {n}\n" for n in names)
+                  + f"print([m.WHO for m in ({', '.join(names)},)])\nresult = Box(1, 1, 1)\n")
+        for _ in range(2):  # the second time in a worker that has already had a job
+            build = self.open("mine/uses.py", script)["build"]
+            self.assertEqual(build["status"], "ok", build)
+            self.assertEqual(build["log"].strip(), str([f"mine {n}" for n in names]))
+        answer = self.server.ok("/api/run", {"code": "import history\nhistory.WHO"})
+        self.assertEqual(answer["output"], "mine history\n", answer)
+
+    def test_6e_export(self):
+        state = self.open("out.py", "from build123d import *\nplate = Box(20, 20, 2)\nplate.label = 'plate'\n"
+                          "pins = [Pos(x, 0, 5) * Cylinder(2, 8) for x in (-5, 5)]\n"
+                          "show(plate, *pins, names=['plate', 'pin', 'pin'])\n")
+        self.assertEqual(state["build"]["status"], "ok", state["build"])
+
+        def export(path, **more):
+            return self.server.request("/api/export", {"path": str(path), **more})
+
+        for suffix in ("step", "stl", "3mf", "glb", "brep"):
+            status, answer = export(self.folder / f"all.{suffix}")
+            self.assertEqual(status, 200, answer)
+            self.assertEqual((answer["files"][0]["count"], answer["files"][0]["size"] > 100), (3, True))
+        self.assertEqual(export(self.folder / "all.stl")[0], 400)  # exists
+        self.assertEqual(export(self.folder / "all.stl", overwrite=True, refs=["pin"])[0], 200)
+        self.assertEqual(export("relative.stl")[0], 400)
+        self.assertEqual(export(self.folder / "all.exe")[0], 400)
+        status, answer = export(self.folder / "each", each=True, format="stl")
+        self.assertEqual(status, 200, answer)
+        self.assertEqual([(Path(f["path"]).name, f["count"]) for f in answer["files"]],
+                         [("plate.stl", 1), ("pin.stl", 2)])
+        status, data = self.server.request("/api/export?format=stl&each=1")
+        self.assertEqual(status, 200, data)
+        self.assertEqual(self.server.headers["Content-Disposition"], 'attachment; filename="out.zip"')
+        with zipfile.ZipFile(io.BytesIO(data)) as packed:
+            self.assertEqual(packed.namelist(), ["plate.stl", "pin.stl"])
+        self.assertEqual(self.server.request("/api/export?format=stl&each=yes")[0], 400)
+        status, data = self.server.request("/api/export?format=step&ref=pin")
+        self.assertEqual((status, data[:12]), (200, b"ISO-10303-21"))
+        self.assertEqual(self.server.headers["Content-Disposition"], 'attachment; filename="pin.step"')
+        self.assertEqual(list(self.folder.glob(".*")), [])  # no temporary files left
+
+        # a material set in the window colors the file too
+        self.assertEqual(self.look(["pin"], material="brass")[0], 200)
+        data = self.server.request("/api/export?format=step&ref=pin")[1].decode()
+        red, _, blue = map(float, re.search(r"COLOUR_RGB\('',([^)]+)\)", data)[1].split(","))
+        self.assertGreater(red, blue + 0.1)
+
+    def test_6f_many_parts(self):
+        state = self.open("scale.py", scale_script(120))
+        self.assertEqual(state["build"]["summary"]["parts"], 120, state["build"])
+        parts = self.server.ok(f"/api/model.json?b={state['build']['shown']}")["parts"]
+        self.assertLessEqual(len({p["mesh"] for p in parts}), 55)
+
+    def test_7_picture(self):
+        self.assertEqual(self.server.request("/api/shot", {})[0], 409)
+        page = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=30)
+        page.request("GET", f"/api/events?t={self.server.token}")
+        events = page.getresponse()
+
+        def draw():
+            while True:
+                if events.readline() == b"event: shot\n":
+                    shot = json.loads(events.readline()[6:])
+                    self.server.request(f"/api/shot/{shot['id']}", raw=PNG)
+                    return
+
+        thread = threading.Thread(target=draw)
+        thread.start()
+        while not self.server.ok("/api/state")["pages"]:
+            time.sleep(0.1)
+        answer = self.server.ok("/api/shot", {"width": 100, "height": 100})
+        self.assertEqual(base64.b64decode(answer["png"]), PNG)
+        thread.join()
+        events.close()
+        page.close()
+        for _ in range(100):
+            if not self.server.ok("/api/state")["pages"]:
+                return
+            time.sleep(0.1)
+        self.fail("the closed page is still counted")
+
+    def test_7b_film(self):
+        target = self.folder / "film.mp4"
+
+        def film(**more):
+            return self.server.request("/api/film", {"path": str(target), "wait": 0, **more})
+
+        self.assertEqual(film()[0], 409)  # no page
+        for body in ({"path": "film.mp4"}, {"path": str(self.folder / "film.exe")}, {"size": [63, 64]},
+                     {"size": [641, 480]}, {"size": [8192, 64]}, {"fps": 61}, {"fps": 0}, {"seconds": 3601},
+                     {"speed": 0}, {"speed": 1, "seconds": 1}, {"gap": 0}, {"camera": "x"}, {"specs": 1}, {"nonsense": 1}, {"from": -1},
+                     {"path": str(self.folder / "no" / "film.mp4")}):
+            self.assertEqual(film(**body)[0], 400, body)
+
+        def page():
+            connection = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=30)
+            connection.request("GET", f"/api/events?t={self.server.token}")
+            events = connection.getresponse()
+            while not self.server.ok("/api/state")["pages"]:
+                time.sleep(0.05)
+            return connection, events
+
+        def asked(events):
+            while events.readline() != b"event: film\n":
+                pass
+            return json.loads(events.readline()[6:])
+
+        def now():
+            return self.server.ok("/api/state")["film"]
+
+        connection, events = page()
+        status, state = film(size=[640, 480], fps=24)
+        self.assertEqual(status, 200, state)
+        job = asked(events)
+        self.assertEqual((job["seconds"], job["size"], job["camera"]), (30, [640, 480], "orbit"))
+        self.assertEqual(film()[0], 409)  # one at a time
+        self.server.ok(f"/api/film/{job['id']}/progress", {"done": 0.4})
+        self.assertEqual(now()["done"], 0.4)
+        movie = b"\0\0\0\x18ftypisom" + bytes(3_000_000)
+        self.assertEqual(self.server.request(f"/api/film/{job['id']}", raw=movie)[0], 200)
+        self.assertEqual(target.read_bytes(), movie)
+        self.assertEqual((now()["done"], now()["error"]), (1, None))
+        self.assertEqual(film()[0], 400)  # exists
+
+        film(overwrite=True)
+        job = asked(events)
+        self.assertEqual(self.server.request(f"/api/film/{job['id']}", raw=b"MZ" + bytes(100))[0], 400)
+        self.assertIn("MP4", now()["error"])
+        self.assertEqual(target.read_bytes(), movie)
+
+        film(overwrite=True)
+        job = asked(events)
+        self.server.ok("/api/film/cancel", {})
+        self.assertEqual(now()["error"], "canceled")
+        self.assertEqual(self.server.request(f"/api/film/{job['id']}", raw=movie)[0], 400)
+
+        film(overwrite=True)
+        asked(events)
+        events.close()
+        connection.close()
+        for _ in range(100):
+            if now()["error"]:
+                break
+            time.sleep(0.1)
+        self.assertIn("closed", now()["error"])
+        self.assertEqual(list(self.folder.glob(".*")), [])
+
+    def test_7c_history_outlives_a_restart(self):
+        data = self.folder / "data"
+        first = Server("--data", str(data))
+        path = self.write("kept.py", "from build123d import *\nresult = Box(1, 1, 1)\n")
+        built = first.ok("/api/open", {"path": path, "wait": 600})["build"]
+        self.assertEqual(built["status"], "ok", built)
+        for explode in (0.1, 0.2, 0.3, 0.4):
+            first.ok("/api/view", {"explode": explode})
+        time.sleep(1.5)
+        second = Server("--data", str(data))  # the folder is taken
+        self.assertEqual(second.ok("/api/history")["builds"], [])
+        self.assertIn("Another session", second.ok("/api/state")["activity"][-1]["text"])
+        second.close()
+        self.write("kept.py", "from build123d import *\nresult = Box(2, 1, 1)\n")
+        first.ok("/api/saved", {"path": path, "wait": 600})
+        history = first.ok("/api/history")
+        self.assertEqual(len(history["builds"]), 2)
+        self.assertEqual([v["explode"] for v in history["views"]], [0.1, 0.4])
+        first.close()
+
+        with open(data / "activity.jsonl", "ab") as f:
+            f.write(b'{"id": 99, "te')
+        (data / "b50").mkdir()
+        (data / "b50" / "entry.json").write_text('{"id": 50')
+        (data / "tmp1").mkdir()
+        held, taken = open(data / "run-held.txt", "w"), socket.socket()  # an open log, and a port in use
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = taken.getsockname()[1]
+        third = Server("--data", str(data), "--port", str(port))
+        held.close()
+        taken.close()
+        self.assertNotEqual(third.port, port)
+        self.assertEqual([(data / "tmp1").exists(), (data / "b50").exists()], [False, False])
+        state = third.ok("/api/state")
+        self.assertEqual((state["build"]["shown"], state["model"]), (None, None))
+        kept = third.ok("/api/history")
+        self.assertEqual(kept, history)
+        old = kept["builds"][0]["id"]
+        model = third.ok(f"/api/model.json?b={old}")
+        self.assertEqual(third.request(f"/api/mesh/{model['parts'][0]['mesh']}")[0], 200)
+        self.assertAlmostEqual(third.ok(f"/api/diff.json?b={kept['builds'][1]['id']}")["id"], kept["builds"][1]["id"])
+        meshes = {n: data / "mesh" / third.ok(f"/api/model.json?b={b['id']}")["parts"][0]["mesh"]
+                  for n, b in zip(("old", "new"), kept["builds"])}
+        os.utime(meshes["old"], (0, 0))
+        meshes["new"].write_bytes(bytes(meshes["new"].stat().st_size))  # as after a power cut
+        state = third.ok("/api/open", {"path": path, "wait": 600})
+        self.assertEqual(state["build"]["status"], "ok", state["build"])
+        self.assertGreater(state["build"]["id"], 50)
+        self.assertEqual(state["build"]["previous"], kept["builds"][1]["id"])
+        self.assertGreater(state["activity"][-1]["id"], history["activity"][-1]["id"])
+        self.assertEqual(third.ok("/api/history")["activity"][:len(history["activity"])], history["activity"])
+        self.write("kept.py", "from build123d import *\nresult = Box(1, 1, 1)\n")
+        state = third.ok("/api/saved", {"path": path, "wait": 600})
+        self.assertGreater(meshes["old"].stat().st_mtime, 1e9)  # used again, so tidy leaves it
+        cleared = third.ok("/api/history/clear", {})
+        after = third.ok("/api/history")
+        self.assertEqual([b["id"] for b in after["builds"]], [state["build"]["previous"], state["build"]["shown"]])
+        self.assertEqual((cleared["activity"], after["activity"], after["views"]), ([], [], []))
+        third.close()
+
+    def test_8_nothing_outlives_stdin(self):
+        server = Server()
+        pid_file = self.folder / "pid"
+        path = self.write("forever.py", f"import os, pathlib, time\n"
+                                        f"pathlib.Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+                                        "time.sleep(1000)\n")
+        server.ok("/api/open", {"path": path, "wait": 0})
+        for _ in range(3000):
+            if pid_file.exists() and pid_file.read_text():
+                break
+            time.sleep(0.1)
+        pid = int(pid_file.read_text())
+        self.assertTrue(alive(pid))
+        server.close()
+        self.assertIsNotNone(server.process.poll())
+        time.sleep(1)
+        self.assertFalse(alive(pid))
+
+
+def scale(count=1500):
+    """The scale report: python test_server.py scale"""
+    folder = Path(tempfile.mkdtemp(prefix="cad-scale-"))
+    server = Server()
+    try:
+        path = folder / "scale.py"
+        path.write_text(scale_script(count), encoding="utf-8")
+        server.ok("/api/state?wait=300")
+        start = time.monotonic()
+        state = server.ok("/api/open", {"path": str(path), "wait": 600})
+        print(f"first build: {time.monotonic() - start:.1f} s wall, {state['build']['seconds']} s in the worker,",
+              state["build"]["status"], state["build"]["summary"] and state["build"]["summary"]["parts"], "parts")
+        before = server.ok(f"/api/model.json?b={state['build']['shown']}")["parts"]
+        for thickness in (5.0, 6.0):
+            start = time.monotonic()
+            path.write_text(scale_script(count, thickness), encoding="utf-8")
+            state = server.ok("/api/saved", {"path": str(path), "wait": 600})
+            seconds = time.monotonic() - start
+            _, model = server.request(f"/api/model.json?b={state['build']['shown']}")
+            new = {p["mesh"] for p in model["parts"]} - {p["mesh"] for p in before}
+            size = int(server.headers["Content-Length"])
+            meshes = sum(len(server.request(f"/api/mesh/{name}")[1]) for name in new)
+            before = model["parts"]
+            print(f"edit of one plate: {seconds:.2f} s wall, {state['build']['seconds']} s in the worker; page "
+                  f"downloads model.json {size / 1000:.0f} kB + {len(new)} mesh {meshes / 1000:.0f} kB")
+    finally:
+        server.close()
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["scale"]:
+        scale()
+    else:
+        unittest.main(verbosity=2)

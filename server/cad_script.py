@@ -1,0 +1,260 @@
+"""Running the script or reading the file, and what it shows."""
+import builtins
+import contextlib
+import os
+import sys
+import tokenize
+import traceback
+import types
+
+import bd_materials
+import build123d as b
+from OCP.TopAbs import TopAbs_ShapeEnum as Kind
+from OCP.TopoDS import TopoDS_Shape
+
+from cad_materials import color_of
+from cad_mesh import keys, submap
+
+@contextlib.contextmanager
+def captured(path):
+    """Send everything written to stdout and stderr, from Python or C, to a file."""
+    log = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0))
+    kept = os.dup(1), os.dup(2)
+    os.dup2(log, 1)
+    os.dup2(log, 2)
+    os.close(log)
+    try:
+        yield
+    finally:
+        for stream in (sys.stdout, sys.stderr):
+            with contextlib.suppress(Exception):
+                stream.flush()
+        for number, keep in enumerate(kept, 1):
+            os.dup2(keep, number)
+            os.close(keep)
+
+
+SHOWN = []
+
+
+def show(*objects, names=None, colors=None, **ignored):
+    names = [names] if isinstance(names, str) else names or []
+    colors = [colors] if isinstance(colors, str) else colors or []
+    for i, thing in enumerate(objects):
+        SHOWN.append((thing, names[i] if i < len(names) else None, colors[i] if i < len(colors) else None))
+
+
+def show_object(obj, name=None, options=None, **more):
+    SHOWN.append((obj, name, (options or {}).get("color") or more.get("color")))
+
+
+class Ignore:
+    """Stands for every other ocp_vscode name: any attribute or call does nothing."""
+
+    def __call__(self, *args, **kwargs):
+        return self
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return self
+
+
+def fake_ocp_vscode():
+    SHOWN.clear()
+    module = types.ModuleType("ocp_vscode")
+    module.show, module.show_object, module.push_object = show, show_object, show_object
+    ignored = ("show_all", "show_objects", "show_clear", "reset_show", "set_port", "set_defaults",
+               "set_viewer_config", "set_colormap", "status", "Camera", "Collapse", "ColorMap", "Animation")
+    for name in ignored:
+        setattr(module, name, Ignore())
+    module.__all__ = ["show", "show_object", "push_object", *ignored]
+
+    def other(name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return Ignore()
+
+    module.__getattr__ = other
+    sys.modules["ocp_vscode"] = module
+    builtins.show, builtins.show_object = show, show_object
+
+
+def as_color(value):
+    if value is None:
+        return None
+    try:
+        if isinstance(value, str):
+            return b.Color(value)
+        value = tuple(value)  # a build123d Color iterates but cannot be sliced
+        scale = 255 if max(value[:3]) > 1 else 1
+        return b.Color(*(v / scale for v in value[:3]))
+    except (ValueError, TypeError, IndexError, KeyError):
+        return None
+
+
+def shapes(thing, name, color):
+    """(shape, fallback label, color) for anything that can be shown."""
+    if isinstance(thing, b.Builder):
+        thing = thing._output_obj()  # where the builder's plane and locations put it; _obj is at the origin
+    if isinstance(thing, b.Shape):
+        yield thing, name, color
+    elif isinstance(thing, TopoDS_Shape):
+        yield b.Compound.cast(thing), name, color
+    elif isinstance(thing, dict):
+        for key, item in thing.items():
+            yield from shapes(item, str(key), color)
+    elif isinstance(thing, (list, tuple)):
+        for item in thing:
+            yield from shapes(item, name, color)
+    elif isinstance(getattr(thing, "wrapped", None), TopoDS_Shape):
+        yield b.Compound.cast(thing.wrapped), name, color
+
+
+def inside(a, other):
+    """Is every piece of shape `a` also a piece of `other`?"""
+    for kind in (Kind.TopAbs_SOLID, Kind.TopAbs_FACE, Kind.TopAbs_EDGE, Kind.TopAbs_VERTEX):
+        pieces = submap(a, kind)
+        if pieces.Extent():
+            within = submap(other, kind)
+            return all(within.Contains(piece) for piece in keys(pieces))
+    return False
+
+
+def collect(namespace):
+    """The (shape, label, color) roots, by show(), then `result`, then every top-level shape."""
+    variables = {name: value for name, value in namespace.items() if not name.startswith("_")}
+    names = {}
+    for name, value in variables.items():
+        names.setdefault(id(value), name)
+        if isinstance(value, b.Builder):
+            names.setdefault(id(value._output_obj()), name)
+    if SHOWN:
+        return [(s, n or names.get(id(s)), c) for thing, name, color in SHOWN
+                for s, n, c in shapes(thing, name, as_color(color))]
+    if "result" in variables:
+        found = list(shapes(variables["result"], "result", None))
+        if found:
+            return found
+    found = []
+    for name, value in variables.items():
+        if isinstance(value, (b.Shape, b.Builder)):
+            found += [(s, name, None) for s, _, _ in shapes(value, name, None) if s._wrapped is not None]
+    ids = {id(s) for s, _, _ in found}
+    found = [f for f in found if not any(id(node) in ids for node in f[0].path[:-1])]
+    kept = []
+    for i, (shape, name, color) in enumerate(found):
+        if not any(j != i and inside(shape.wrapped, other.wrapped)
+                   and (j < i or not inside(other.wrapped, shape.wrapped))
+                   for j, (other, _, _) in enumerate(found)):
+            kept.append((shape, name, color))
+    return kept
+
+
+def material_of(shape):
+    """(listed name, g/cm³) of a shape's material, its own or an ancestor's."""
+    finished = shape.material
+    if finished is None:
+        return None, None
+    try:
+        name = bd_materials.canonical_name(finished)
+    except (ValueError, TypeError):  # the script's own material
+        name = getattr(finished.material, "name", "custom")
+    density = finished.material.density
+    return str(name).lower(), density / 1000 if density else None
+
+
+def shown_color(shape, name, color):
+    """The color to show. A plain material gives the shape its catalog color, which is only a stand-in."""
+    finished = shape.material
+    if color is None or finished is None or finished.finish or finished.color or not finished.pbr:
+        return color
+    stand_in = all(abs(x - y) < 1e-3 for x, y in zip(tuple(color)[:3], finished.pbr.interpolate_color()[:3]))
+    return color_of(name) or color if stand_in else color
+
+
+def parts_of(roots):
+    """Walk the trees. Returns (ref, label, color, material, shape in global position) per part."""
+    used, parts = set(), []
+
+    def walk(shape, parent, fallback, color, forced):
+        # a name from a file reaches Claude: no line breaks of any kind, and no essay
+        label = "".join(c if c.isprintable() else "_" for c in str(shape.label or fallback or "part"))[:80]
+        label = label.replace("/", "_").replace("#", "_")
+        ref = base = parent + label
+        n = 1
+        while ref in used:
+            n += 1
+            ref = f"{base}~{n}"
+        used.add(ref)
+        color = forced or (shape.color if shape.color is not None else color)
+        if shape.children:
+            for child in shape.children:
+                walk(child, ref + "/", None, color, forced)
+        elif shape._wrapped is not None and not shape.wrapped.IsNull():
+            placed = shape.wrapped.Located(shape.global_location.wrapped)
+            material = material_of(shape)
+            parts.append((ref, label, shown_color(shape, material[0], color), material, placed))
+
+    # a color given to show() wins over the shapes' own, as in ocp_vscode
+    for shape, name, color in roots:
+        walk(shape, "", name, None, color)
+    return parts
+
+
+class Empty(Exception):
+    def __str__(self):
+        return ("The script produced no shapes. Call show(...), set `result`, "
+                "or keep a shape in a top-level variable.")
+
+
+def local(path, folder):
+    if path.startswith("<"):  # generated code, such as a dataclass's "<string>"
+        return False
+    path = os.path.normcase(os.path.abspath(path))
+    return path.startswith(os.path.normcase(folder) + os.sep) and "site-packages" not in path
+
+
+def described(error, folder):
+    frames = traceback.extract_tb(error.__traceback__)
+    mine = [f for f in frames if local(f.filename, folder)]
+    where = (mine[-1].filename, mine[-1].lineno) if mine else (None, None)
+    message = f"{type(error).__name__}: {error}"
+    if isinstance(error, SyntaxError) and error.filename and local(error.filename, folder):
+        where, message = (error.filename, error.lineno), f"{type(error).__name__}: {error.msg}"
+    if isinstance(error, Empty):
+        where, message, mine = (None, None), str(error), []
+    text = "".join(traceback.format_list(frames[frames.index(mine[0]):] if mine else frames)
+                   + traceback.format_exception_only(error))
+    files = [f.filename for f in mine] + ([where[0]] if where[0] else [])
+    return {"message": message, "file": where[0], "line": where[1], "traceback": text[-6000:]}, files
+
+
+def run_script(path):
+    fake_ocp_vscode()
+    folder = os.path.dirname(path)
+    os.chdir(folder)
+    sys.path[0] = folder
+    sys.argv = [path]
+    main = types.ModuleType("__main__")
+    main.__file__ = path
+    sys.modules["__main__"] = main
+    with tokenize.open(path) as f:
+        source = f.read()
+    try:
+        exec(compile(source, path, "exec"), main.__dict__)
+    except SystemExit as e:
+        if e.code not in (None, 0):
+            raise
+    return main.__dict__
+
+
+def imported(before):
+    """Files of the local modules the script imported, so the server can watch them."""
+    installed = tuple(os.path.normcase(p) + os.sep for p in {sys.prefix, sys.base_prefix})
+    for name in set(sys.modules) - before:
+        file = getattr(sys.modules.get(name), "__file__", None)
+        if file and os.path.isfile(file):
+            file = os.path.abspath(file)
+            if not os.path.normcase(file).startswith(installed) and "site-packages" not in file:
+                yield file

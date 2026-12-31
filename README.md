@@ -1,0 +1,69 @@
+# Live CAD for Claude Code
+
+Watch Claude design a part or a whole machine, live, in a 3D window beside the chat. You see each part being made and what changed. You can turn it, measure it, and point at what is wrong.
+
+> **Early version.** Stage 1 of the [roadmap](docs/roadmap.md) is here: the live view. Drawings, strength and manufacturing checks, automatic lightening, joints, and simulation are planned.
+
+## What it does
+
+- **Shows every edit.** The model is a [build123d](https://build123d.readthedocs.io/) script. Each time it is saved, the window rebuilds it. If a build fails, the window says so with the line, and keeps the last version that worked.
+- **One view for both of you.** Either can orbit, zoom, hide, section, explode, or select. When you click a face and write "make this thicker", Claude knows which face.
+- **Shows what changed.** Fade between the last version and the new one, with the change in volume.
+- **Remembers how it got there.** The activity list says what Claude is doing, and you can play back every build. Save that as a video, in real time or as a timelapse of any length.
+- **Measures the real geometry.** Exact distances, angles, diameters, areas, and volumes, not estimates from the picture.
+- **Knows what parts are made of.** Give a part one of 95 materials or your own density, and read its mass and center of mass. A part takes the real color of its material until you choose another, also for single faces.
+- **Takes notes.** Pin a note to a face, and Claude reads it and marks it done.
+- **Lets you try a move.** Drag a part to where you want it, then ask Claude to put it in the script.
+- **Opens STEP and BREP files** from other CAD programs, and exports STEP, STL, 3MF, GLB, and BREP, as one file or one for each different part.
+- **Lets Claude work at its own speed.** Claude asks the exact shapes by code instead of looking at pictures, and each edit it makes answers with the build result.
+
+## Install
+
+You need [Claude Code](https://code.claude.com/docs) and [uv](https://docs.astral.sh/uv/getting-started/installation/). uv fetches Python and the CAD kernel by itself.
+
+In the desktop app: select **+** next to the prompt box, then **Plugins**, then **Add marketplace**. Enter `XrxcGH/LiveCAD`, then add the plugin.
+
+In a terminal:
+
+```
+claude plugin install live-cad --marketplace XrxcGH/LiveCAD
+```
+
+The first model takes a few minutes, because the CAD kernel is a large download. After that a small part rebuilds in a second or two.
+
+## Use it
+
+Ask for a part: "Make a wall bracket for a 40 mm pipe, and show me as you go." Or open a file yourself:
+
+```
+/cad bracket.py
+```
+
+`/cad` alone opens the CAD panel, with the build state, activity, and notes. The 3D view opens in the desktop app's Browser pane. In a terminal, Claude gives you the address to open in your own browser.
+
+The mouse works like Onshape at first. Choose Fusion or SolidWorks in the view's settings. On a trackpad, drag empty space to orbit.
+
+## Safety
+
+- **Opening a script runs it**, with your permissions, and saving it runs it again. Open only scripts that you or Claude wrote, or that you have read. STEP and BREP files do not run code.
+- The window is served on your own computer only (`127.0.0.1`), and each request needs a random key. Nothing is uploaded, and there is no usage tracking.
+- The build history stays on your computer, in the plugin's data folder, up to 1 GB for each working folder. **Clear history** in the window deletes it. When two sessions work in one folder at the same time, only the first keeps its history.
+- On the first run, uv downloads its own build of Python from Astral, and the packages that [the worker](server/worker.py) lists from PyPI, in the versions that its lock file names.
+
+## How it works
+
+A small server watches the file and keeps the shared state. Worker processes stay warm to build the model. The page draws it. The plugin gives Claude nine tools: `open`, `view`, `inspect`, `run`, `look`, `export`, `film`, `note`, and `screenshot`. [The protocol](docs/protocol.md) describes how they talk.
+
+To check a change:
+
+```
+claude plugin validate .
+claude plugin test .
+uv run --no-project --python ">=3.12,<3.15" server/test_server.py
+```
+
+## License
+
+[Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for the software that comes with the plugin.
+
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/maker-mark-on-dark.svg"><img src="docs/assets/maker-mark-on-light.svg" width="20" height="20" alt="" align="top"></picture> Made by Eric Dean</p>

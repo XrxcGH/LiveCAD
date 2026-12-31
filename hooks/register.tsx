@@ -1,0 +1,577 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
+
+import type { Activity, CadState, Material, Measured, Part, Placed, Point, Server, Shape } from '../types'
+
+const PANE = 'cad'
+const server = atom({ plugin: 'live-cad', key: 'server' } as const, null, { shape: 'server-1' })
+const cad = atom({ plugin: 'live-cad', key: 'cad' } as const, null, { shape: 'cad-2' })
+
+const ref = { type: 'string', description: 'A part ("bracket/post"), a face ("bracket/post#face12"), or an edge ("bracket/post#edge7")' }
+const refs = { type: 'array', items: { type: 'string' } }
+const VIEW = {
+  goto: {
+    type: 'object',
+    description: 'Move the camera. fit frames these parts, or all of them for [].',
+    properties: {
+      view: { enum: ['iso', 'front', 'back', 'left', 'right', 'top', 'bottom'] },
+      orbit: { type: 'array', items: { type: 'number' }, description: 'Degrees to turn [right, up]' },
+      zoom: { type: 'number', description: 'Above 1 is closer' },
+      fit: refs,
+    },
+  },
+  hidden: { ...refs, description: 'Every part to hide. Replaces the list.' },
+  ghost: { ...refs, description: 'Every part to draw see-through. Replaces the list.' },
+  highlight: { type: 'object', description: 'Reference to CSS color, to point at something. {} clears.' },
+  selection: { ...refs, description: 'What is selected, for both of you. Replaces the list.' },
+  section: {
+    type: ['object', 'null'],
+    description: 'Cut the model with a plane: { axis, offset in mm, flip }. null removes it.',
+    properties: { axis: { enum: ['x', 'y', 'z'] }, offset: { type: 'number' }, flip: { type: 'boolean' } },
+    required: ['axis', 'offset', 'flip'],
+  },
+  explode: { type: 'number', description: '0 to 1' },
+  mode: { enum: ['shaded', 'plain', 'wireframe', 'xray'] },
+  compare: { type: 'number', description: '0 shows the new model, 1 the one before it, 0.5 both' },
+  moves: {
+    type: 'object',
+    description: 'Preview offsets: part to { position: [x, y, z], rotation: [x, y, z] }. {} clears. The script does not change.',
+    additionalProperties: { type: 'object', required: ['position', 'rotation'] },
+  },
+}
+// What `reset` puts back. The camera stays.
+const PLAIN = { hidden: [], ghost: [], highlight: {}, selection: [], section: null, explode: 0, mode: 'shaded', compare: 0, moves: {} }
+
+const round = (n: number) => +n.toFixed(2)
+const at = (p: Point) => `(${p.map(round).join(', ')})`
+const size = ([low, high]: [Point, Point]) => high.map((v, i) => round(v - low[i]!)).join(' x ')
+const some = (items: string[], most = 20) =>
+  items.slice(0, most).join(', ') + (items.length > most ? `, and ${items.length - most} more` : '')
+const same = (a: string, b: string) => a.replaceAll('\\', '/').toLowerCase() === b.replaceAll('\\', '/').toLowerCase()
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+// What Claude reads when a tool of this plugin fails.
+const refuse = (_$: unknown, _e: unknown, next: { error: { message?: string } }) => ({
+  deny: next.error.message ?? 'Live CAD did not answer in time.',
+})
+
+function describe(s: CadState): string {
+  const { build, view } = s
+  const lines = [s.model ? `${s.model.path}: ${build.status}` : 'No model is open.']
+  if (build.status === 'setup') lines.push('The CAD kernel is still starting. The first time takes minutes. Call `inspect` to wait for it.')
+  if (build.status === 'building') lines.push('Still building. Call `inspect` to wait for it.')
+  if (build.error) {
+    const { message, file, line, traceback } = build.error
+    lines.push(`BUILD FAILED${file ? ` at ${file}:${line}` : ''}: ${message}`)
+    if (traceback) lines.push(traceback)
+    if (build.shown) lines.push('The window still shows the last version that built.')
+  }
+  // While a build runs or after it failed, the numbers are those of another version.
+  if (build.status === 'ok' && build.summary) {
+    const { summary, change } = build
+    lines.push(`${summary.parts} parts, ${round(summary.volume)} mm³, ${size(summary.bbox)} mm, built in ${build.seconds} s`)
+    if (summary.warnings.length) lines.push(`Warnings: ${some(summary.warnings)}`)
+    if (change)
+      lines.push(
+        `Since the build before: volume ${change.volume >= 0 ? '+' : ''}${round(change.volume)} mm³` +
+          (['added', 'removed', 'changed'] as const).filter(k => change[k].length).map(k => `; ${k} ${some(change[k])}`).join(''),
+      )
+    if (s.mass?.total) lines.push(`Mass ${round(s.mass.total)} g, center of mass ${at(s.mass.center)}`)
+    if (s.mass?.missing.length) lines.push(`No material, so not in the mass: ${some(s.mass.missing)}`)
+  }
+  // shortcut: the first 20, `run` reads the rest
+  for (const [where, look] of Object.entries(s.look).slice(0, 20))
+    lines.push(`Set in the window: ${where} ${Object.entries(look).filter(([, v]) => v !== null).map(pair => pair.join(' ')).join(', ')}`)
+  if (s.film) lines.push(`Film ${s.film.path}: ${s.film.error ?? (s.film.done < 1 ? `${Math.round(s.film.done * 100)}% done` : 'saved')}`)
+  if (build.log) lines.push(`Script output:\n${build.log}`)
+  lines.push(...marks(s))
+  if (view.hidden.length) lines.push(`Hidden: ${some(view.hidden)}`)
+  if (s.model && !s.pages) lines.push('The 3D view is not open in the Browser pane.')
+  return lines.join('\n')
+}
+
+// What the person did in the window that Claude should know about.
+function marks({ view, notes }: CadState): string[] {
+  const lines: string[] = []
+  if (view.selection.length) lines.push(`Selected: ${some(view.selection)}`)
+  for (const [part, move] of Object.entries(view.moves))
+    lines.push(`Moved in the window, not in the script: ${part} by ${at(move.position)} mm, turned ${at(move.rotation)}°`)
+  for (const note of notes)
+    if (!note.done && note.by === 'person') lines.push(`Open note ${note.id}${note.ref ? ` on ${note.ref}` : ''}: ${note.text}`)
+  return lines
+}
+
+const describePart = (part: Part, material?: string | null) =>
+  `${part.ref}: ${round(part.volume)} mm³, area ${round(part.area)} mm², ${size(part.bbox)} mm, center ${at(part.center)}, material ${material ?? part.material ?? 'not set'}${part.valid ? '' : ', NOT A VALID SOLID'}`
+
+function describeShape(name: string, shape: Shape): string {
+  const facts = [
+    shape.type,
+    shape.radius ? `diameter ${round(shape.radius * 2)}` : '',
+    shape.area ? `area ${round(shape.area)}` : '',
+    shape.length ? `length ${round(shape.length)}` : '',
+    `center ${at(shape.center)}`,
+    shape.normal ? `normal ${at(shape.normal)}` : '',
+  ]
+  return `${name}: ${facts.filter(Boolean).join(', ')}`
+}
+
+function describeMeasure({ a, b, distance, points, angle, axis_distance, properties }: Measured): string {
+  const lines = distance === undefined ? [] : [`Distance ${round(distance)} mm, from ${at(points![0])} to ${at(points![1])}`]
+  if (angle !== undefined) lines.push(`Angle ${round(angle)}°`)
+  if (axis_distance !== undefined) lines.push(`Between the axes ${round(axis_distance)} mm`)
+  for (const [ref, one] of [[a, properties.a], [b, properties.b]] as const)
+    if (ref && one) lines.push('ref' in one ? describePart(one) : describeShape(ref, one))
+  return lines.join('\n')
+}
+
+let cwd = '.'
+let starting: Promise<Server> | undefined
+let isPolling = false
+let told = ''
+
+async function start($: EngineInterface): Promise<Server> {
+  // A reload of this module ends the server. The same address keeps an open page working.
+  const [last, before] = [await read($, server), await read($, cad)]
+  const home = (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
+  const args = ['run', '--no-project', '--python', '>=3.12,<3.15', `${$.plugin.root}/server/server.py`, '--parent-stdin']
+  // History outlives the session: one folder for each working folder. The hash tells names apart that differ only in dropped letters.
+  const { CLAUDE_PLUGIN_DATA: data } = await $.process.hookEnv()
+  const hash = [...cwd].reduce((sum, letter) => (sum * 31 + letter.codePointAt(0)!) >>> 0, 7).toString(36)
+  if (data) args.push('--data', `${data}/${cwd.replace(/[^a-z0-9]+/gi, '-').slice(-60)}-${hash}`)
+  if (last) args.push('--port', String(last.port))
+  // Not an argument, because other users of the computer can read those.
+  const env: Record<string, string> = last ? { LIVE_CAD_TOKEN: last.token } : {}
+  // An app started from the desktop may not have uv's own folder on its PATH.
+  const child = await $.process
+    .open({ argv: ['uv', ...args], env })
+    .catch(() => $.process.open({ argv: [`${home}/.local/bin/uv`, ...args], env }))
+    .catch(() => {
+      throw new Error('Live CAD needs uv, which did not start. Install it from https://docs.astral.sh/uv/ and try again.')
+    })
+
+  let out = ''
+  let errors = ''
+  while (!out.includes('\n')) {
+    const piece = await $.process.read({ token: child.token })
+    if ('exit' in piece) throw new Error(`The CAD server stopped: ${errors.slice(-1000)}`)
+    if (!('text' in piece)) continue
+    if (piece.stream === 'stdout') out += piece.text
+    else errors += piece.text
+  }
+  void (async () => {
+    // Read on, or a full pipe would stop the server.
+    while (!('exit' in (await $.process.read({ token: child.token }))));
+    starting = undefined
+  })().catch(() => (starting = undefined))
+
+  const ready = JSON.parse(out) as Server
+  await update($, server, () => ready)
+  if (before?.model) await call($, 'open', { path: before.model.path, wait: 0 }, ready).catch(() => undefined)
+  return ready
+}
+
+function connect($: EngineInterface): Promise<Server> {
+  starting ??= start($).catch(error => {
+    starting = undefined
+    throw error
+  })
+  return starting
+}
+
+async function call<T = CadState>($: EngineInterface, path: string, body?: object, to?: Server): Promise<T> {
+  const { port, token } = to ?? (await connect($))
+  const answer = await $.http.fetch(`http://127.0.0.1:${port}/api/${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'X-Token': token, 'Content-Type': 'application/json' },
+    body: body && JSON.stringify(body),
+    timeoutMs: 600_000,
+  })
+  const data = JSON.parse(answer.text)
+  if (!answer.ok) throw new Error(data.error)
+  return data
+}
+
+async function keep($: EngineInterface, next: CadState): Promise<CadState> {
+  const before = await read($, cad)
+  if (before?.rev === next.rev) return next
+  await update($, cad, () => next)
+  return next
+}
+
+async function poll($: EngineInterface) {
+  if (!starting || isPolling) return
+  isPolling = true
+  await call($, 'state').then(next => keep($, next)).catch(() => undefined)
+  isPolling = false
+}
+
+async function showPage($: EngineInterface): Promise<boolean> {
+  const { url } = await connect($)
+  const opened = await $.tool.call({ tool: 'mcp__Claude_Browser__preview_start', url }).catch(() => undefined)
+  return !!opened && !opened.deny && !opened.isError
+}
+
+const absolute = (path: string) => (/^([a-z]:)?[\\/]/i.test(path) ? path : `${cwd}/${path}`)
+
+async function open($: EngineInterface, path: string, wait: number): Promise<string> {
+  const { pages } = await call($, 'open', { path: absolute(path), wait: 0 })
+  const isShown = pages > 0 || (await showPage($)) // before the build ends, so that the person sees it progress
+  const state = await keep($, await call($, `state?wait=${wait}`))
+  if (isShown) return describe({ ...state, pages: 1 })
+  return `${describe(state)}\nOpen this address to see it: ${(await connect($)).url}`
+}
+
+// A line to put before an answer that comes from an older version than the file.
+async function behind($: EngineInterface): Promise<string> {
+  const { build, model } = await keep($, await call($, 'state?wait=60'))
+  if (build.status === 'ok' || !model) return ''
+  return `From the last version that built, not from ${model.name} as it is now (${build.status === 'error' ? 'its build failed' : 'still building'}).\n`
+}
+
+// Copies of one shape count as one line, or the screws of a machine would hide its parts.
+async function listParts($: EngineInterface, build: number): Promise<string> {
+  const { parts } = await call<{ parts: Placed[] }>($, `model.json?b=${build}`)
+  const count: Record<string, number> = {}
+  for (const { mesh } of parts) count[mesh] = (count[mesh] ?? 0) + 1
+  const lines = parts
+    .filter((part, i) => parts.findIndex(one => one.mesh === part.mesh) === i)
+    .map(({ ref, mesh }) => (count[mesh]! > 1 ? `${ref} (${count[mesh]} of these)` : ref))
+  return `Parts: ${some(lines, 200)}`
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    cwd = e.cwd
+    await $.command.register({ name: 'cad', description: 'Open the CAD panel, or a model: /cad part.py' })
+    await $.tool.register({
+      name: 'open',
+      title: 'Open CAD model',
+      description:
+        'Open a build123d script (.py) or a .step, .stp, or .brep file in the live 3D window beside the chat. ' +
+        'A script RUNS now and again each time it or a local module it imports is saved. Editing such a file answers with the build result, so no other call is needed. ' +
+        'Answers with the size, volume, warnings, or the build error.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string' },
+          wait: { type: 'number', description: 'Seconds to wait for the build, 60 by default. The first ever build downloads the CAD kernel and takes minutes.' },
+        },
+        required: ['path'],
+      },
+      runsCode: true,
+      searchHint: 'CAD 3D model STEP build123d viewer render part',
+    })
+    await $.tool.register({
+      name: 'view',
+      title: 'Change CAD view',
+      description:
+        'Change what the live 3D window shows: camera, hidden, see-through, or highlighted parts, section, explode, compare, and preview moves. ' +
+        'The person sees it at once. Send only what changes. reset puts back everything but the camera.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          ...VIEW,
+          reset: { type: 'boolean' },
+          say: { type: 'string', description: 'One short line for the person about what you are doing or found. It shows in the window and stays in its activity.' },
+        },
+        additionalProperties: false,
+      },
+      searchHint: 'CAD camera orbit zoom hide section explode highlight',
+    })
+    await $.tool.register({
+      name: 'inspect',
+      title: 'Inspect CAD model',
+      description:
+        'Read the live model: build result or error, size, what the person selected or moved, and their open notes. Waits for a running build. ' +
+        'With part: its measurements and numbered faces and edges. With a and b: exact distance and angle between two references. With materials: the known materials that match, with densities.',
+      inputSchema: {
+        type: 'object',
+        properties: { part: { type: 'string' }, a: ref, b: ref, materials: { type: 'string', description: 'Part of a name, such as "petg" or "6061"' } },
+      },
+      isReadOnly: true,
+      searchHint: 'CAD measure distance volume faces build error selection',
+    })
+    await $.tool.register({
+      name: 'run',
+      title: 'Ask the CAD model by code',
+      description:
+        'Run Python on the exact shapes of the live model, without a rebuild. The fastest way to check geometry, search it, or do many things at once. ' +
+        'Names: `parts` (ref to build123d shape, in place), `info` (ref to volume, center, bbox, faces, edges, material), `measure(a, b)`, all of build123d, and ' +
+        '`view(...)` and `look(refs, ...)`, which take what those tools take. Answers with what the code prints and the value of its last line. ' +
+        'Nothing it does to a shape changes the model: edit the script for that.',
+      inputSchema: {
+        type: 'object',
+        properties: { code: { type: 'string' }, timeout: { type: 'number', description: 'Seconds, 30 by default' } },
+        required: ['code'],
+      },
+      runsCode: true,
+      searchHint: 'CAD python query geometry clearance interference holes batch',
+    })
+    await $.tool.register({
+      name: 'export',
+      title: 'Export CAD model',
+      description: 'Write the live model, or some of its parts, to a .step, .stl, .3mf, .glb, or .brep file. Colors and names go into STEP and GLB.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'The file, or with each a folder' },
+          refs: { ...refs, description: 'Everything when left out' },
+          each: { type: 'boolean', description: 'One file for every different part, for printing or cutting. Answers with how many of each to make.' },
+          format: { enum: ['step', 'stl', '3mf', 'glb', 'brep'], description: 'Only with each' },
+          overwrite: { type: 'boolean' },
+        },
+        required: ['path'],
+      },
+      searchHint: 'CAD save STEP STL 3MF GLB print',
+    })
+    await $.tool.register({
+      name: 'film',
+      title: 'Film the CAD history',
+      description:
+        'Save how the model came to be, build by build, as an MP4 video, in real time or as a timelapse. The history covers earlier sessions in the same working folder. ' +
+        'The 3D page must be open. A long film goes on after the answer: `inspect` tells how far it is.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Ends in .mp4' },
+          seconds: { type: 'number', description: 'Length of a timelapse, 30 by default' },
+          speed: { type: 'number', description: 'Instead of seconds: 1 is real time, 60 is a minute in a second' },
+          gap: { type: ['number', 'null'], description: 'Longest wait between two events, in seconds of film, 2 by default. null keeps the real waits.' },
+          from: { type: 'number', description: 'First build' },
+          to: { type: 'number', description: 'Last build' },
+          camera: { enum: ['orbit', 'recorded', 'fixed'], description: 'orbit turns slowly around the model, recorded follows what the window showed' },
+          size: { type: 'array', items: { type: 'number' }, description: '[1920, 1080] by default' },
+          fps: { type: 'number' },
+          captions: { type: 'boolean', description: 'What is being done, at the bottom, on by default' },
+          specs: { type: 'boolean', description: 'Table of size, mass, parts, builds, and time at the top right, on by default' },
+          background: { enum: ['light', 'dark'] },
+          overwrite: { type: 'boolean' },
+        },
+        required: ['path'],
+      },
+      searchHint: 'CAD video timelapse mp4 playback movie history',
+    })
+    await $.tool.register({
+      name: 'look',
+      title: 'Set CAD material or color',
+      description:
+        'Set the material, density, color, or opacity of parts, or the color of faces. It is kept in a small file beside the model and wins over the script. ' +
+        'A material brings its real color, so set a color only when the person wants another. In a script you wrote, set part.material there, and use this for faces, STEP files, or a quick try. null clears a value.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          refs: { type: 'array', items: ref, minItems: 1 },
+          material: { type: ['string', 'null'], description: 'A name that inspect lists with materials' },
+          density: { type: ['number', 'null'], description: 'g/cm³. Wins over the material, for example for a print with infill.' },
+          color: { type: ['string', 'null'], description: '#rrggbb' },
+          opacity: { type: ['number', 'null'], description: '0.1 to 1' },
+        },
+        required: ['refs'],
+      },
+      searchHint: 'CAD material density mass color face appearance',
+    })
+    await $.tool.register({
+      name: 'screenshot',
+      title: 'Picture of CAD view',
+      description:
+        'A picture of the live 3D window. For how something looks, or when the person asks for one. ' +
+        '`inspect` and `run` are faster and exact for everything that can be measured.',
+      inputSchema: { type: 'object', properties: { width: { type: 'number' }, height: { type: 'number' } } },
+      isReadOnly: true,
+      searchHint: 'CAD picture image render',
+    })
+    await $.tool.register({
+      name: 'note',
+      title: 'CAD note',
+      description: 'Pin a note for the person to a part, face, or edge, or mark one of their notes done once you have dealt with it.',
+      inputSchema: { type: 'object', properties: { text: { type: 'string' }, ref, done: { type: 'number', description: 'The id of the note that is done' } } },
+      searchHint: 'CAD comment markup',
+    })
+    $.clock.every(1000, () => void poll($))
+    if (await read($, server)) void connect($).catch(() => undefined)
+    return next(e)
+  })
+
+  on('command.run', { command: 'cad' }, async ($, e) => {
+    const path = e.args.trim()
+    try {
+      if (path) return { text: await open($, path, 60) }
+      await $.ui.open({ id: PANE, title: 'CAD' })
+      return { text: 'The CAD panel is open.' }
+    } catch (error) {
+      return { text: messageOf(error) }
+    }
+  })
+
+  // Tell Claude what changed in the window since the last prompt.
+  on('prompt.submit', async ($, e, next) => {
+    const state = starting && (await read($, cad))
+    const now = state ? marks(state).join('\n') : ''
+    if (now === told) return next(e)
+    told = now
+    return next({ ...e, context: [...(e.context ?? []), `In the live CAD window:\n${now || 'Nothing is selected, moved, or noted any more.'}`] })
+  })
+
+  // A save answers with its build, so Claude needs no second call to see what an edit did.
+  on('tool.call', { tool: ['Edit', 'Write'] }, async ($, e, next) => {
+    const ran = await next(e)
+    if (ran.deny !== undefined || ran.isError || !starting) return ran
+    const files = (await read($, cad))?.model?.files ?? []
+    if (!files.some(file => same(file, e.file_path))) return ran
+    const state = await call<CadState | null>($, 'saved', { path: e.file_path, wait: 20 }).catch(() => null)
+    if (!state) return ran
+    return { ...ran, context: [...(ran.context ?? []), `Live CAD, after this save:\n${describe(await keep($, state))}`] }
+  }).catch((_$, e, next) => next(e))
+
+  on('tool.run', { tool: 'mcp__live-cad__open' }, async ($, e) => {
+    return { result: await open($, String(e.path), Number(e.wait ?? 60)) }
+  }).catch(refuse)
+
+  on('tool.run', { tool: 'mcp__live-cad__view' }, async ($, e) => {
+    const change: Record<string, unknown> = e.reset ? { ...PLAIN } : {}
+    for (const key of Object.keys(VIEW)) if (e[key] !== undefined) change[key] = e[key]
+    if (e.say) await call($, 'activity', { text: e.say, kind: 'say', by: 'claude' })
+    const state = await keep($, await call($, 'view', { ...change, by: 'claude' }))
+    return { result: state.pages ? 'The view changed.' : 'Set, but no page is open. Call `open` to show it.' }
+  }).catch(refuse)
+
+  on('tool.run', { tool: 'mcp__live-cad__inspect' }, async ($, e) => {
+    if (e.materials) {
+      const word = String(e.materials).toLowerCase()
+      const found = (await call<Material[]>($, 'materials')).filter(one => `${one.name} ${one.title} ${one.group}`.toLowerCase().includes(word))
+      return { result: found.map(one => `${one.name}: ${one.title}, ${one.density} g/cm³`).join('\n') || 'No material matches.' }
+    }
+    if (e.a) return { result: (await behind($)) + describeMeasure(await call<Measured>($, 'measure', e.b ? { a: e.a, b: e.b } : { a: e.a })) }
+    const state = await keep($, await call($, 'state?wait=60'))
+    if (!e.part) return { result: describe(state) + (state.build.shown ? `\n${await listParts($, state.build.shown)}` : '') }
+
+    const { properties } = await call<{ properties: { a: Part } }>($, 'measure', { a: e.part })
+    const part = properties.a
+    const lines = [
+      describePart(part, state.look[part.ref]?.material),
+      ...part.faces.map((face, i) => describeShape(`#face${i + 1}`, face)),
+      ...part.edges.map((edge, i) => describeShape(`#edge${i + 1}`, edge)),
+    ]
+    // shortcut: 300 lines of faces and edges, add paging if parts that large need reading by number
+    return { result: lines.slice(0, 300).join('\n') + (lines.length > 300 ? `\n${lines.length - 300} more not listed` : '') }
+  }).catch(refuse)
+
+  on('tool.run', { tool: 'mcp__live-cad__run' }, async ($, e) => {
+    const older = await behind($)
+    const { output, error } = await call<{ output: string; error: string | null }>($, 'run', { code: e.code, timeout: Number(e.timeout ?? 30) })
+    return error ? { deny: older + [output, error].filter(Boolean).join('\n') } : { result: older + (output || 'Done, nothing printed.') }
+  }).catch(refuse)
+
+  on('tool.run', { tool: 'mcp__live-cad__export' }, async ($, e) => {
+    const request: Record<string, unknown> = { path: absolute(String(e.path)) }
+    for (const key of ['refs', 'each', 'format', 'overwrite']) if (e[key] !== undefined) request[key] = e[key]
+    const older = await behind($)
+    const { files } = await call<{ files: { path: string; count: number; size: number }[] }>($, 'export', request)
+    return { result: older + files.map(file => `${file.path} (${Math.ceil(file.size / 1024)} KB)${request.each && file.count > 1 ? `, make ${file.count}` : ''}`).join('\n') }
+  }).catch(refuse)
+
+  on('tool.run', { tool: 'mcp__live-cad__film' }, async ($, { tool: _tool, tool_use_id: _id, agentId: _agent, ...film }) => {
+    const { film: made } = await keep($, await call($, 'film', { ...film, path: absolute(String(film.path)), wait: 120 }))
+    if (made?.error) return { deny: made.error }
+    return { result: made && made.done < 1 ? `${Math.round(made.done * 100)}% done. It goes on while the page stays open.` : `Saved ${made?.path}` }
+  }).catch(refuse)
+
+  on('tool.run', { tool: 'mcp__live-cad__look' }, async ($, e) => {
+    const change: Record<string, unknown> = { refs: e.refs }
+    for (const key of ['material', 'density', 'color', 'opacity']) if (e[key] !== undefined) change[key] = e[key]
+    const { mass } = await keep($, await call($, 'look', { ...change, by: 'claude' }))
+    return { result: mass ? `Set. Mass ${round(mass.total)} g${mass.missing.length ? `, without ${some(mass.missing)}` : ''}.` : 'Set.' }
+  }).catch(refuse)
+
+  on('tool.run', { tool: 'mcp__live-cad__screenshot' }, async ($, e) => {
+    const { png } = await call<{ png: string }>($, 'shot', { width: Number(e.width ?? 1200), height: Number(e.height ?? 800) })
+    const source = { type: 'base64', media_type: 'image/png', data: png }
+    return { result: 'A picture of the CAD view', content: [{ type: 'image', source }] }
+  }).catch(refuse)
+
+  on('tool.run', { tool: 'mcp__live-cad__note' }, async ($, e) => {
+    if (e.done !== undefined) await call($, 'notes/done', { id: e.done })
+    if (e.text) await call($, 'notes', { text: e.text, ...(e.ref ? { ref: e.ref } : {}), by: 'claude' })
+    await poll($)
+    return { result: 'Done.' }
+  }).catch(refuse)
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text, Button, Input, Progress } = $.ui.resolve(e)
+    const state = await read($, cad)
+    const fail = (error: unknown) => void $.ui.toast(messageOf(error))
+    const set = (change: object) => call($, 'view', { ...change, by: 'person' }).then(next => keep($, next)).catch(fail)
+
+    if (!state?.model)
+      return (
+        <Box flexDirection="column" gap={1}>
+          <Text>Open a model, or ask Claude to make one.</Text>
+          <Input
+            key="path"
+            label="build123d script or STEP file"
+            placeholder="part.py"
+            submitLabel="Open"
+            onSubmit={path => void open($, path.trim(), 0).catch(fail)}
+          />
+          <Text dimColor>A script runs when you open it and each time it is saved.</Text>
+        </Box>
+      )
+
+    const { build, view, notes, activity } = state
+    const isBusy = build.status === 'building' || build.status === 'setup'
+    const openNotes = notes.filter(note => !note.done)
+
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Box justifyContent="space-between" gap={1}>
+          <Text bold wrap="truncate-middle">{state.model.name}</Text>
+          <Button key="show" label="Show 3D view" variant="primary" onPress={() => void showPage($).catch(fail)} />
+        </Box>
+        {isBusy && (
+          <Progress
+            label={build.status === 'setup' ? 'Getting the CAD kernel ready' : build.progress ? `Building ${build.progress.label}` : 'Building'}
+            {...(build.progress ? { value: build.progress.done / build.progress.total } : {})}
+          />
+        )}
+        {state.film && state.film.done < 1 && !state.film.error && <Progress label="Making the film" value={state.film.done} />}
+        {build.error && (
+          <Box flexDirection="column">
+            <Text color="error">Build failed{build.error.line ? ` at line ${build.error.line}` : ''}</Text>
+            <Text>{build.error.message}</Text>
+            {build.shown !== null && <Text dimColor>The 3D view shows the last version that built.</Text>}
+          </Box>
+        )}
+        {build.summary && (
+          <Text dimColor tabular>
+            {build.summary.parts} parts, {size(build.summary.bbox)} mm, {round(build.summary.volume / 1000)} cm³{state.mass?.total ? `, ${round(state.mass.total)} g` : ''}
+          </Text>
+        )}
+        {state.mass && state.mass.total > 0 && state.mass.missing.length > 0 && (
+          <Text color="warning">The mass leaves out parts without a material: {some(state.mass.missing, 5)}</Text>
+        )}
+        {build.summary?.warnings.slice(0, 5).map(warning => <Text color="warning">{warning}</Text>)}
+        <Box gap={1} flexWrap="wrap">
+          <Button key="fit" label="Fit" onPress={() => void set({ goto: { fit: [] } })} />
+          {(['iso', 'front', 'right', 'top'] as const).map(name => (
+            <Button key={name} label={name[0]!.toUpperCase() + name.slice(1)} onPress={() => void set({ goto: { view: name, fit: [] } })} />
+          ))}
+        </Box>
+        {view.selection.length > 0 && <Text>Selected: {some(view.selection, 5)}</Text>}
+        {openNotes.map(note => (
+          <Box justifyContent="space-between" gap={1}>
+            <Text>
+              {note.id}. {note.text}
+            </Text>
+            <Button key={`done ${note.id}`} label="Done" plain onPress={() => void call($, 'notes/done', { id: note.id }).then(() => poll($)).catch(fail)} />
+          </Box>
+        ))}
+        <Box flexDirection="column">
+          <Text bold>Activity</Text>
+          {activity.slice(-15).reverse().map((line: Activity) => (
+            <Text {...(line.ok === false ? { color: 'error' as const } : {})}>{line.text}</Text>
+          ))}
+        </Box>
+      </Box>
+    )
+  })
+}

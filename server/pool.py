@@ -1,0 +1,185 @@
+"""Worker processes: one warm one waits; see Speed in docs/protocol.md."""
+import json
+import os
+import queue
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+from checks import Bad, need
+
+HERE = Path(__file__).resolve().parent
+IDLE = 2  # warm workers kept
+
+
+class Worker:
+    """One `uv run --script worker.py`: a warm process that takes one job at a time."""
+
+    ever_ready = False  # until then a build waits for `setup`: the CAD kernel may be downloading
+
+    def __init__(self):
+        self.pid = None
+        self.used = False  # has it had a job
+        self.started = threading.Event()  # set when ready, or when it died before that
+        self.replies = queue.Queue()
+        self.errors = deque(maxlen=40)
+        self.process = None
+        uv = os.environ.get("UV") or shutil.which("uv") or "uv"
+        # Without compiled bytecode every worker would take most of a minute to import the CAD kernel.
+        env = {**os.environ, "PYTHONUTF8": "1", "UV_COMPILE_BYTECODE": "1"}
+        env.pop("PYTHONDONTWRITEBYTECODE", None)
+        try:
+            self.process = subprocess.Popen(
+                [uv, "run", "--script", str(HERE / "worker.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, env=env)
+        except OSError as e:
+            self.errors.append(f"could not start uv: {e}")
+            self.started.set()
+            self.replies.put(None)
+            return
+        self.drain = threading.Thread(target=self._drain, daemon=True)
+        self.drain.start()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _drain(self):
+        for line in self.process.stderr:
+            self.errors.append(line.decode("utf-8", "replace").rstrip())
+
+    def _read(self):
+        for line in self.process.stdout:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if "ready" in message:
+                self.pid = message["ready"]
+                Worker.ever_ready = True
+                self.started.set()
+            else:
+                self.replies.put(message)
+        self.process.wait()
+        self.drain.join(2)
+        self.started.set()
+        self.replies.put(None)
+
+    @property
+    def dead(self):
+        return self.process is None or self.process.poll() is not None
+
+    @property
+    def why(self):
+        return "\n".join(self.errors).strip() or f"the build process exited with code {self.process.poll()}"
+
+    def ask(self, job, timeout, progress=None):
+        """The reply, or None when the process died. Raises queue.Empty after `timeout` seconds."""
+        self.used = True
+        try:
+            self.process.stdin.write((json.dumps(job) + "\n").encode())
+            self.process.stdin.flush()
+        except (OSError, ValueError, AttributeError):
+            return None
+        deadline = time.monotonic() + timeout
+        while True:
+            reply = self.replies.get(timeout=max(0, deadline - time.monotonic()))
+            if reply is None or "progress" not in reply:
+                return reply
+            if progress:
+                progress(reply["progress"])
+
+    def kill(self, now=False):
+        if self.process is None:
+            return
+        # On Windows killing `uv` leaves its Python running, so kill that by its own pid.
+        if self.pid and self.process.poll() is None:
+            try:
+                os.kill(self.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+            except OSError:
+                pass
+        try:
+            self.process.stdin.close()
+        except OSError:
+            pass
+        if not self.pid and not now:
+            return  # still importing: it exits by itself when it sees its stdin closed
+        try:
+            self.process.wait(2)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+
+
+class Pool:
+    """The part of the app that lends workers out."""
+
+    def spawn(self):
+        worker = Worker()
+        self.workers.add(worker)
+        return worker
+
+    def take(self, fresh=False):
+        """An idle worker, the last used first; with `fresh`, one that never had a job."""
+        with self.cond:
+            for worker in [w for w in self.idle if w.dead]:
+                self.idle.remove(worker)
+                self.workers.discard(worker)
+            usable = [w for w in self.idle if not (fresh and w.used)]
+            worker = next((w for w in reversed(usable) if w.pid), usable[0] if usable else None)
+            if worker:
+                self.idle.remove(worker)
+            else:
+                worker = self.spawn()
+            # Keep one waiting, and after a rebuild one that is unused again.
+            if not self.closing and (not self.idle or fresh and all(w.used for w in self.idle)):
+                self.idle.append(self.spawn())
+            extra = self.surplus()
+        for old in extra:
+            self.drop(old)
+        return worker
+
+    def give(self, worker):
+        with self.cond:
+            self.idle.append(worker)
+            extra = self.surplus()
+        for old in extra:
+            self.drop(old)
+
+    def surplus(self):
+        """Take out what is over the limit, used ones first. Call with the lock held."""
+        extra = []
+        while len(self.idle) > IDLE:
+            extra.append(next((w for w in self.idle if w.used), None)
+                         or next((w for w in self.idle if not w.pid), self.idle[0]))
+            self.idle.remove(extra[-1])
+        return extra
+
+    def drop(self, worker):
+        worker.kill()
+        with self.cond:
+            self.workers.discard(worker)
+
+    def done_with(self, worker, reply):
+        if reply is None or reply.get("retire") or worker.dead:
+            self.drop(worker)
+        else:
+            self.give(worker)
+
+    def query(self, job, timeout):
+        """Run one job in a warm worker; a build never waits for it."""
+        with self.asking:
+            worker = self.take()
+            worker.started.wait()
+            if not worker.pid or worker.dead:
+                self.drop(worker)
+                raise Bad(worker.why)
+            try:
+                reply = worker.ask(job, timeout)
+            except queue.Empty:
+                self.drop(worker)
+                raise Bad(f"timed out after {timeout:g} s", 504)
+            self.done_with(worker, reply)
+            need(reply is not None, "the CAD process crashed; the geometry may be at fault")
+            need("error" not in reply, reply.get("error"))
+            return reply

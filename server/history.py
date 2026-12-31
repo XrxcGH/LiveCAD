@@ -1,0 +1,240 @@
+"""What is kept in the data folder: builds, activity and view changes, and its limits."""
+import json
+import os
+import re
+import shutil
+import sys
+import time
+
+from checks import RECORDED, number
+
+DISK_LIMIT = 1_000_000_000
+NUMBERED = re.compile(r"^[A-Z][A-Z0-9]{1,5}-\d{2,5}\s+")  # the part number before a name
+PUBLIC = ("id", "time", "path", "name", "seconds", "summary", "change", "mass")
+
+
+def lock(folder):
+    """A handle that holds the folder until this process ends, or None when another holds it."""
+    handle = open(folder / "lock", "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def read_lines(path, key):
+    """The records of a JSON lines file that have a number under `key`; a damaged line is skipped."""
+    found = []
+    try:
+        with open(path, "rb") as f:
+            for line in f:
+                try:
+                    record = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if type(record) is dict and number(record.get(key)):
+                    found.append(record)
+    except OSError:
+        pass
+    return found
+
+
+def add_line(path, record):
+    try:
+        with open(path, "a+b") as f:
+            if f.seek(0, os.SEEK_END):
+                f.seek(-1, os.SEEK_END)
+                cut = f.read(1) != b"\n"  # a line was cut off: start a new one
+            else:
+                cut = False
+            f.write((b"\n" if cut else b"") + json.dumps(record).encode() + b"\n")
+    except OSError as e:
+        print(f"could not write {path}: {e}", file=sys.stderr)
+
+
+def read_entry(folder):
+    """The history entry of a kept build, or None when it is damaged or half written."""
+    try:
+        entry = json.loads((folder / "entry.json").read_bytes())
+        meshes = {p["mesh"] for p in json.loads((folder / "model.json").read_bytes())["parts"]}
+        if (folder / "diff.json").exists():
+            meshes |= {p["mesh"] for p in json.loads((folder / "diff.json").read_bytes())["parts"]}
+        if folder.name != f"b{int(entry['id'])}" or not all(k in entry for k in (*PUBLIC, "previous")):
+            return None
+        return {**entry, "meshes": meshes}
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
+
+
+def facts(part, mesh):
+    return [mesh["volume"], mesh["area"], *part["center"], *part["bbox"][0], *part["bbox"][1]]
+
+
+def placed_faces(part, mesh):
+    """The faces where they are, in an order that does not depend on how the shape was made."""
+    m = part["matrix"] or [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+
+    def turn(v, move):
+        return [m[row] * v[0] + m[row + 4] * v[1] + m[row + 8] * v[2] + move * m[row + 12] for row in range(3)]
+
+    found = [(f["type"], [f["area"], *turn(f["center"], 1), *(turn(f["normal"], 0) if f["normal"] else ()),
+                          f["radius"] or 0]) for f in mesh["faces"]]
+    return sorted(found, key=lambda f: (f[0], [round(v, 4) for v in f[1]]))
+
+
+def compare(old, new, mesh):
+    """added / removed / changed refs between two builds' parts."""
+    def near(x, y):
+        return abs(x - y) <= 1e-6 * max(1.0, abs(x), abs(y))
+
+    def differs(a, b):
+        meshes = mesh(a["mesh"]), mesh(b["mesh"])
+        if not all(map(near, facts(a, meshes[0]), facts(b, meshes[1]))):
+            return True
+        if (a["mesh"], a["matrix"]) == (b["mesh"], b["matrix"]):
+            return False
+        # A moved hole keeps volume, area, center and box: only the faces show it.
+        x, y = placed_faces(a, meshes[0]), placed_faces(b, meshes[1])
+        return len(x) != len(y) or any(
+            p[0] != q[0] or len(p[1]) != len(q[1]) or any(abs(i - j) > 1e-3 for i, j in zip(p[1], q[1]))
+            for p, q in zip(x, y))
+
+    return {"added": [r for r in new if r not in old], "removed": [r for r in old if r not in new],
+            "changed": [r for r in new if r in old and differs(old[r], new[r])]}
+
+
+def size(folder, top=True):
+    """Bytes of the kept builds and meshes. Logs do not count: they must never cost a build."""
+    total = 0
+    with os.scandir(folder) as found:
+        for item in found:
+            if top and not re.fullmatch(r"b\d+|mesh", item.name):
+                continue
+            try:
+                total += size(item.path, False) if item.is_dir(follow_symlinks=False) else item.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def few(refs, most=3):
+    names = [r.rsplit("/", 1)[-1] for r in refs]
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
+
+
+def named(refs):
+    """What refs are called in one short line: "Front Plate", "Ball Bearing ×6", or "94 parts of Drive Train"."""
+    names = {NUMBERED.sub("", re.sub(r"~\d+(?=#|$)", "", r.rsplit("/", 1)[-1])).replace("#", ", ") for r in refs}
+    if len(names) == 1:
+        return names.pop() + (f" ×{len(refs)}" if len(refs) > 1 else "")
+    inside = os.path.commonprefix([r.split("/")[:-1] for r in refs])
+    kind = "faces" if all("#face" in r for r in refs) else "parts"
+    return f"{len(refs)} {kind}" + (f" of {NUMBERED.sub('', inside[-1])}" if len(inside) > 1 else "")
+
+
+def built_text(summary, change):
+    """(line, detail) for a build."""
+    if not change:
+        return f"Built {summary['parts']} part{'s' if summary['parts'] != 1 else ''}", ""
+    did = [(word, change[word]) for word in ("added", "changed", "removed") if change[word]]
+    text = ", ".join(f"{word} {named(refs)}" for word, refs in did) or "no change"
+    detail = [f"{word.capitalize()}: {few(refs, 20)}" for word, refs in did]
+    if abs(change["volume"]) >= 0.5:
+        detail.append(f"Volume: {change['volume']:+.0f} mm³")
+    return text[0].upper() + text[1:], "\n".join(detail)
+
+
+class History:
+    """The part of the app that records and forgets."""
+
+    def say(self, kind, text, by="server", refs=(), ok=True, build=None, detail=""):
+        """Add a line to the activity. Call with the lock held."""
+        self.said += 1
+        line = {"id": self.said, "time": time.time(), "kind": kind, "by": by, "text": text[:500],
+                "detail": detail[:2000], "refs": list(refs)[:100], "ok": ok, "build": build}
+        self.activity.append(line)
+        add_line(self.data / "activity.jsonl", line)
+        return line
+
+    def mesh(self, name):
+        """The JSON of a mesh."""
+        if name not in self.headers:
+            with open(self.data / "mesh" / name, "rb") as f:
+                self.headers[name] = json.loads(f.read(int.from_bytes(f.read(4), "little")))
+        return self.headers[name]
+
+    def part_mesh(self, ref):
+        return self.mesh(self.parts[ref]["mesh"]) if ref in self.parts else None
+
+    def load_parts(self, number_):
+        model = json.loads((self.data / f"b{number_}" / "model.json").read_text("utf-8"))
+        return {p["ref"]: p for p in model["parts"]}
+
+    def tidy(self, age=600):
+        """Keep the builds under the disk limit and remove meshes that no build uses."""
+        while size(self.data) > DISK_LIMIT:
+            with self.cond:
+                keep = (self.build["shown"], self.build["previous"])
+                oldest = next((n for n in self.history if n not in keep), None)
+                if oldest is None:
+                    break
+                del self.history[oldest]
+            shutil.rmtree(self.data / f"b{oldest}", ignore_errors=True)
+            self.collect(age=0)
+        self.collect(age)  # younger ones may belong to a comparison still being made
+
+    def collect(self, age):
+        with self.cond:
+            used = set().union(*(e["meshes"] for e in self.history.values()))
+        for file in (self.data / "mesh").iterdir():
+            try:
+                if file.name.split(".")[0] not in used and time.time() - file.stat().st_mtime >= age:
+                    file.unlink()
+                    self.headers.pop(file.name, None)
+            except OSError:
+                pass
+
+    def recorder(self):
+        """Write how the view moved: at most one line a second, and always the last of a burst."""
+        written = 0.0
+        while True:
+            with self.cond:
+                self.cond.wait_for(lambda: self.viewed)
+            time.sleep(max(0.0, written + 1 - time.monotonic()))
+            self.record_view()
+            written = time.monotonic()
+
+    def record_view(self):
+        with self.cond:
+            if self.viewed:
+                add_line(self.data / "views.jsonl", {"time": self.viewed, "build": self.build["shown"],
+                                                     **{k: self.view[k] for k in RECORDED}})
+                self.viewed = None
+
+    def whole_history(self):
+        with self.cond:
+            return {"builds": [{k: e[k] for k in PUBLIC} for e in self.history.values()],
+                    "activity": read_lines(self.data / "activity.jsonl", "id"),
+                    "views": read_lines(self.data / "views.jsonl", "time")}
+
+    def clear_history(self):
+        """Every kept build but shown and previous, and all of the activity and view changes."""
+        with self.cond:
+            keep = (self.build["shown"], self.build["previous"])
+            for number_ in [n for n in self.history if n not in keep]:
+                del self.history[number_]
+                shutil.rmtree(self.data / f"b{number_}", ignore_errors=True)
+            for name in ("activity.jsonl", "views.jsonl"):
+                (self.data / name).unlink(missing_ok=True)
+            self.activity.clear()
+            self.viewed = None
+            self.touch()
+        self.collect(age=600)

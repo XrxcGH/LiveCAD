@@ -1,0 +1,186 @@
+import { expect, mock, test } from 'claude-code/testing'
+
+const STATE = {
+  rev: 1,
+  pages: 1,
+  model: { path: '/work/bracket.py', name: 'bracket.py', files: ['/work/bracket.py', '/work/sizes.py'] },
+  build: {
+    status: 'error',
+    seconds: 1,
+    progress: null,
+    log: '',
+    error: { message: 'name "Bx" is not defined', file: '/work/bracket.py', line: 7, traceback: null },
+    shown: 1,
+    summary: { parts: 2, volume: 21000, area: 9000, bbox: [[0, 0, 0], [60, 40, 52]], warnings: [] },
+    change: null,
+  },
+  view: { hidden: ['asm/post'], ghost: [], selection: ['asm/base#face3'], moves: {} },
+  look: { 'asm/post': { material: 'petg', density: null } },
+  mass: { total: 58.2, center: [0, 0, 9], missing: ['asm/base'] },
+  notes: [{ id: 3, ref: 'asm/post', text: 'too thin', by: 'person', done: false }],
+  activity: [{ id: 1, kind: 'say', by: 'claude', text: 'Checking the post', refs: [], ok: null }],
+  film: { path: '/work/machine.mp4', done: 0.4, error: null },
+}
+const OK = { ...STATE, build: { ...STATE.build, status: 'ok', error: null } }
+const PARTS = { parts: [{ ref: 'asm/base', mesh: 'a' }, { ref: 'asm/screw', mesh: 'b' }, { ref: 'asm/screw~2', mesh: 'b' }] }
+const MEASURE = {
+  a: 'asm/base',
+  b: 'asm/post#face1',
+  distance: 19.89,
+  points: [[5, 0, 4], [-14.89, 0, 4]],
+  properties: {
+    a: { ref: 'asm/base', volume: 5, area: 6, center: [0, 0, 0], bbox: [[0, 0, 0], [1, 1, 1]], valid: true },
+    b: { type: 'cylinder', center: [0, 0, 1], radius: 7, start: 0, count: 252 },
+  },
+}
+const RUN = { output: '4.5', error: null, seconds: 0.1 }
+const PANE = {
+  plugin: 'live-cad',
+  component: 'Pane',
+  requestId: 'cad',
+  props: { title: 'CAD', isFocused: false, bodyColumns: 40, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
+} as const
+
+// Stands for the engine and the server. Answers the requests the plugin sent.
+async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, started = [] as any[] } = {}) {
+  const sent: { path: string; token: string; body: any }[] = []
+  mock.clock(on)
+  on('command.register', () => ({ value: { command: 'cad' } }))
+  on('tool.register', (_: unknown, e: any) => ({ value: { tool: `mcp__live-cad__${e.name}` } }))
+  on('tool.call', { tool: 'Edit' }, () => ({ result: 'edited' }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('env.get', () => ({ value: '/root' }))
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  let reads = 0
+  on('process.open', (_: unknown, e: any) => {
+    started.push(e)
+    if (!isRunning) throw new Error('not found')
+    return { value: { token: 'child' } }
+  })
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: '/data' } }))
+  on('process.read', () =>
+    reads++ ? new Promise(() => {}) : { value: { stream: 'stdout', text: '{"url":"http://127.0.0.1:5/?t=k","port":5,"token":"k"}\n' } },
+  )
+  on('http.fetch', (_: unknown, e: any) => {
+    const path = e.url.split('/api/')[1]
+    sent.push({ path, token: e.init.headers['X-Token'], body: e.init.body && JSON.parse(e.init.body) })
+    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? MEASURE : state)
+    return { value: { status: 200, ok: true, headers: {}, text } }
+  })
+  await $.session.start({ cwd, surface: 'desktop', isInteractive: true })
+  return sent
+}
+
+test('open resolves a relative path and reports a failed build as failed', async ($, on) => {
+  const sent = await begin($, on)
+  const answer = await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+  expect(sent[0]).toEqual({ path: 'open', token: 'k', body: { path: '/work/bracket.py', wait: 0 } })
+  expect(sent[1]?.path).toBe('state?wait=60')
+  expect(String(answer.result)).toContain('BUILD FAILED at /work/bracket.py:7')
+  expect(String(answer.result)).toContain('last version that built')
+  expect(String(answer.result)).not.toContain('21000') // the volume of that version
+})
+
+test('each folder has its own history, and the key is never an argument', async ($, on) => {
+  const started: any[] = []
+  await begin($, on, { cwd: '/srv/\u9879\u76ee\u4e00', started })
+  await $.tool.call({ tool: 'mcp__live-cad__inspect' })
+  await $.session.start({ cwd: '/srv/\u9879\u76ee\u4e8c', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__live-cad__inspect' })
+  const { argv, env } = started[0]
+  expect(argv[argv.indexOf('--data') + 1]).toMatch(/^\/data\/-srv--[a-z0-9]+$/)
+  expect(argv).not.toContain('--token')
+  expect(env).toEqual({})
+})
+
+test('view sends only what was asked, and reset clears the rest', async ($, on) => {
+  const sent = await begin($, on)
+  await $.tool.call({ tool: 'mcp__live-cad__view', explode: 0.5, nonsense: 1 })
+  expect(sent[0]?.body).toEqual({ explode: 0.5, by: 'claude' })
+  await $.tool.call({ tool: 'mcp__live-cad__view', reset: true, hidden: ['asm/post'] })
+  const reset = sent.filter(one => one.path === 'view')[1]?.body
+  expect(reset.hidden).toEqual(['asm/post'])
+  expect(reset.section).toBe(null)
+})
+
+test('look sends only what was given, and a mass that leaves parts out says so', async ($, on) => {
+  const sent = await begin($, on)
+  const answer = await $.tool.call({ tool: 'mcp__live-cad__look', refs: ['asm/post#face2'], color: null })
+  expect(sent[0]).toEqual({ path: 'look', token: 'k', body: { refs: ['asm/post#face2'], color: null, by: 'claude' } })
+  expect(String(answer.result)).toContain('58.2 g, without asm/base')
+})
+
+test('a missing uv says what to install', async ($, on) => {
+  await begin($, on, { isRunning: false })
+  const answer = await $.tool.call({ tool: 'mcp__live-cad__inspect' })
+  expect(String(answer.deny ?? answer.text ?? answer.result)).toContain('docs.astral.sh/uv')
+})
+
+test('an edit of a watched file answers with its build, and another file does not', async ($, on) => {
+  const sent = await begin($, on)
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+  const edit = (file_path: string) => $.tool.call({ tool: 'Edit', file_path, old_string: 'a', new_string: 'b' })
+  expect(String((await edit('/work/sizes.py')).context)).toContain('BUILD FAILED')
+  expect(sent.find(one => one.path === 'saved')?.body.path).toBe('/work/sizes.py')
+  expect((await edit('/work/readme.md')).context).toBeUndefined()
+  expect(sent.filter(one => one.path === 'saved')).toHaveLength(1)
+})
+
+test('inspect lists copies once, and run answers with what the code printed', async ($, on) => {
+  await begin($, on, { state: OK })
+  expect(String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)).toContain('Parts: asm/base, asm/screw (2 of these)')
+  expect((await $.tool.call({ tool: 'mcp__live-cad__run', code: 'measure("a", "b")["distance"]' })).result).toBe('4.5')
+})
+
+test('a failed run says why', async ($, on) => {
+  await begin($, on, { state: OK, run: { output: '1', error: 'ZeroDivisionError: division by zero (line 2)' } })
+  const answer = await $.tool.call({ tool: 'mcp__live-cad__run', code: 'print(1); 1/0' })
+  expect(JSON.stringify(answer)).toContain('1\\nZeroDivisionError: division by zero (line 2)')
+})
+
+test('an answer from an older version than the file says so', async ($, on) => {
+  await begin($, on)
+  for (const input of [{ tool: 'mcp__live-cad__run', code: '1' }, { tool: 'mcp__live-cad__inspect', a: 'asm/base' }])
+    expect(String((await $.tool.call(input as any)).result)).toMatch(/^From the last version that built, not from bracket\.py/)
+})
+
+test('film sends an absolute path and says that it goes on', async ($, on) => {
+  const sent = await begin($, on)
+  const answer = await $.tool.call({ tool: 'mcp__live-cad__film', path: 'machine.mp4', seconds: 45, agentId: 'a1' } as any)
+  expect(sent.find(one => one.path === 'film')?.body).toEqual({ path: '/work/machine.mp4', seconds: 45, wait: 120 })
+  expect(String(answer.result)).toContain('40% done')
+})
+
+test('a measurement is a few short lines, without the mesh', async ($, on) => {
+  await begin($, on, { state: OK })
+  const text = String((await $.tool.call({ tool: 'mcp__live-cad__inspect', a: 'asm/base', b: 'asm/post#face1' })).result)
+  expect(text.split('\n')).toHaveLength(3)
+  expect(text).toContain('Distance 19.89 mm')
+  expect(text).toContain('asm/post#face1: cylinder, diameter 14')
+  expect(text).toContain('asm/base: 5 mm³')
+})
+
+test('a prompt brings what the person marked once, and says when nothing is marked any more', async ($, on) => {
+  const state = structuredClone(OK) as any
+  const contexts: any[] = []
+  on('prompt.submit', (_: unknown, e: any) => (contexts.push(e.context?.join('\n')), { text: e.text }))
+  await begin($, on, { state })
+  const say = async () => (await $.tool.call({ tool: 'mcp__live-cad__inspect' }), await $.prompt.submit({ text: 'go on' } as any))
+  await say()
+  await say()
+  Object.assign(state, { rev: 2, notes: [], view: { ...state.view, selection: [] } })
+  await say()
+  expect(contexts[0]).toContain('Selected: asm/base#face3')
+  expect(contexts[1]).toBeUndefined()
+  expect(contexts[2]).toContain('Nothing is selected')
+})
+
+test('the panel shows the error, the notes, and what Claude said', async ($, on) => {
+  const sent = await begin($, on)
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: '/work/bracket.py' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  for (const text of [/failed at line 7/, /too thin/, /Checking the post/]) expect(await ui.find({ type: 'Text', text })).toBeDefined()
+  await ui.press({ key: 'done 3' })
+  expect(sent.find(one => one.path === 'notes/done')?.body).toEqual({ id: 3 })
+  await ui.unmount()
+})

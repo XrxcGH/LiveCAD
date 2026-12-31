@@ -1,0 +1,18 @@
+Live CAD for Claude Code
+Copyright 2026 Eric Dean
+
+Live CAD is licensed under the Apache License, Version 2.0. The full text is
+in the LICENSE file that comes with this NOTICE.
+
+Third-party software that ships with the plugin keeps its own license:
+
+- three.js (MIT), in server/page/vendor. Its license text is in
+  server/page/vendor/LICENSE.
+- mp4-muxer (MIT), in server/page/vendor. Its license text is in
+  server/page/vendor/LICENSE.mp4-muxer.
+
+Python, build123d, bd_warehouse, and the packages they need do not ship with
+the plugin. The first run downloads them, each under its own license.
+
+Onshape, Fusion, and SolidWorks are trademarks of their owners, who do not
+sponsor or endorse Live CAD.

@@ -1,0 +1,357 @@
+// A film: every frame drawn at its exact time, encoded to H.264 and packed as MP4.
+import * as THREE from 'three';
+import { Muxer, ArrayBufferTarget } from './vendor/mp4-muxer.mjs';
+import { createViewer, STUDIO } from './viewer.js';
+import { createReplay } from './replay.js';
+import { makeTimeline, elapsed } from './timeline.js';
+import { between, basis, look } from './camera.js';
+import { SHAPES, kindOf } from './marks.js';
+import { faceColors, resolve } from './looks.js';
+import { app } from './store.js';
+import * as refs from './refs.js';
+
+const FOV = 18;
+const TALL = Math.tan(FOV * Math.PI / 360);
+// How much of the frame the model fills at most.
+const WIDE = 0.86, HIGH = 0.73;
+const ORBIT_SPEED = 6; // degrees a second
+
+export const codecFor = ([w, h]) => w * h > 2_100_000 ? 'avc1.640033' : 'avc1.640028';
+export const bitrateFor = ([w, h], fps) => Math.round(w * h * fps * 0.13);
+
+export async function canEncode(size, fps = 30) {
+  if (!('VideoEncoder' in window)) return false;
+  const config = { codec: codecFor(size), width: size[0], height: size[1], bitrate: bitrateFor(size, fps), framerate: fps };
+  return !!(await VideoEncoder.isConfigSupported(config).catch(() => null))?.supported;
+}
+
+// Hidden pages slow timers; a message does not wait.
+const breathe = () => new Promise(done => {
+  const channel = new MessageChannel();
+  channel.port1.onmessage = () => { channel.port1.close(); done(); };
+  channel.port2.postMessage(null);
+});
+
+// ---- Camera ----
+
+const plain = { camera: null, hidden: [], ghost: [], highlight: {}, selection: [], section: null, explode: 0, mode: 'shaded', compare: 0, moves: {} };
+
+// The recorded camera, averaged over 0.8 s so that it glides.
+function recordedAt(views, t) {
+  const at = time => {
+    let i = 0;
+    while (i + 1 < views.length && views[i + 1].at <= time) i++;
+    const a = views[i], b = views[i + 1];
+    return b && time > a.at ? between(a.camera, b.camera, (time - a.at) / (b.at - a.at)) : a.camera;
+  };
+  let out = at(t - 0.4);
+  for (let k = 1; k < 9; k++) out = between(out, at(t - 0.4 + k * 0.1), 1 / (k + 1));
+  return out;
+}
+
+const nameOf = label => refs.nameOf?.(label) ?? { number: null, name: label };
+const stem = build => build.name.replace(/\.[^.]*$/, '');
+
+// Where the specs table goes, at the top right. Its rows are fixed, so that nothing moves as values change.
+function table(timeline, [w, h]) {
+  const unit = Math.min(w, h) / 1080, edge = Math.round(44 * unit);
+  const number = nameOf(stem(timeline.builds.at(-1))).number;
+  const rows = [...number ? ['Number'] : [], 'Size', 'Mass', 'Parts', 'Builds', 'Time'];
+  const width = Math.round(365 * unit), row = Math.round(40 * unit);
+  return { unit, edge, rows, width, row, number, x: w - edge - width, y: edge, height: row * rows.length };
+}
+
+// The part of the frame, in -1 to 1 both ways, that the model may fill: clear of the table and the text.
+function safeArea(timeline, size, specs) {
+  const [w, h] = size;
+  const area = { wide: WIDE, bottom: -HIGH, top: HIGH };
+  if (!specs) return area;
+  const box = table(timeline, size), gap = 20 * box.unit;
+  if (w > h) area.wide = Math.min(WIDE, (box.x - gap) * 2 / w - 1);
+  else area.top = Math.min(HIGH, 1 - (box.y + box.height + gap) * 2 / h);
+  return area;
+}
+
+// The view to draw film time t with: the direction from the camera option, and always the whole
+// model in frame, in perspective through a long lens. `current` is the page's camera, for camera: fixed.
+// `boxesOf(i)` gives the part boxes of build i.
+export function viewAt(timeline, t, options, size, current, boxesOf) {
+  const real = timeline.realAt(t);
+  let recorded = null;
+  for (const v of timeline.views) { if (v.time > real) break; recorded = v; }
+  const { camera: _, build, time, at, ...kept } = recorded ?? {};
+  const own = options.camera === 'fixed';
+  const aim = own ? current : options.camera === 'recorded' && timeline.views.length ? recordedAt(timeline.views, t)
+    : turned(t, timeline.seconds);
+  const base = own ? { ...app.view, selection: [], moves: {}, compare: 0 } : { ...plain, ...kept };
+  // Averaged over the coming moment, so that the frame is wide enough before a part appears.
+  const got = new Map(), target = new THREE.Vector3();
+  const area = safeArea(timeline, size, options.specs !== false);
+  let sum = 0, n = 0;
+  for (let k = 0; k <= 16; k++) {
+    const i = timeline.indexAt(t + k * 0.1);
+    if (!got.has(i)) got.set(i, framed(aim, boxesOf(i) ?? [], size, area));
+    const one = got.get(i);
+    if (!one) continue;
+    target.add(one.target);
+    sum += one.distance;
+    n++;
+  }
+  target.divideScalar(n || 1);
+  const distance = sum / (n || 1) || 100, { f, u } = basis(aim);
+  const camera = { target: target.toArray(), position: target.clone().addScaledVector(f, -distance).toArray(), up: u.toArray(),
+    height: 2 * distance * TALL, projection: 'perspective', fov: FOV };
+  return { ...base, camera };
+}
+
+// Turns slowly round the model, from low over the ground and rising a little.
+function turned(t, seconds) {
+  // It ends on a three-quarter view, which shows the most of a model and looms the least.
+  const around = ((t - seconds) * ORBIT_SPEED - 55) * Math.PI / 180, above = (25 + 4 * t / seconds) * Math.PI / 180;
+  const direction = [Math.cos(above) * Math.cos(around), Math.cos(above) * Math.sin(around), Math.sin(above)];
+  return look({ position: [0, -1, 0], target: [0, 0, 0], up: [0, 0, 1], height: 100, projection: 'orthographic' }, direction, [0, 0, 1]);
+}
+
+// Where to look, and from how far, so that the parts fill the area, centered in it. Null when there is nothing.
+function framed(aim, boxes, [w, h], area) {
+  const half = (area.top - area.bottom) / 2, middle = (area.top + area.bottom) / 2;
+  if (!boxes.length) return null;
+  const { f, r, u } = basis(aim);
+  const points = [], all = new THREE.Box3();
+  for (const box of boxes) {
+    all.union(box);
+    for (let i = 0; i < 8; i++) points.push(new THREE.Vector3(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z));
+  }
+  const target = all.getCenter(new THREE.Vector3()), p = new THREE.Vector3();
+  let distance = 1;
+  // Perspective makes the near half larger: fit, center what is seen, and fit again.
+  for (let pass = 0; pass < 3; pass++) {
+    distance = 1;
+    for (const point of points) {
+      p.subVectors(point, target);
+      const depth = p.dot(f);
+      distance = Math.max(distance, Math.abs(p.dot(r)) / (TALL * w / h * area.wide) - depth, Math.abs(p.dot(u)) / (TALL * half) - depth);
+    }
+    if (pass === 2) break;
+    const low = [Infinity, Infinity], high = [-Infinity, -Infinity];
+    for (const point of points) {
+      p.subVectors(point, target);
+      const near = distance + p.dot(f);
+      [p.dot(r) / near, p.dot(u) / near].forEach((v, k) => { low[k] = Math.min(low[k], v); high[k] = Math.max(high[k], v); });
+    }
+    target.addScaledVector(r, (low[0] + high[0]) / 2 * distance).addScaledVector(u, (low[1] + high[1]) / 2 * distance);
+  }
+  // Looking a little lower puts the model higher in the frame.
+  target.addScaledVector(u, -middle * TALL * distance);
+  return { target, distance };
+}
+
+// ---- One frame ----
+
+// A viewer of its own, so that the page stays usable while a film is made.
+export function makeStudio(background) {
+  const canvas = document.createElement('canvas');
+  const viewer = createViewer(canvas, () => {}, () => {});
+  viewer.manual = true;
+  viewer.studio = true;
+  const materials = app.materials;
+  viewer.lookOf = part => ({ ...resolve(part.info, app.state?.look, materials), faces: faceColors(part.ref, app.state?.look) });
+  viewer.background(...STUDIO[background === 'dark' ? 'dark' : 'light']);
+  return { canvas, viewer };
+}
+
+const mass = grams => grams < 1000 ? `${grams.toFixed(grams < 10 ? 1 : 0)} g` : `${(grams / 1000).toFixed(2)} kg`;
+
+function fit(ctx, text, width) {
+  if (ctx.measureText(text).width <= width) return text;
+  let cut = text.length;
+  while (cut > 1 && ctx.measureText(`${text.slice(0, cut)}…`).width > width) cut--;
+  return `${text.slice(0, cut)}…`;
+}
+
+function changed(change) {
+  return ['added', 'changed', 'removed'].filter(k => change?.[k]?.length)
+    .map(k => change[k].length === 1 ? `${nameOf(change[k][0].split('/').at(-1)).name} ${k}` : `${change[k].length} parts ${k}`).join(', ');
+}
+
+// Caption and timeline at the bottom left, the model's name at the top left. No boxes: a soft shade
+// carries one line on what is being done, above a hairline with a mark per build.
+function captions(ctx, timeline, t, [w, h], dark) {
+  const unit = Math.min(w, h) / 1080, size = Math.round(26 * unit), edge = Math.round(44 * unit);
+  const i = timeline.indexAt(t), build = timeline.builds[i];
+  const { ink, quiet, ground } = tones(dark);
+
+  const shade = ctx.createLinearGradient(0, h - 190 * unit, 0, h);
+  shade.addColorStop(0, `${ground}00`);
+  shade.addColorStop(1, `${ground}f2`);
+  ctx.fillStyle = shade;
+  ctx.fillRect(0, h - 190 * unit, w, 190 * unit);
+
+  // All text stands on the alphabetic baseline: the em box is not centered on the letters.
+  ctx.textBaseline = 'alphabetic';
+  ctx.textAlign = 'left';
+  ctx.font = font(600, Math.round(30 * unit));
+  ctx.fillStyle = ink;
+  // Its capitals start level with the top of the table. Short of the table, which shares that edge.
+  ctx.fillText(fit(ctx, nameOf(stem(build)).name, w / 2), edge, edge + Math.round(capOf(ctx)));
+
+  const rule = h - edge;
+  marks(ctx, timeline, t, i, { x: edge, y: rule, width: w - edge * 2, unit, ink, quiet, ground });
+
+  // What Claude said it was doing; else what this build changed.
+  const said = timeline.said.findLast(s => s.at <= t + 1e-9 && t - s.at < 6)?.text ?? changed(build.change);
+  if (t >= timeline.seconds - timeline.hold || !said) return;
+  ctx.fillStyle = ink;
+  ctx.font = font(500, size);
+  // The lowest descender stays this far above the marks.
+  const baseline = rule - 7 * unit - 10 * unit - ctx.measureText('gjpqy').actualBoundingBoxDescent;
+  ctx.fillText(fit(ctx, String(said).replace(/\s+/g, ' ').replace(/\b[A-Z]{2,}-\d+ (?=[A-Z])/g, ''), w - edge * 2), edge, Math.round(baseline));
+}
+
+// The line fills as the film runs, with one mark per build on it; i is the build now shown.
+function marks(ctx, timeline, t, i, { x, y, width, unit, ink, quiet, ground }) {
+  const line = Math.max(1, Math.round(2 * unit)), top = Math.round(y - line / 2);
+  ctx.fillStyle = quiet;
+  ctx.globalAlpha = 0.45;
+  ctx.fillRect(x, top, width, line);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = ink;
+  ctx.fillRect(x, top, width * Math.min(1, t / timeline.seconds), line);
+  const at = timeline.starts.map(start => x + width * start / timeline.seconds);
+  at.forEach((px, n) => {
+    const color = n <= i ? ink : quiet;
+    // Marks that would touch are plain ticks.
+    if (Math.min(px - (at[n - 1] ?? -Infinity), (at[n + 1] ?? Infinity) - px) < 20 * unit) {
+      ctx.fillStyle = color;
+      ctx.fillRect(Math.round(px), y - 4 * unit, Math.max(1, unit), 8 * unit);
+      return;
+    }
+    const kind = kindOf(timeline.builds[n], timeline.builds[n - 1]), shape = new Path2D(SHAPES[kind]);
+    ctx.save();
+    ctx.translate(px, y);
+    ctx.scale(1.2 * unit, 1.2 * unit);   // about 12 px across at 1080p
+    // A gap in the line, or a minus would be lost in it.
+    ctx.fillStyle = ground;
+    ctx.beginPath();
+    ctx.arc(0, 0, 8, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.strokeStyle = ctx.fillStyle = color;
+    ctx.lineWidth = kind === 'removed' ? 3 : 1.75;   // a thin minus reads as part of the line
+    ctx.lineCap = 'round';
+    if (kind === 'changed' || kind === 'same') ctx.fill(shape);
+    else ctx.stroke(shape);
+    ctx.restore();
+  });
+}
+
+const capOf = ctx => ctx.measureText('H').actualBoundingBoxAscent;
+
+// The figures, set out like the title block of a drawing.
+function specs(ctx, timeline, t, size, dark) {
+  const box = table(timeline, size), { x, y, width, row, unit } = box;
+  const i = timeline.indexAt(t), build = timeline.builds[i];
+  const { ink, quiet, wash } = tones(dark);
+  const summary = build.summary, total = build.mass?.total;
+  const values = {
+    Number: box.number,
+    Size: summary?.bbox ? `${summary.bbox[1].map((v, k) => Math.round(v - summary.bbox[0][k])).join(' × ')} mm` : '-',
+    Mass: total ? mass(total) : '-',
+    Parts: summary ? summary.parts.toLocaleString('en-US') : '-',
+    Builds: String(i + 1 + timeline.leftOut),
+    Time: elapsed(timeline.realAt(t) - timeline.start),
+  };
+  const line = Math.max(1, Math.round(unit)), split = Math.round(112 * unit);
+  // Label, figure and unit share one baseline, which centers the capitals between the rules. The
+  // space left above them is also the space at the sides.
+  ctx.font = font(500, Math.round(22 * unit));
+  const cap = capOf(ctx), baseline = Math.round((row + line + cap) / 2), pad = baseline - line - Math.round(cap);
+  ctx.fillStyle = `${wash}b3`;
+  ctx.fillRect(x, y, width, box.height);
+  ctx.fillStyle = quiet;
+  ctx.globalAlpha = 0.45;
+  for (let n = 0; n <= box.rows.length; n++) ctx.fillRect(x, y + n * row, width, line);
+  for (const at of [x, x + split, x + width - line]) ctx.fillRect(at, y, line, box.height);
+  ctx.globalAlpha = 1;
+  ctx.textBaseline = 'alphabetic';
+  box.rows.forEach((label, n) => {
+    const at = y + n * row + baseline;
+    ctx.textAlign = 'left';
+    // The same size as the figures, so that both are centered by the one baseline.
+    ctx.font = font(400, Math.round(22 * unit));
+    ctx.fillStyle = quiet;
+    ctx.fillText(label, x + line + pad, at);
+    // Units are quiet; a part number is a name, not a figure with a unit.
+    const runs = label === 'Number' ? [values[label]] : values[label].split(/([a-z]+)/).filter(Boolean);
+    let px = Math.round(22 * unit), right = x + width - line - pad;
+    ctx.font = font(500, px);
+    const room = right - (x + split + line + pad), wide = ctx.measureText(values[label]).width;
+    if (wide > room) ctx.font = font(500, Math.floor(px * room / wide));
+    ctx.textAlign = 'right';
+    for (const run of runs.reverse()) {
+      ctx.fillStyle = label !== 'Number' && /^[a-z]+$/.test(run) ? quiet : ink;
+      ctx.fillText(run, right, at);
+      right -= ctx.measureText(run).width;
+    }
+  });
+}
+
+const tones = dark => ({ ink: dark ? '#eef1f4' : '#1e242b', quiet: dark ? '#b4bdc8' : '#4c5663', wash: STUDIO[dark ? 'dark' : 'light'][0], ground: STUDIO[dark ? 'dark' : 'light'][1] });
+const font = (weight, px) => `${weight} ${px}px system-ui, "Segoe UI", sans-serif`;
+
+// Draws film time t onto ctx at `size`.
+export async function drawFrame(studio, replay, t, options, size, current, ctx) {
+  await replay.prepare(t);
+  const view = viewAt(replay.timeline, t, options, size, current, replay.boxes);
+  studio.viewer.cam = view.camera;
+  replay.draw(t, view);
+  ctx.drawImage(studio.viewer.frameAt(...size), 0, 0, ...size);
+  const dark = options.background === 'dark';
+  if (options.captions !== false) captions(ctx, replay.timeline, t, size, dark);
+  if (options.specs !== false) specs(ctx, replay.timeline, t, size, dark);
+}
+
+export function disposeStudio(studio) {
+  studio.viewer.dispose();
+}
+
+// ---- The film ----
+
+// history: GET /api/history. progress(done 0..1) may throw to stop. Answers { blob, seconds, frames, leftOut }.
+export async function makeFilm(history, options, { progress, signal } = {}) {
+  const size = (options.size ?? [1920, 1080]).map(v => v - v % 2), fps = options.fps ?? 30;
+  if (!await canEncode(size, fps)) throw new Error('This browser cannot encode H.264 video, so it cannot make a film.');
+  const timeline = makeTimeline(history, options);
+  if (!timeline) throw new Error('There is no build to film yet.');
+  const studio = makeStudio(options.background);
+  const replay = createReplay(studio.viewer, timeline);
+  const canvas = new OffscreenCanvas(...size), ctx = canvas.getContext('2d');
+  const current = app.viewer.cam;
+  // shortcut: the file is held in memory until it is saved; write it in pieces if films pass a few hundred MB.
+  const muxer = new Muxer({ target: new ArrayBufferTarget(), video: { codec: 'avc', width: size[0], height: size[1], frameRate: fps }, fastStart: 'in-memory' });
+  let failed = null;
+  const encoder = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: e => { failed = e; } });
+  try {
+    encoder.configure({ codec: codecFor(size), width: size[0], height: size[1], bitrate: bitrateFor(size, fps), framerate: fps });
+    const frames = Math.max(1, Math.round(timeline.seconds * fps));
+    for (let i = 0; i < frames; i++) {
+      if (signal?.aborted) throw new DOMException('Canceled', 'AbortError');
+      if (failed) throw failed;
+      await drawFrame(studio, replay, i / fps, options, size, current, ctx);
+      const picture = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
+      encoder.encode(picture, { keyFrame: i % (fps * 2) === 0 });
+      picture.close();
+      while (encoder.encodeQueueSize > 8) await new Promise(done => encoder.addEventListener('dequeue', done, { once: true }));
+      if (i % 15 === 0) await progress?.((i + 1) / frames);
+      await breathe();
+    }
+    await encoder.flush();
+    if (failed) throw failed;
+    muxer.finalize();
+    return { blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }), seconds: frames / fps, frames, leftOut: timeline.leftOut };
+  } finally {
+    if (encoder.state !== 'closed') encoder.close();
+    replay.forget();
+    disposeStudio(studio);
+    app.sweep();
+  }
+}

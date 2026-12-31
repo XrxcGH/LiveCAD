@@ -1,0 +1,86 @@
+"""Films: the page draws them, the server receives the file."""
+import os
+import secrets
+import threading
+import time
+from pathlib import Path
+
+from checks import Bad, need
+
+FILM_LIMIT = 4 * 1024 ** 3
+
+
+class Films:
+    """The part of the app that makes one film at a time."""
+
+    def start_film(self, path, options, overwrite, by):
+        with self.cond:
+            if self.filming:
+                raise Bad("a film is already being made", 409)
+            if not self.pages:
+                raise Bad("no page is open", 409)
+            film = secrets.token_hex(8)
+            self.film = {"id": film, "path": path, "done": 0, "error": None}
+            self.filming = {"page": self.pages[-1], "heard": time.monotonic(), "overwrite": overwrite, "by": by}
+            self.pages[-1].append(("film", {"id": film, "path": path, **options}))
+            self.touch()
+        threading.Thread(target=self.stalled, args=(film,), daemon=True).start()
+        return film
+
+    def making(self, film):
+        return bool(self.filming) and self.film["id"] == film
+
+    def end_film(self, film, error=None):
+        with self.cond:
+            if self.making(film):
+                by, self.filming = self.filming["by"], None
+                self.film.update(error=error, done=self.film["done"] if error else 1)
+                name = os.path.basename(self.film["path"])
+                self.say("export", "Film failed" if error else f"Saved {name}", by, ok=not error,
+                         detail=error or self.film["path"])
+                self.touch()
+
+    def stalled(self, film):
+        with self.cond:
+            while self.making(film):
+                if time.monotonic() - self.filming["heard"] > 60:
+                    self.end_film(film, "the page made no progress for 60 s")
+                self.cond.wait(1)
+
+    def film_progress(self, film, done):
+        with self.cond:
+            need(self.making(film), "no such film")
+            self.filming["heard"] = time.monotonic()
+            self.film["done"] = done
+            self.touch()
+
+    def receive_film(self, film, source, length):
+        """Stream the upload beside the target, then give it its name."""
+        with self.cond:
+            need(self.making(film), "no such film")
+            path, overwrite = Path(self.film["path"]), self.filming["overwrite"]
+        temporary = path.parent / f".{secrets.token_hex(8)}.part"
+        try:
+            with open(temporary, "xb") as f:
+                head = source.read(min(length, 12))
+                if head[4:8] != b"ftyp":
+                    raise Bad("not an MP4 file")
+                f.write(head)
+                left = length - len(head)
+                while left > 0 and (chunk := source.read(min(left, 1 << 20))):
+                    f.write(chunk)
+                    left -= len(chunk)
+                    with self.cond:
+                        need(self.making(film), "the film was stopped")
+                        self.filming["heard"] = time.monotonic()
+                need(left == 0, "the upload was cut off")
+            need(overwrite or not os.path.lexists(path), "the file exists, say overwrite")
+            with self.cond:
+                need(self.making(film), "the film was stopped")
+                os.replace(temporary, path)
+                self.end_film(film)
+        except (Bad, OSError) as e:
+            self.end_film(film, str(e))
+            raise Bad(str(e))
+        finally:
+            temporary.unlink(missing_ok=True)

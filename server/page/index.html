@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>CAD viewer</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="static/style.css">
+<link rel="stylesheet" href="static/panels.css">
+<script src="static/theme.js"></script>
+<script type="importmap">{"imports":{"three":"./static/vendor/three.module.js"}}</script>
+<script type="module" src="static/app.js"></script>
+</head>
+<body>
+<header id="titlebar">
+  <button type="button" id="bMenu" class="tool" title="Menu" aria-label="Menu" aria-haspopup="menu"></button>
+  <h1 id="docName">No model</h1>
+  <span id="docFile"></span>
+  <span id="docBuild"></span>
+  <span id="docState" role="status"><i></i><span></span></span>
+  <button type="button" id="bUnits" class="plain" title="Units" aria-haspopup="menu"></button>
+  <button type="button" id="bExport" class="primary">Export</button>
+</header>
+<nav id="toolbar" role="toolbar" aria-label="Tools">
+  <div id="tools"></div>
+  <button type="button" id="bFind" class="tool" title="Search tools (Alt+C)" aria-label="Search tools"></button>
+  <div id="finder">
+    <input id="find" type="text" role="combobox" placeholder="Search tools…" aria-label="Search tools" aria-expanded="false" aria-controls="found" aria-autocomplete="list" autocomplete="off" spellcheck="false">
+    <kbd>Alt C</kbd>
+  </div>
+</nav>
+<main>
+  <aside id="panel" aria-label="Model tree">
+    <div id="filter"><input id="search" type="search" placeholder="Filter instances" title="By name, number, or material" aria-label="Filter by name, number, or material"></div>
+    <h2>Instances <span id="partsCount"></span></h2>
+    <p id="treeNone" class="none" hidden></p>
+    <div id="tree" role="tree" aria-label="Instances" aria-multiselectable="true" tabindex="0"></div>
+  </aside>
+  <div id="grip" class="grip" role="separator" aria-orientation="vertical" aria-label="Tree width" tabindex="0"></div>
+  <div id="stage">
+    <div id="viewport" tabindex="0" aria-label="Model view. Arrows orbit, Shift and arrows pan, plus and minus zoom, F fits, Shift F10 opens the menu, Escape clears.">
+      <canvas id="gl"></canvas>
+      <div id="pins"></div>
+      <div id="dim" class="dim" hidden></div>
+    </div>
+    <div id="strips" aria-live="polite">
+      <div id="sLost" class="strip bad" hidden><span>Connection lost. Trying again. If this stays, ask Claude to open the window again.</span></div>
+      <div id="sFailed" class="strip bad" role="alert" hidden><b>Build failed</b><span id="errLine"></span><button type="button" id="bError">Details</button></div>
+      <div id="sPast" class="strip" hidden><span id="pastLine"></span><button type="button" id="bBack">Back to live</button></div>
+      <div id="sMoved" class="strip" hidden><span id="movedLine"></span><button type="button" id="bUnmove">Put back</button></div>
+    </div>
+    <div id="progress" hidden role="progressbar" aria-label="Building"></div>
+    <div id="navigator"><div id="cube" role="group" aria-label="View cube"></div></div>
+    <div id="empty" hidden><b></b><p></p></div>
+    <section id="dialog" role="dialog" hidden>
+      <header><h2 id="dialogTitle"></h2><button type="button" id="dialogOk" title="Keep (Enter)" aria-label="Keep"></button><button type="button" id="dialogCancel" title="Cancel (Esc)" aria-label="Cancel"></button></header>
+      <div id="dialogBody"></div>
+    </section>
+    <p id="now" role="status" hidden><i></i><span id="nowText"></span></p>
+    <div id="gauges" role="group" aria-label="Selection in numbers"></div>
+  </div>
+  <div id="dockGrip" class="grip" role="separator" aria-orientation="vertical" aria-label="Panel width" tabindex="0" hidden></div>
+  <aside id="dock" hidden>
+    <header><h2 id="dockTitle"></h2><button type="button" id="dockClose" class="tool" title="Close" aria-label="Close panel"></button></header>
+    <div id="dockBody"></div>
+  </aside>
+  <nav id="rail" aria-label="Panels"></nav>
+</main>
+<section id="timeline" aria-label="Builds">
+  <button type="button" id="bPlay" class="tool" title="Play (H)" aria-label="Play"></button>
+  <button type="button" id="bAll" class="plain" hidden>All builds</button>
+  <div id="track"><input id="time" type="range" min="0" max="0" step="1" aria-label="Build"></div>
+  <button type="button" id="bLive" title="The current model">Live</button>
+  <button type="button" id="bFilm" class="tool" title="Make a film" aria-label="Make a film"></button>
+  <button type="button" id="bHistory" class="tool" title="More" aria-label="More for the history" aria-haspopup="menu"></button>
+</section>
+<nav id="tabs">
+  <button type="button" id="bTabs" class="tool" title="All tabs" aria-label="All tabs" aria-haspopup="menu"></button>
+  <div id="tabList" role="tablist" aria-label="Sub-assemblies"></div>
+</nav>
+<ul id="found" role="listbox" aria-label="Tools found" hidden></ul>
+<div id="tip" role="tooltip" hidden></div>
+<div id="menu" role="menu" hidden></div>
+</body>
+</html>

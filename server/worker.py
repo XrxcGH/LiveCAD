@@ -1,0 +1,200 @@
+# /// script
+# requires-python = ">=3.12,<3.15"
+# dependencies = ["build123d==0.13.*", "bd_warehouse==0.4.*"]
+# ///
+"""A warm CAD process: builds, measures, runs questions and exports, one job at a time. See docs/protocol.md."""
+import builtins
+import gc
+import importlib
+import io
+import json
+import os
+import queue
+import sys
+import threading
+import time
+
+# The protocol gets private copies of stdin and stdout before anything else can touch them,
+# at file-descriptor level so that C and C++ writes are covered too.
+PROTO = os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n")
+JOBS = os.fdopen(os.dup(0), "r", encoding="utf-8")
+os.dup2(2, 1)
+os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+
+import build123d as b
+import build123d.importers
+from bd_warehouse import fastener  # noqa: F401  (imported here so scripts do not wait for it)
+from OCP.STEPConstruct import STEPConstruct_ExternRefs
+
+from cad_materials import catalog
+from cad_mesh import HEADERS, Placer, hex_color, write
+from cad_query import diff, export, measure, run
+from cad_script import SHOWN, Empty, captured, collect, described, imported, parts_of, run_script
+
+
+class Reader(build123d.importers.STEPCAFControl_Reader):
+    """A STEP file may name other files, on this machine or a network share. OpenCascade would open them."""
+
+    def Transfer(self, doc):
+        refs = STEPConstruct_ExternRefs(self.Reader().WS())
+        refs.LoadExternRefs()
+        if refs.NbExternRefs():
+            raise ValueError("this STEP file refers to other files, which are not opened")
+        return super().Transfer(doc)
+
+
+build123d.importers.STEPCAFControl_Reader = Reader
+
+
+# ---------- build ----------
+
+def build(job):
+    path, out, data = job["path"], job["out"], job["data"]
+    before = set(sys.modules)
+    deps, reply = [], {}
+    with captured(job["log"]):
+        try:
+            stem, suffix = os.path.splitext(os.path.basename(path))
+            if suffix.lower() == ".py":
+                sys.pycache_prefix = os.path.join(out, "pycache")  # never load stale bytecode
+                roots = collect(run_script(path))
+            else:
+                read = b.import_brep if suffix.lower() == ".brep" else b.import_step
+                roots = [(read(path), stem, None)]
+            reply["summary"] = save(parts_of(roots), data, out, job["id"])
+            if job["materials"]:
+                reply["materials"] = catalog()
+        except BaseException as e:
+            reply["error"], deps = described(e, os.path.dirname(path))
+    reply["deps"] = sorted({*deps, *imported(before)})
+    return reply
+
+
+def save(parts, data, out, build_id):
+    """Write model.json and the meshes it needs; return the summary."""
+    placer, entries, warnings, headers = Placer(data), [], [], []
+    told = 0.0
+    for done, (ref, label, color, (material, density), shape) in enumerate(parts):
+        if time.monotonic() - told > 0.1:
+            send({"progress": {"done": done, "total": len(parts), "label": label}})
+            told = time.monotonic()
+        place = placer.entry(shape)
+        if place is None:
+            continue
+        headers.append(HEADERS[place["mesh"]])
+        if not headers[-1]["valid"]:
+            warnings.append(f"{ref} is not a valid solid")
+        entries.append({"ref": ref, "label": label, **place,
+                        "color": color if color is None or type(color) is str else hex_color(color),
+                        "material": material, "density": density})
+    if not entries:
+        raise Empty()
+    write(os.path.join(out, "model.json"),
+          json.dumps({"id": build_id, "parts": entries}, allow_nan=False).encode())
+    boxes = [e["bbox"] for e in entries]
+    return {"parts": len(entries), "volume": sum(h["volume"] for h in headers),
+            "area": sum(h["area"] for h in headers),
+            "bbox": [[min(x[0][k] for x in boxes) for k in range(3)],
+                     [max(x[1][k] for x in boxes) for k in range(3)]],
+            "warnings": warnings}
+
+
+# ---------- the process ----------
+
+def memory():
+    """Bytes of memory in use (the peak, where only that is known)."""
+    if os.name == "nt":
+        import ctypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [("cb", ctypes.c_ulong), ("faults", ctypes.c_ulong)] + [
+                (n, ctypes.c_size_t) for n in ("peak", "used", "a", "b", "c", "d", "e", "f")]
+
+        counters = Counters(cb=ctypes.sizeof(Counters))
+        process = ctypes.windll.kernel32.GetCurrentProcess
+        process.restype = ctypes.c_void_p
+        ok = ctypes.windll.psapi.GetProcessMemoryInfo
+        ok.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
+        return counters.used if ok(process(), ctypes.byref(counters), counters.cb) else 0
+    import resource
+
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak if sys.platform == "darwin" else peak * 1024
+
+
+class Clean:
+    """What a script commonly changes, to be put back after each job."""
+
+    def __init__(self):
+        self.modules, self.path, self.argv = set(sys.modules), list(sys.path), list(sys.argv)
+        self.cwd, self.builtins = os.getcwd(), dict(vars(builtins))
+        self.main, self.threads = sys.modules["__main__"], threading.active_count()
+        self.streams = sys.stdin, sys.stdout, sys.stderr
+
+    def broken(self):
+        return (threading.active_count() > self.threads or memory() > 1_500_000_000
+                or any(s is not None and s.closed for s in self.streams))
+
+    def restore(self):
+        installed = tuple(os.path.normcase(p) + os.sep for p in {sys.prefix, sys.base_prefix})
+        for name in set(sys.modules) - self.modules:
+            module = sys.modules.get(name)
+            files = [getattr(module, "__file__", None)] if getattr(module, "__file__", None) else []
+            files += list(getattr(module, "__path__", []))
+            if any(not os.path.normcase(os.path.abspath(f)).startswith(installed) for f in files):
+                del sys.modules[name]
+        for name in ("ocp_vscode",):
+            sys.modules.pop(name, None)
+        os.chdir(self.cwd)
+        sys.path[:], sys.argv = self.path, list(self.argv)
+        for name in set(vars(builtins)) - set(self.builtins):
+            delattr(builtins, name)
+        vars(builtins).update(self.builtins)
+        sys.modules["__main__"] = self.main
+        sys.stdin, sys.stdout, sys.stderr = self.streams
+        sys.pycache_prefix = None
+        sys.path_importer_cache.clear()
+        importlib.invalidate_caches()
+        SHOWN.clear()
+        gc.collect()
+
+
+def send(message):
+    PROTO.write(json.dumps(message) + "\n")
+    PROTO.flush()
+
+
+def main():
+    jobs = queue.Queue()
+
+    def listen():
+        for line in JOBS:
+            jobs.put(json.loads(line))
+        os._exit(0)  # the server is gone, even if a job is still running
+
+    threading.Thread(target=listen, daemon=True).start()
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(line_buffering=True, errors="replace")
+    sys.dont_write_bytecode = True  # leave no __pycache__ in the user's folder
+    clean = Clean()
+    handlers = {"build": build, "measure": measure, "run": run, "export": export, "diff": diff,
+                "materials": lambda job: {"materials": catalog()}}
+    builds = 0
+    send({"ready": os.getpid()})
+    while True:
+        job = jobs.get()
+        try:
+            reply = handlers[job["job"]](job)
+        except Exception as e:
+            reply = {"error": str(e) or type(e).__name__}
+        builds += job["job"] == "build"
+        retire = builds >= 100 or clean.broken()
+        send({**reply, "retire": retire})
+        if retire:
+            os._exit(0)
+        clean.restore()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,12 @@
+{
+  "name": "livecad",
+  "description": "Live CAD for Claude Code",
+  "owner": { "name": "Eric Dean" },
+  "plugins": [
+    {
+      "name": "live-cad",
+      "source": "./",
+      "description": "A live CAD window that you and Claude share"
+    }
+  ]
+}

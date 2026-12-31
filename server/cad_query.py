@@ -1,0 +1,306 @@
+"""A kept build's exact shapes: measure, run code, export, compare."""
+import ast
+import json
+import math
+import os
+import sys
+import traceback
+from collections import OrderedDict
+from collections.abc import Mapping
+
+import build123d as b
+import build123d.exporters3d
+import numpy as np
+from OCP.BRep import BRep_Builder
+from OCP.BRepAdaptor import BRepAdaptor_Surface
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy
+from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+from OCP.BRepGProp import BRepGProp
+from OCP.BRepTools import BRepTools
+from OCP.TopAbs import TopAbs_ShapeEnum as Kind
+from OCP.TopoDS import TopoDS, TopoDS_Shape
+
+from cad_mesh import HEADERS, Placer, keys, placement, properties, read_header, submap, write, xyz
+from cad_script import captured
+
+# build123d passes labels without the multi-byte flag, so STEP and GLB get accented names encoded twice.
+_extended = build123d.exporters3d.TCollection_ExtendedString
+build123d.exporters3d.TCollection_ExtendedString = lambda text: _extended(text, True)
+
+SHAPES = OrderedDict()  # hash -> exact shape without its place, the last used 2000
+
+
+class Lazy(Mapping):
+    def __init__(self, names, make):
+        self.names, self.make, self.made = dict.fromkeys(names), make, {}
+
+    def __getitem__(self, name):
+        if name not in self.made:
+            if name not in self.names:
+                raise KeyError(name)
+            self.made[name] = self.make(name)
+        return self.made[name]
+
+    def __iter__(self):
+        return iter(self.names)
+
+    def __len__(self):
+        return len(self.names)
+
+
+class Build:
+    """A kept build: model.json and the exact shapes behind its meshes."""
+
+    def __init__(self, data, number):
+        self.data = data
+        with open(os.path.join(data, f"b{number}", "model.json"), "rb") as f:
+            self.parts = {p["ref"]: p for p in json.load(f)["parts"]}
+
+    def part(self, ref):
+        if ref not in self.parts:
+            raise ValueError(f"no such part: {ref}")
+        return self.parts[ref]
+
+    def raw(self, ref):
+        """The part's shape without its place, kept in memory by hash."""
+        name = self.part(ref)["mesh"]
+        if name not in SHAPES:
+            shape = TopoDS_Shape()
+            BRepTools.Read_s(shape, os.path.join(self.data, "mesh", name + ".brep"), BRep_Builder())
+            SHAPES[name] = shape
+            while len(SHAPES) > 2000:
+                SHAPES.popitem(last=False)
+        SHAPES.move_to_end(name)
+        return SHAPES[name]
+
+    def placed(self, ref):
+        return self.raw(ref).Located(placement(self.part(ref)["matrix"]))
+
+    def header(self, ref):
+        name = self.part(ref)["mesh"]
+        if not HEADERS.get(name):
+            HEADERS[name] = read_header(os.path.join(self.data, "mesh", name))
+        return HEADERS[name]
+
+    def in_place(self, ref, entry):
+        """A face or edge entry of the mesh, moved to where the part is."""
+        matrix = self.part(ref)["matrix"]
+        if not matrix:
+            return dict(entry)
+        turn = np.array(matrix).reshape(4, 4).T
+        moved = dict(entry)
+        moved["center"] = (turn[:3, :3] @ entry["center"] + turn[:3, 3]).tolist()
+        for key in ("normal", "axis"):
+            if entry.get(key) is not None:
+                moved[key] = (turn[:3, :3] @ entry[key]).tolist()
+        return moved
+
+    def info(self, ref):
+        header = self.header(ref)
+        return {**header, **self.part(ref),
+                **{k: [self.in_place(ref, e) for e in header[k]] for k in ("faces", "edges")}}
+
+    def shape(self, ref):
+        """A fresh build123d shape, so that changing it changes nothing kept."""
+        shape = b.Compound.cast(self.placed(ref))
+        shape.label = self.part(ref)["label"]
+        if self.part(ref)["color"]:
+            shape.color = b.Color(self.part(ref)["color"])
+        return shape
+
+    def picked(self, ref):
+        """The exact shape a ref names, its entry, direction and axis."""
+        name, _, item = ref.partition("#")
+        part, header = self.part(name), self.header(name)
+        shape = self.placed(name)
+        if not item:
+            return shape, {**part, **{k: header[k] for k in ("volume", "area", "valid")}}, None, None
+        for word, kind, table in (("face", Kind.TopAbs_FACE, "faces"), ("edge", Kind.TopAbs_EDGE, "edges")):
+            number = item[len(word):]
+            if item.startswith(word) and number.isdigit() and 0 < int(number) <= len(header[table]):
+                break
+        else:
+            raise ValueError(f"no such face or edge: {ref}")
+        found = submap(shape, kind).FindKey(int(number))
+        entry = self.in_place(name, header[table][int(number) - 1])
+        direction = axis = None
+        if entry["type"] == "plane":
+            direction = ("normal", entry["normal"])
+        elif entry["axis"] is not None:
+            direction = ("line", entry["axis"])
+            if entry["type"] == "circle":
+                axis = entry["center"]
+            elif word == "face":
+                surface = BRepAdaptor_Surface(TopoDS.Face(found))
+                solid = {"cylinder": surface.Cylinder, "cone": surface.Cone, "torus": surface.Torus}[entry["type"]]()
+                axis = xyz(solid.Axis().Location())
+        return found, entry, direction, axis
+
+    def measure(self, a, b_=None):
+        refs = [a] + ([b_] if b_ else [])
+        picks = [self.picked(ref) for ref in refs]
+        answer = {"a": a, "b": b_, "properties": {k: p[1] for k, p in zip("ab", picks)}}
+        if len(picks) == 2:
+            (first, _, d1, p1), (second, _, d2, p2) = picks
+            def between(x, y):
+                found = BRepExtrema_DistShapeShape(x, y)
+                if not found.IsDone():
+                    raise ValueError("the distance could not be computed")
+                return found
+
+            gap = between(first, second)
+            if gap.Value() > 1e-7:  # OpenCascade sees that one is inside the other only between bare solids
+                sides = [list(keys(submap(s, Kind.TopAbs_SOLID))) or [s] for s in (first, second)]
+                gap = next((g for x in sides[0] for y in sides[1] if (g := between(x, y)).Value() <= 1e-7), gap)
+            answer["distance"] = gap.Value()
+            answer["points"] = [xyz(gap.PointOnShape1(1)), xyz(gap.PointOnShape2(1))]
+            if d1 and d2 and d1[1] and d2[1]:
+                cosine = min(1.0, abs(float(np.dot(d1[1], d2[1]))))
+                angle = math.degrees(math.acos(cosine))
+                # a plane against a line or axis: the angle to the plane, not to its normal
+                answer["angle"] = angle if d1[0] == d2[0] else 90 - angle
+                if p1 and p2 and cosine > 0.999999:
+                    answer["axis_distance"] = float(np.linalg.norm(np.cross(np.subtract(p2, p1), d1[1])))
+        return answer
+
+
+def measure(job):
+    model = Build(job["data"], job["build"])
+    answer = model.measure(job["a"], job["b"])
+    if not job["b"] and "#" not in job["a"]:  # one whole part: all that is known of it
+        answer["properties"]["a"] = model.info(job["a"])
+    return {"measure": answer}
+
+
+def run(job):
+    """Python over the shown shapes. view() and look() are only collected; the server applies them."""
+    model = Build(job["data"], job["build"])
+    actions = []
+    names = {"__name__": "__run__"}
+    exec("from build123d import *", names)
+    names.update(parts=Lazy(model.parts, model.shape), info=Lazy(model.parts, model.info), measure=model.measure,
+                 view=lambda **keys: actions.append(["view", keys]),
+                 look=lambda refs, **keys: actions.append(
+                     ["look", [refs] if isinstance(refs, str) else list(refs), keys]))
+    error = None
+    os.chdir(job["folder"])
+    if job["script"]:  # beside a STEP or BREP file, Python files are not run
+        sys.path[0] = job["folder"]
+    with captured(job["log"]):
+        try:
+            tree = ast.parse(job["code"], "<run>")
+            last = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
+            exec(compile(tree, "<run>", "exec"), names)
+            if last:
+                value = eval(compile(ast.Expression(last.value), "<run>", "eval"), names)
+                if value is not None:
+                    print(value if isinstance(value, str) else repr(value))
+            actions = json.loads(json.dumps(actions, default=list))  # sets become lists; the rest fails here
+        except BaseException as e:
+            lines = [f.lineno for f in traceback.extract_tb(e.__traceback__) if f.filename == "<run>"]
+            lines = lines or [getattr(e, "lineno", None)]
+            error = "".join(traceback.format_exception_only(e)).strip() + (f" (line {lines[-1]})" if lines[-1] else "")
+    return {"ran": error, "actions": [] if error else actions}
+
+
+def export(job):
+    model = Build(job["data"], job["build"])
+
+    copies = {}  # parts that share a mesh but not a name or color need a shape each, or the file mixes them up
+
+    def node(ref, own):
+        part = model.part(ref)
+        color = job["colors"].get(ref) or part["color"]
+        key = part["mesh"], part["label"], color
+        if key not in copies:
+            copies[key] = BRepBuilderAPI_Copy(model.raw(ref)).Shape()
+        shape = b.Compound.cast(copies[key] if own else copies[key].Located(placement(part["matrix"])))
+        shape.label = part["label"]
+        if color:
+            shape.color = b.Color(color)
+        return shape
+
+    def tree(refs, own):
+        if own:
+            return node(refs[0], True)
+        root = {}
+        for ref in refs:
+            branch = root
+            *groups, leaf = ref.split("/")
+            for group in groups:
+                branch = branch.setdefault(group, {})
+            branch[leaf] = ref
+
+        def grow(label, branch):
+            if isinstance(branch, str):
+                return node(branch, False)
+            return b.Compound(label=label, children=[grow(*item) for item in branch.items()])
+
+        items = list(root.items())
+        return grow(*items[0]) if len(items) == 1 else grow(job["name"], root)
+
+    with captured(job["log"]):
+        for item in job["files"]:
+            refs, own, path, kind = item["refs"], item["own"], item["path"], item["format"]
+            if kind == "step":
+                b.export_step(tree(refs, own), path)
+            elif kind == "glb":
+                # wrapped, because export_gltf turns a root that has a place of its own in the wrong frame
+                b.export_gltf(b.Compound(label=job["name"], children=[tree(refs, own)]), path, binary=True, linear_deflection=0.05, angular_deflection=0.3)
+            else:
+                shapes_ = [node(ref, own) for ref in (refs[:1] if own else refs)]
+                if kind == "3mf":
+                    flat = [r for r in refs if not submap(model.raw(r), Kind.TopAbs_SOLID).Extent()]
+                    if flat:
+                        raise ValueError(f"3MF takes solids only, and these are not: {', '.join(flat[:5])}. "
+                                         "Export the other parts by ref")
+                    mesher = b.Mesher()
+                    mesher.add_shape(shapes_)
+                    mesher.write(path)
+                else:
+                    whole = shapes_[0] if len(shapes_) == 1 else b.Compound(shapes_)
+                    if kind == "stl":
+                        b.export_stl(whole, path, tolerance=0.01, angular_tolerance=0.2)
+                    else:
+                        b.export_brep(whole, path)
+            if not os.path.isfile(path) or not os.path.getsize(path):
+                raise ValueError(f"the {kind} export wrote nothing")
+    return {}
+
+
+def cut(a, b_):
+    """`a` minus `b_`, or None when the boolean fails."""
+    try:
+        operation = BRepAlgoAPI_Cut(a, b_)
+        return operation.Shape() if operation.IsDone() else None
+    except Exception:
+        return None
+
+
+def nothing(shape, source):
+    """Is the result of a cut from `source` empty, apart from rounding slivers?"""
+    if submap(source, Kind.TopAbs_SOLID).Extent():
+        return sum(properties(s, BRepGProp.VolumeProperties_s)[0]
+                   for s in keys(submap(shape, Kind.TopAbs_SOLID))) < 1e-6
+    kind = Kind.TopAbs_FACE if submap(source, Kind.TopAbs_FACE).Extent() else Kind.TopAbs_EDGE
+    return not submap(shape, kind).Extent()
+
+
+def diff(job):
+    new, old = Build(job["data"], job["new"]), Build(job["data"], job["old"])
+    entries = [{**new.parts[r], "side": "added"} for r in job["added"]]
+    entries += [{**old.parts[r], "side": "removed"} for r in job["removed"]]
+    placer = Placer(job["data"])
+    for ref in job["changed"]:
+        after, before = new.placed(ref), old.placed(ref)
+        added, removed = cut(after, before), cut(before, after)
+        if added is None or removed is None:
+            added, removed = after, before
+        for side, shape, source, part in (("added", added, after, new.parts[ref]),
+                                          ("removed", removed, before, old.parts[ref])):
+            if not nothing(shape, source) and (place := placer.entry(shape)):
+                entries.append({**part, **place, "side": side})
+    write(os.path.join(job["data"], f"b{job['new']}", "diff.json"),
+          json.dumps({"id": job["new"], "parts": entries}, allow_nan=False).encode())
+    return {}

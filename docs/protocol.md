@@ -1,0 +1,279 @@
+# Protocol
+
+Three pieces share one view of the model:
+
+- **Server** (`server/server.py`, standard library only): holds the state, watches the source file, runs builds, serves the page.
+- **Worker** (`server/worker.py`, build123d): runs the script or reads the STEP file, writes meshes and measurements, and answers questions about the shapes. See Speed.
+- **Page** (`server/page/`, three.js): draws the state and sends back what the person does.
+
+The plugin (`hooks/register.tsx`) talks to the server over the same HTTP API as the page. Claude works through that API with code and text. It never has to click in the page or look at a picture to know what the model is.
+
+Units are millimetres, degrees, mm³ and mm². Z is up.
+
+## Access
+
+The server listens on `127.0.0.1` only, on `--port` or a free port; when the port given stays taken for 5 s, it takes a free one. It prints one JSON line on stdout when it is ready: `{"url": "http://127.0.0.1:PORT/?t=TOKEN", "port": PORT, "token": "TOKEN"}`.
+
+- The token comes from the environment variable `LIVE_CAD_TOKEN`, or is random. It is not taken from the command line, which other users of the machine can read.
+- Every `/api/` request needs it, as an `X-Token` header or a `t` query value. Otherwise: 403.
+- A request whose `Host` is not `127.0.0.1:PORT` or `localhost:PORT` gets 403.
+- `/` and `/static/` need no token. They hold no private data.
+- Every answer carries a content security policy that allows only the server's own files, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
+- With `--parent-stdin`, the server exits when its standard input closes, and takes its worker with it.
+
+## References
+
+| Ref | Means |
+| --- | --- |
+| `bracket/post` | A part: the labels from the root to the part, joined by `/`. A repeated label gets `~2`, `~3`. |
+| `bracket/post#face12` | Face 12 of that part, counted from 1 in OpenCascade order |
+| `bracket/post#edge7` | Edge 7 of that part, counted the same way |
+
+## State
+
+`GET /api/state` answers it. `GET /api/events` is a server-sent event stream that sends it as event `state` on connect and after each change, at most 30 times a second.
+
+```jsonc
+{
+  "rev": 41,                       // goes up by one on every change
+  "pages": 1,                      // open pages
+  "model": { "path": "C:/work/bracket.py", "name": "bracket.py", "files": ["C:/work/bracket.py", "C:/work/sizes.py"] },   // files: what is watched; or null
+  "build": {
+    "status": "ok",                // idle | setup | building | ok | error
+    "id": 7,                       // the build this status is about
+    "seconds": 1.8,
+    "progress": null,              // or { "done": 12, "total": 40, "label": "side plate" } while building
+    "log": "text the script printed, last 4000 characters",
+    "error": null,                 // or { "message", "file", "line", "traceback" }
+    "shown": 6,                    // last good build, the one to draw; null before the first
+    "previous": 5,                 // the good build before it, for compare; or null
+    "summary": { "parts": 2, "volume": 21000.0, "area": 9000.0, "bbox": [[x,y,z],[x,y,z]], "warnings": ["post is not a valid solid"] },
+    "change": { "volume": -120.0, "added": [], "removed": [], "changed": ["bracket/post"] }   // against previous; or null
+  },
+  "view": {
+    "camera": { "position": [x,y,z], "target": [x,y,z], "up": [x,y,z], "height": 120, "projection": "orthographic" },  // or null
+    "goto": null,                  // see Moving the camera
+    "hidden": [], "ghost": [],     // part refs; ghost draws see-through
+    "highlight": {},               // ref -> CSS color
+    "selection": [],               // refs, oldest first
+    "section": null,               // or { "axis": "x"|"y"|"z", "offset": 12.5, "flip": false }
+    "explode": 0,                  // 0 to 1
+    "mode": "shaded",              // shaded | plain (no edges) | wireframe | xray
+    "by": "claude",                // who sent the last change: claude, person, or a page's own id
+    "compare": 0,                  // 0: only the new model, 1: only the previous one
+    "moves": {}                    // part ref -> { "position": [dx,dy,dz], "rotation": [rx,ry,rz] }
+  },
+  "look": {                        // set in the window; wins over the script
+    "bracket/post": { "material": "petg", "density": null, "color": "#e8a33d", "opacity": 1 },
+    "bracket/post#face2": { "color": "#d33" }
+  },
+  "mass": { "total": 58.2, "center": [x,y,z], "missing": ["bracket/screw"] },   // grams, moves ignored; null without a model
+  "measure": null,                 // or the last answer of /api/measure
+  "notes": [ { "id": 3, "ref": "bracket/post#face2", "point": [x,y,z], "text": "too thin", "by": "person", "done": false } ],
+  "film": null,                    // or { "id", "path", "done": 0.4, "error": null } while one is made and until the next
+  "activity": [                    // what happened, oldest first, the last 200
+    { "id": 12, "time": 1790000000.0, "kind": "build", "by": "server", "text": "Changed Post", "detail": "Changed: BRK-102 Post\nVolume: -120 mm³", "refs": ["bracket/post"], "ok": true, "build": 7 } ]
+}
+```
+
+`height` is the height of the view in mm at the target, so zoom means the same in both projections.
+
+A move is a preview: the source does not change. `rotation` is intrinsic X-Y-Z about the part's own bounding-box centre, then `position` is added. When a rebuild changes a part's own bounding box, the server drops that part's move, because the source now holds it.
+
+Refs to parts that a new build no longer has are dropped from `hidden`, `ghost`, `highlight`, `selection` and `moves`. Face and edge refs are dropped from `selection` and `highlight` when their part changed. Notes stay.
+
+## Requests
+
+All bodies and answers are JSON unless said otherwise. A bad request answers 400 with `{ "error": "what is wrong" }`.
+
+| Request | Body | Answer |
+| --- | --- | --- |
+| `GET /api/state?wait=60` | | The state, after waiting up to `wait` seconds for a running build to end. |
+| `POST /api/open` | `{ "path": "...", "wait": 60 }` | Opens a `.py`, `.step`, `.stp` or `.brep` file, builds it and watches it. Waits up to `wait` seconds for the build to end, then answers the state. |
+| `POST /api/saved` | `{ "path": "...", "wait": 20 }` | Says that a file was just saved. When it is watched, builds at once instead of waiting for the watcher, then answers the state. Otherwise answers `null`. |
+| `POST /api/rebuild` | `{ "wait": 60 }` | Builds again in a new process, then answers the state. |
+| `POST /api/run` | `{ "code": "...", "timeout": 30 }` | Runs Python on the shown shapes, see Asking by code. |
+| `POST /api/export` | `{ "path", "refs"?, "each"?, "overwrite"? }` | Writes a file, see Exporting. |
+| `GET /api/export?format=step&ref=..` | | The same as a download. `ref` may repeat; none means everything. With `each=1`, one `.zip` with a file per different part, named as `each` names them. |
+| `POST /api/activity` | `{ "text", "kind"?, "refs"?, "ok"?, "by"? }` | Adds a line to the activity, answers it. |
+| `GET /api/history` | | What playback and films need, see History. |
+| `POST /api/history/clear` | `{}` | Deletes every kept build but `shown` and `previous`, and the recorded activity and view changes. |
+| `POST /api/film` | See Films | Starts a film, answers the state. |
+| `POST /api/film/cancel` | `{}` | Stops it and deletes the unfinished file. |
+| `POST /api/view` | Any keys of `view`; optional `"by"` | Replaces those keys. An unknown key or a wrong type changes nothing and answers 400. So does, with `by` `claude`, a ref in `selection`, `highlight`, or `moves` that is no part, or one in `hidden` or `ghost` that is neither a part nor a group; a group there stands for its parts. Answers the state. |
+| `POST /api/measure` | `{ "a": ref, "b": ref }`, `b` optional | See Measuring. |
+| `POST /api/notes` | `{ "text", "ref"?, "point"?, "by"? }` | Adds a note, answers it. |
+| `POST /api/notes/done` | `{ "id": 3 }` | Marks it done, answers it. |
+| `POST /api/look` | `{ "refs": [..], "material"?, "density"?, "color"?, "opacity"? }` | Changes the look of parts or faces, see Materials and colors. Answers the state. |
+| `GET /api/materials` | | `[ { "name", "title", "group", "density", "color" } ]`, sorted by group and title. |
+| `GET /api/diff.json?b=6` | | What build 6 added and removed, see Compare. |
+| `POST /api/shot` | `{ "width": 1200, "height": 800 }` | Asks the newest page for a picture, answers `{ "png": "base64" }`. 409 when no page is open, 504 after 10 s without an answer. |
+| `GET /api/model.json?b=6` | | The build's parts, see Build files. 404 when it is gone. |
+| `GET /api/mesh/HASH` | | One mesh, see Build files. It never changes. |
+
+The server keeps every build, so that the page can play back how the model came to be. Builds share meshes, so an old one costs little.
+
+### Speed
+
+- One warm worker always waits. A build, a measurement, a question, or an export takes an idle worker, the last used first. When none is left idle, the server starts another in the background. At most two measurements, questions, or exports run at a time; the rest wait their turn, and a build never waits.
+- A worker goes back to idle after its job. It first forgets the modules it loaded from the person's folders and undoes what a script commonly leaves behind. It is replaced after a crash, a timeout, a thread left running, 100 builds, or 1.5 GB.
+- A save during a build stops that build and starts the new one.
+- A mesh is named by a hash of its exact shape, without its place. A shape that was meshed before, in this build or an earlier one, is not meshed again. Copies of a screw are one mesh.
+- On an edit of one part, the page fetches that part's mesh and nothing else.
+
+### Asking by code
+
+`/api/run` gives Claude the exact shapes, so one request can answer what would take many clicks. The code runs with these names:
+
+| Name | Is |
+| --- | --- |
+| `parts` | ref to build123d shape, in its place. Loaded when used. |
+| `info` | ref to the entry of `model.json` joined with that of its mesh |
+| `measure(a, b=None)` | The answer of Measuring |
+| `view(**keys)`, `look(refs, **keys)` | What `/api/view` and `/api/look` do, applied when the code ends without an error |
+| everything in `build123d` | |
+
+It answers `{ "output": "what it printed, last 20,000 characters", "error": null, "seconds": 0.1 }`. `error` is null or a string. A last line that is an expression is printed. Changing a shape there changes nothing in the model.
+
+### Exporting
+
+`path` is absolute, and its ending gives the format: `.step`, `.stl`, `.3mf`, `.glb`, or `.brep`. With `each`, `path` is a folder, `format` is needed, and every different part becomes one file. The answer is `{ "files": [ { "path", "refs", "count", "size" } ] }`. A file that exists answers 400 without `overwrite`.
+
+### Moving the camera
+
+A client that knows only what to look at sets `goto`. The page works out the camera, moves there smoothly, then posts the real `camera` and `goto: null`.
+
+```jsonc
+{ "view": "iso",                 // iso | front | back | left | right | top | bottom, optional
+  "orbit": [15, -10],            // turn right and up by degrees, optional
+  "zoom": 1.5,                   // above 1 is closer, optional
+  "fit": ["bracket/post"] }      // frame these; [] frames everything visible, optional
+```
+
+Front looks along +Y (seen from -Y). Right is seen from +X.
+
+### History
+
+The server keeps its data in `--data`: every build, the activity, and how the view moved. It is there again after a restart, so that a design made over many days is one history. The plugin gives each working folder its own. When another server already uses that folder, this one uses a temporary folder instead. Without `--data`, the folder is temporary too. Above 1 GB the oldest builds go first, but never `shown` or `previous`.
+
+```jsonc
+{
+  "builds": [ { "id", "time", "path", "name", "seconds", "summary", "change", "mass" } ],   // good builds, oldest first
+  "activity": [ ... ],                                                // all of it, not only the last 200
+  "views": [ { "time", "build", "camera", "hidden", "ghost", "highlight", "section", "explode", "mode" } ]   // at most one a second while it changes
+}
+```
+
+### Films
+
+A film is playback saved as an MP4 file (H.264). The page draws every frame at its exact time, so a film looks the same on a slow computer, and making one is not tied to its length.
+
+```jsonc
+{
+  "path": "C:/work/machine.mp4",     // absolute; needs "overwrite" when it exists
+  "from": 12, "to": 340,           // build numbers, optional
+  "speed": 1,                      // times real time, or
+  "seconds": 45,                   // how long the film is; one of the two, 30 seconds when neither is given
+  "gap": 2,                        // no wait between two events lasts longer than this many seconds of the film (above 0); null keeps the real waits
+  "camera": "orbit",               // recorded | orbit | fixed
+  "size": [1920, 1080], "fps": 30,
+  "captions": true,                // one line on what is being done, with the timeline
+  "specs": true,                   // the table at the top right: number, size, mass, parts, builds, and time
+  "background": "light",           // light | dark
+  "wait": 120                      // answer when it is done, or after this many seconds
+}
+```
+
+The server sends event `film` with this and an `id` to the newest page. The page sends its progress to `POST /api/film/ID/progress` as `{ "done": 0.4 }` and the finished file to `POST /api/film/ID`, or `{ "error": "..." }` to `POST /api/film/ID/error`. The server writes the file as it arrives, up to 4 GB, to a temporary name beside `path`, and then renames it. Progress shows in `film`. The person's own film from the page is a download and does not pass through the server.
+
+A new part appears in place with a short fade, a changed part changes with a short glow, and a removed part fades out. In a film faster than that, these get shorter, never longer than the time to the next build.
+
+### Pictures
+
+The server sends event `shot` with `{ "id": "...", "width": 1200, "height": 800 }` to the newest page only. The page draws one frame at that size, without waiting for an animation frame because a hidden page gets none, and sends the PNG bytes to `POST /api/shot/ID`.
+
+### Measuring
+
+The worker measures the exact geometry, not the mesh, and ignores moves.
+
+```jsonc
+{ "a": "bracket/post#face1", "b": "bracket/base#face3",
+  "distance": 12.0,              // shortest distance; with b
+  "points": [[x,y,z],[x,y,z]],   // where it is; with b
+  "axis_distance": 40.0,         // between two round faces or edges with parallel axes
+  "angle": 0.0,                  // between two flat faces, straight edges or axes, 0 to 90
+  "properties": { "a": { ... }, "b": { ... } } }   // the entries of model.json
+```
+
+Without `b`, the properties of a whole part are its entry of `model.json` joined with that of its mesh, faces and edges included. `measure` in the state leaves those two lists out. A part inside a solid is at distance 0 from it.
+
+### Materials and colors
+
+A part's material, density, and color come from the script (`part.material`, `part.color`), unless `look` sets them.
+
+- `material` is a name from `GET /api/materials`, which are those of the `bd_materials` package. It gives the density, and the color unless `color` is set. The colors are those of the real materials (`server/cad_materials.py`), because the package gives every plastic white and every steel one gray.
+- `density` is in g/cm³ and wins over the material's, for a printed part with infill or a material that is not listed.
+- `color` is `#rgb` or `#rrggbb`. `opacity` is 0.1 to 1.
+- A face takes only `color`. It wins over its part's.
+- `null` clears one key. When no key is left, the ref leaves `look`.
+- An unknown material, a face that does not exist, or a density that is not above 0 answers 400 and changes nothing.
+
+The server keeps `look` in `NAME.look.json` beside the model, written only when someone sets something, and reads it when the model is opened. A script and a STEP file work alike. For each face the file also keeps its type, center, normal, and area, so that its color follows it when a rebuild numbers it differently. A change that follows one by the same person on the same parts, or on some of them, within 60 seconds and with no other line between, is one activity line with it; when it puts the looks back as they were, the line is removed. A change reads the file again, so that what another session or a person wrote is kept. A damaged file, one over 1 MB, or one with more than 300 colored faces shows no looks, and a change answers 400 and leaves it as it is. A face that is gone leaves `look` but stays in the file, and comes back if the face does.
+
+`mass` is the sum of volume times density. `missing` lists parts without a density. They count as nothing, so the page must say so beside the total.
+
+### Compare
+
+`diff.json` has the form of `model.json`. Each changed part gives up to two entries with the same `ref`, and `"side": "added"` or `"removed"`, made by subtracting the exact shapes. Added and removed parts are there whole. The server makes it at the first request and keeps it with the build. 404 without a build before it of the same file.
+
+## Build files
+
+`model.json`:
+
+```jsonc
+{
+  "id": 6,
+  "parts": [
+    {
+      "ref": "bracket/post", "label": "post",
+      "mesh": "3f9a0c…",           // which mesh
+      "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,6,1],   // where it is: 16 numbers, column by column; null when it does not move
+      "color": "#e8a33d",          // null when neither the script nor its material sets one
+      "material": "petg", "density": 1.27,       // from the script, g/cm³; null when it sets none
+      "bbox": [[..],[..]], "center": [0,0,24]    // in place
+    }
+  ]
+}
+```
+
+A mesh is a little-endian block: a uint32 with the length of the JSON, the JSON padded with spaces to a multiple of four bytes, the float32 values, then the uint32 values. Its JSON, in the mesh's own coordinates:
+
+```jsonc
+{
+  "volume": 8042.5, "area": 2412.7, "center": [0,0,18], "bbox": [[..],[..]], "valid": true,
+  "positions": 1200, "normals": 1200, "lines": 600,    // how many floats of each, in this order
+  "indices": 2400,                                     // how many uint32
+  "faces": [ { "start": 0, "count": 6, "type": "plane", "area": 201.1, "center": [..], "normal": [0,0,1], "radius": null, "axis": null } ],
+  "edges": [ { "start": 0, "count": 12, "type": "circle", "length": 50.3, "center": [..], "radius": 8.0, "axis": [0,0,1] } ]
+}
+```
+
+`lines` are edge segments, two points of three floats each. `faces[i]` is face `i + 1`. Its `start` and `count` are elements of the indices. `edges[i]` is edge `i + 1`; its `start` and `count` are elements of the lines. `type` is `plane`, `cylinder`, `cone`, `sphere`, `torus` or `other` for a face, and `line`, `circle` or `other` for an edge.
+
+Everything in the state, in requests, and in the answer of Measuring is in place, not in the mesh's own coordinates.
+
+The `bbox` of a part turned by another angle than a quarter turn comes from the mesh, and can be up to 0.1% of its size too small. `parts[ref].bounding_box()` in `run` gives exact limits.
+
+## Scripts
+
+A script is ordinary build123d. The worker runs it as `__main__` in its own folder and shows, in this order of preference:
+
+1. What it passed to `show()` or `show_object()`, imported from `ocp_vscode` or not imported at all.
+2. A top-level variable called `result`.
+3. Every top-level build123d shape or builder that is not already inside another one.
+
+A shape with children becomes a tree of parts. A shape without a label takes its variable's name. In a ref, `/`, `#`, and characters that do not print become `_`, and a name is cut at 80 characters.
+
+A STEP file that refers to other files is not opened.
+
+A label may start with a part number, as in `GBX-101 Front Plate`: two to six capital letters or digits, a hyphen, two to five digits, and a space. The window shows number and name apart, and the activity leaves the number out. Nothing changes a label.
