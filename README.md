@@ -9,7 +9,7 @@ Watch Claude design a part or a whole machine, live, in a 3D window beside the c
 - **Shows every edit.** The model is a [build123d](https://build123d.readthedocs.io/) script. Each time it is saved, the window rebuilds it. If a build fails, the window says so with the line, and keeps the last version that worked.
 - **One view for both of you.** Either can orbit, zoom, hide, section, explode, or select. When you click a face and write "make this thicker", Claude knows which face.
 - **Shows what changed.** Fade between the last version and the new one, with the change in volume.
-- **Remembers how it got there.** The activity list says what Claude is doing, and you can play back every build. Save that as a video, in real time or as a timelapse of any length.
+- **Remembers how it got there.** The activity list says what Claude is doing, and you can play back every build. Save that as a video, in real time or as a timelapse of up to an hour.
 - **Measures the real geometry.** Exact distances, angles, diameters, areas, and volumes, not estimates from the picture.
 - **Knows what parts are made of.** Give a part one of 95 materials or your own density, and read its mass and center of mass. A part takes the real color of its material until you choose another, also for single faces.
 - **Takes notes.** Pin a note to a face, and Claude reads it and marks it done.
@@ -45,7 +45,9 @@ The mouse works like Onshape at first. Choose Fusion or SolidWorks in the view's
 
 ## Safety
 
-- **Opening a script runs it**, with your permissions, and saving it runs it again. Open only scripts that you or Claude wrote, or that you have read. STEP and BREP files do not run code.
+- **Opening a script runs it**, with your permissions, and saving it, or a local module that it imports, runs it again. Open only scripts that you or Claude wrote, or that you have read. STEP and BREP files do not run code.
+- **Claude checks a model by code**: its `run` tool runs Python that Claude writes, with your permissions, whatever kind of file is open. Whether Claude Code asks you first depends on your permission mode.
+- What you or Claude set in the window, such as a color or a material, is saved in `NAME.look.json` beside the model.
 - The window is served on your own computer only (`127.0.0.1`), and each request needs a random key. Nothing is uploaded, and there is no usage tracking.
 - The build history stays on your computer, in the plugin's data folder, up to 1 GB for each working folder. **Clear history** in the window deletes it. When two sessions work in one folder at the same time, only the first keeps its history.
 - On the first run, uv downloads its own build of Python from Astral, and the packages that [the worker](server/worker.py) lists from PyPI, in the versions that its lock file names.

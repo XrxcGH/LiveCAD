@@ -34,6 +34,7 @@ const MEASURE = {
   },
 }
 const RUN = { output: '4.5', error: null, seconds: 0.1 }
+const POST = { ref: 'asm/post', volume: 5, area: 6, center: [0, 0, 0], bbox: [[0, 0, 0], [1, 1, 1]], valid: true, material: null, density: null, faces: [], edges: [] }
 const PANE = {
   plugin: 'live-cad',
   component: 'Pane',
@@ -42,7 +43,7 @@ const PANE = {
 } as const
 
 // Stands for the engine and the server. Answers the requests the plugin sent.
-async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, started = [] as any[] } = {}) {
+async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[] } = {}) {
   const sent: { path: string; token: string; body: any }[] = []
   mock.clock(on)
   on('command.register', () => ({ value: { command: 'cad' } }))
@@ -64,7 +65,8 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
   on('http.fetch', (_: unknown, e: any) => {
     const path = e.url.split('/api/')[1]
     sent.push({ path, token: e.init.headers['X-Token'], body: e.init.body && JSON.parse(e.init.body) })
-    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? MEASURE : state)
+    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : state)
+    if (path === refused) return { value: { status: 400, ok: false, headers: {}, text: '{"error":"no such part: asm/bolt"}' } }
     return { value: { status: 200, ok: true, headers: {}, text } }
   })
   await $.session.start({ cwd, surface: 'desktop', isInteractive: true })
@@ -110,7 +112,8 @@ test('each folder has its own history, and the key is never an argument', async 
   await $.tool.call({ tool: 'mcp__live-cad__inspect' })
   await $.session.start({ cwd: '/srv/\u9879\u76ee\u4e8c', surface: 'desktop', isInteractive: true })
   await $.tool.call({ tool: 'mcp__live-cad__inspect' })
-  const { argv, env } = started[0]
+  const { argv, env, cwd } = started[0]
+  expect(cwd).not.toContain('/srv') // or uv would run what a .venv there holds
   expect(argv[argv.indexOf('--data') + 1]).toMatch(/^\/data\/-srv--[a-z0-9]+$/)
   expect(argv).not.toContain('--token')
   expect(env).toEqual({})
@@ -124,6 +127,13 @@ test('view sends only what was asked, and reset clears the rest', async ($, on) 
   const reset = sent.filter(one => one.path === 'view')[1]?.body
   expect(reset.hidden).toEqual(['asm/post'])
   expect(reset.section).toBe(null)
+})
+
+test('what Claude says about a view stays unsaid when the view is refused', async ($, on) => {
+  const sent = await begin($, on, { refused: 'view' })
+  const answer = await $.tool.call({ tool: 'mcp__live-cad__view', hidden: ['asm/bolt'], say: 'Hiding the bolt' })
+  expect(JSON.stringify(answer)).toContain('no such part')
+  expect(sent.map(one => one.path)).not.toContain('activity')
 })
 
 test('look sends only what was given, and a mass that leaves parts out says so', async ($, on) => {
@@ -162,8 +172,8 @@ test('a failed run says why', async ($, on) => {
 })
 
 test('an answer from an older version than the file says so', async ($, on) => {
-  await begin($, on)
-  for (const input of [{ tool: 'mcp__live-cad__run', code: '1' }, { tool: 'mcp__live-cad__inspect', a: 'asm/base' }])
+  await begin($, on, { measure: { a: 'asm/post#face1', properties: { a: MEASURE.properties.b } } })
+  for (const input of [{ tool: 'mcp__live-cad__run', code: '1' }, { tool: 'mcp__live-cad__inspect', a: 'asm/base' }, { tool: 'mcp__live-cad__inspect', part: 'asm/post#face1' }])
     expect(String((await $.tool.call(input as any)).result)).toMatch(/^From the last version that built, not from bracket\.py/)
 })
 
@@ -181,6 +191,23 @@ test('a measurement is a few short lines, without the mesh', async ($, on) => {
   expect(text).toContain('Distance 19.89 mm')
   expect(text).toContain('asm/post#face1: cylinder, diameter 14')
   expect(text).toContain('asm/base: 5 mm³')
+})
+
+test('inspect takes a face as its part, and names the material set in the window', async ($, on) => {
+  const measure: any = { a: 'asm/post#face1', properties: { a: MEASURE.properties.b } }
+  await begin($, on, { state: OK, measure })
+  const ask = async (input: object) => String((await $.tool.call({ tool: 'mcp__live-cad__inspect', ...input } as any)).result)
+  expect(await ask({ part: 'asm/post#face1' })).toBe('asm/post#face1: cylinder, diameter 14, center (0, 0, 1)')
+  Object.assign(measure, { a: 'asm/post', properties: { a: POST } })
+  expect(await ask({ a: 'asm/post' })).toContain('material petg')
+})
+
+test('hundreds of moved parts and an endless name stay short', async ($, on) => {
+  const moves = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`asm/bolt~${i + 2}`, { position: [1, 0, 0], rotation: [0, 0, 0] }]))
+  await begin($, on, { state: { ...OK, view: { ...OK.view, selection: ['x'.repeat(5000)], moves } } })
+  const answer = String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)
+  expect(answer).toContain('and 180 more parts moved')
+  expect(answer.length).toBeLessThan(3500)
 })
 
 test('a prompt brings what the person marked once, and says when nothing is marked any more', async ($, on) => {
@@ -202,6 +229,7 @@ test('the panel shows the error, the notes, and what Claude said', async ($, on)
   const sent = await begin($, on)
   await $.tool.call({ tool: 'mcp__live-cad__open', path: '/work/bracket.py' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: /21 cm³/ }).catch(() => undefined)).toBeUndefined() // of the version before
   for (const text of [/failed at line 7/, /too thin/, /Checking the post/]) expect(await ui.find({ type: 'Text', text })).toBeDefined()
   await ui.press({ key: 'done 3' })
   expect(sent.find(one => one.path === 'notes/done')?.body).toEqual({ id: 3 })

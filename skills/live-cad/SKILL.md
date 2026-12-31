@@ -9,7 +9,7 @@ The person watches the model in a 3D window while you edit its source. Work so t
 
 ## Work in small steps
 
-1. Write a build123d script (`from build123d import *`) with its dimensions as named constants at the top, in millimeters. Give each part a `label` (see Names and numbers) and a `material`, such as `bd_materials.resolve("petg")`, which sets its mass and its color. Assign the whole model to `result`, as one shape or as `Compound(label="name", children=[...])`. With hundreds of parts, group them into labeled sub-Compounds of about 50: one flat Compound gets much slower as it grows.
+1. Write a build123d script (`from build123d import *`) with its dimensions as named constants at the top, in millimeters. Give each part a `label` (see Names and numbers) and a `material`, such as `bd_materials.resolve("petg")` (`import bd_materials`), which sets its mass and its color. Assign the whole model to `result`, as one shape or as `Compound(label="name", children=[...])`. With hundreds of parts, group them into labeled sub-Compounds of about 50: one flat Compound gets much slower as it grows.
 2. Call `open` once with the script's path. The script runs then, and again each time it or a local module it imports is saved.
 3. Each `Edit` or `Write` of such a file answers with its build: the error and its line, or the size, the volume, and what changed. Read it before the next step. After a change made another way, such as by a shell command, call `inspect`.
 4. Compare the numbers with what you meant. A volume that did not change means the feature did not happen.
@@ -71,7 +71,7 @@ The window is for the person. You have the exact shapes, which is faster and mor
 ## Materials and colors
 
 - `inspect` with `materials: "alu"` lists names and densities. Its mass leaves out parts without a material, so say so when you give a mass.
-- A material brings its real color. Set another color only when the person asks for one, or for a finish such as anodizing: `bd_materials.factory("alu_g6061_t6")(finish=anodize("#1c1e21"))`.
+- A material brings its real color. Set another color only when the person asks for one, or for a finish such as anodizing: `bd_materials.factory("alu_g6061_t6")(finish=anodize("#1c1e21"))`, with `from bd_materials.finishes import anodize`.
 - Set materials in a script you wrote. Use `look` for a STEP file, a face, or a density of your own, such as a print with infill.
 - What the person sets in the window wins over the script. Do not overwrite it unless they ask.
 
