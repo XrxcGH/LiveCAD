@@ -181,6 +181,12 @@ class Builder:
             if reply.get("error"):
                 shutil.rmtree(out, ignore_errors=True)
                 self.finish(generation, reply["error"])
+            elif reply.get("new"):  # nothing to show or to keep yet
+                shutil.rmtree(out, ignore_errors=True)
+                self.model["title"] = reply["new"]
+                self.build.update(status="new", error=None)
+                self.done = generation
+                self.touch()
             else:
                 self.accept(number_, path, reply["summary"], seconds)
                 self.done = generation

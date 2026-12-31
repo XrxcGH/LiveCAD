@@ -34,6 +34,7 @@ def captured(path):
             os.close(keep)
 
 
+LIBRARY = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "library")  # what scripts may import
 SHOWN = []
 REF_LIMIT = 300  # characters of a ref
 
@@ -155,6 +156,14 @@ def collect(namespace):
     return kept
 
 
+def new_project(namespace):
+    """The name of a project that has no parts yet: `result` is a Compound with a label and nothing in it."""
+    result = namespace.get("result")
+    if isinstance(result, b.Compound) and result.label and not result.children and result._wrapped is None:
+        return "".join(c if c.isprintable() else "_" for c in str(result.label))[:80]
+    return None
+
+
 def material_of(shape):
     """(listed name, g/cm³) of a shape's material, its own or an ancestor's."""
     finished = shape.material
@@ -248,6 +257,7 @@ def run_script(path):
     folder = os.path.dirname(path)
     os.chdir(folder)
     sys.path[0] = folder
+    sys.path.append(LIBRARY)  # last, so that the person's own module of that name wins
     sys.argv = [path]
     main = types.ModuleType("__main__")
     main.__file__ = path
@@ -264,7 +274,7 @@ def run_script(path):
 
 def imported(before):
     """Files of the local modules the script imported, so the server can watch them."""
-    installed = tuple(os.path.normcase(p) + os.sep for p in {sys.prefix, sys.base_prefix})
+    installed = tuple(os.path.normcase(p) + os.sep for p in {sys.prefix, sys.base_prefix, LIBRARY})
     for name in set(sys.modules) - before:
         file = getattr(sys.modules.get(name), "__file__", None)
         if file and os.path.isfile(file):

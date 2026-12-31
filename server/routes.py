@@ -44,6 +44,10 @@ class Routes:
         wait = self.seconds(body)
         self.built(self.app.request(by=self.by(body), fresh=True), wait)
 
+    def post_rest(self, body):
+        self.app.rest()
+        self.send(200, {})
+
     def post_saved(self, body):
         path = self.file_path(body)
         wait = self.seconds({"wait": body.get("wait", 20)})

@@ -163,6 +163,13 @@ class Pool:
         for old in extra:
             self.drop(old)
 
+    def rest(self):
+        """Let the idle ones go: the work went on in another model. The next job starts one again."""
+        with self.cond:
+            idle, self.idle = self.idle, []
+        for worker in idle:
+            self.drop(worker)
+
     def surplus(self):
         """Take out what is over the limit, used ones first. Call with the lock held."""
         extra = []

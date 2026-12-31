@@ -12,7 +12,7 @@ export type CadState = {
   pages: number
   model: { path: string; name: string; files: string[] } | null
   build: {
-    status: 'idle' | 'setup' | 'building' | 'ok' | 'error'
+    status: 'idle' | 'setup' | 'building' | 'ok' | 'error' | 'new'
     seconds: number | null
     progress: { done: number; total: number; label: string } | null
     log: string
@@ -33,6 +33,9 @@ export type CadState = {
   activity: Activity[]
   film: { path: string; done: number; error: string | null } | null
 }
+
+// One model file is one project, with its own server, history, and window.
+export type Model = { path: string; server: Server | null; state: CadState | null }
 
 export type Material = { name: string; title: string; group: string; density: number }
 
@@ -66,8 +69,8 @@ export type Measured = {
 declare module 'claude-code' {
   interface PluginState {
     'live-cad': {
-      server: Shaped<Server | null>
-      cad: Shaped<CadState | null>
+      models: Shaped<Record<string, Model>>
+      current: Shaped<string>
     }
   }
 }

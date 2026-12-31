@@ -43,8 +43,8 @@ const PANE = {
 } as const
 
 // Stands for the engine and the server. Answers the requests the plugin sent.
-async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[] } = {}) {
-  const sent: { path: string; token: string; body: any }[] = []
+async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '' } = {}) {
+  const sent: { path: string; port: number; token: string; body: any }[] = []
   mock.clock(on)
   on('command.register', () => ({ value: { command: 'cad' } }))
   on('tool.register', (_: unknown, e: any) => ({ value: { tool: `mcp__live-cad__${e.name}` } }))
@@ -52,20 +52,27 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('env.get', () => ({ value: '/root' }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
-  let reads = 0
+  const said = new Set()
+  on('fs.exists', (_: unknown, e: any) => ({ value: !missing || !e.path.endsWith(missing) }))
   on('process.open', (_: unknown, e: any) => {
     started.push(e)
     if (!isRunning) throw new Error('not found')
-    return { value: { token: 'child' } }
+    return { value: { token: String(started.length) } }
   })
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: '/data' } }))
-  on('process.read', () =>
-    reads++ ? new Promise(() => {}) : { value: { stream: 'stdout', text: '{"url":"http://127.0.0.1:5/?t=k","port":5,"token":"k"}\n' } },
-  )
+  // The first server has port 5, the next one 6.
+  on('process.read', (_: unknown, { token }: any) => {
+    if (said.has(token)) return new Promise(() => {})
+    said.add(token)
+    const port = 4 + said.size
+    return { value: { stream: 'stdout', text: `{"url":"http://127.0.0.1:${port}/?t=k","port":${port},"token":"k"}\n` } }
+  })
   on('http.fetch', (_: unknown, e: any) => {
-    const path = e.url.split('/api/')[1]
-    sent.push({ path, token: e.init.headers['X-Token'], body: e.init.body && JSON.parse(e.init.body) })
-    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : state)
+    const [host, path] = e.url.split('/api/')
+    const port = Number(host.split(':').at(-1))
+    sent.push({ path, port, token: e.init.headers['X-Token'], body: e.init.body && JSON.parse(e.init.body) })
+    const own = port === 5 ? state : { ...state, model: { path: '/work/arm.py', name: 'arm.py', files: ['/work/arm.py', '/work/sizes.py'] } }
+    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : own)
     if (path === refused) return { value: { status: 400, ok: false, headers: {}, text: '{"error":"no such part: asm/bolt"}' } }
     return { value: { status: 200, ok: true, headers: {}, text } }
   })
@@ -99,24 +106,68 @@ test('a build result names copies once and a single part as one', async ($, on) 
 test('open resolves a relative path and reports a failed build as failed', async ($, on) => {
   const sent = await begin($, on)
   const answer = await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
-  expect(sent[0]).toEqual({ path: 'open', token: 'k', body: { path: '/work/bracket.py', wait: 0 } })
-  expect(sent[1]?.path).toBe('state?wait=60')
+  expect(sent[0]).toEqual({ path: 'open', port: 5, token: 'k', body: { path: '/work/bracket.py', wait: 0 } })
+  expect(sent.at(-1)?.path).toBe('state?wait=60')
   expect(String(answer.result)).toContain('BUILD FAILED at /work/bracket.py:7')
   expect(String(answer.result)).toContain('last version that built')
   expect(String(answer.result)).not.toContain('21000') // the volume of that version
 })
 
-test('each folder has its own history, and the key is never an argument', async ($, on) => {
+const show = ($: any, path: string) => $.tool.call({ tool: 'mcp__live-cad__open', path })
+
+test('each model has its own history, and the key is never an argument', async ($, on) => {
   const started: any[] = []
   await begin($, on, { cwd: '/srv/\u9879\u76ee\u4e00', started })
-  await $.tool.call({ tool: 'mcp__live-cad__inspect' })
-  await $.session.start({ cwd: '/srv/\u9879\u76ee\u4e8c', surface: 'desktop', isInteractive: true })
-  await $.tool.call({ tool: 'mcp__live-cad__inspect' })
+  for (const path of ['part.py', './x/../part.py', '/srv/\u9879\u76ee\u4e8c/part.py']) await show($, path)
+  expect(started).toHaveLength(2) // one path written in two ways is one model
+  const folders = started.map(({ argv }) => argv[argv.indexOf('--data') + 1])
+  for (const folder of folders) expect(folder).toMatch(/^\/data\/-srv-part-py-[a-z0-9]+$/)
+  expect(folders[0]).not.toBe(folders[1])
   const { argv, env, cwd } = started[0]
   expect(cwd).not.toContain('/srv') // or uv would run what a .venv there holds
-  expect(argv[argv.indexOf('--data') + 1]).toMatch(/^\/data\/-srv--[a-z0-9]+$/)
   expect(argv).not.toContain('--token')
   expect(env).toEqual({})
+})
+
+test('each model has its own window, and a tool reaches the one it names', async ($, on) => {
+  const [started, tabs]: [any[], any[]] = [[], []]
+  on('tool.call', { tool: 'mcp__Claude_Browser__preview_start' }, (_: unknown, e: any) => (tabs.push(e.url), { result: 'done' }))
+  const sent = await begin($, on, { state: { ...OK, pages: 0 }, started })
+  await show($, 'bracket.py')
+  await show($, 'arm.py')
+  expect(tabs).toEqual(['http://127.0.0.1:5/?t=k', 'http://127.0.0.1:6/?t=k'])
+  expect(sent.filter(one => one.path === 'rest').map(one => one.port)).toEqual([5])
+  const viewed = async (model?: string) => {
+    await $.tool.call({ tool: 'mcp__live-cad__view', explode: 0, ...(model ? { model } : {}) } as any)
+    return sent.findLast(one => one.path === 'view')?.port
+  }
+  expect(await viewed()).toBe(6)
+  expect(await viewed('bracket.py')).toBe(5)
+  expect(JSON.stringify(await $.tool.call({ tool: 'mcp__live-cad__view', model: 'leg.py' } as any))).toContain('Open: /work/bracket.py, /work/arm.py')
+  const edit = (file_path: string) => $.tool.call({ tool: 'Edit', file_path, old_string: 'a', new_string: 'b' })
+  await edit('/work/bracket.py')
+  expect(await viewed()).toBe(5) // the last one edited
+  const both = String((await edit('/work/sizes.py')).context) // both import it
+  for (const path of ['/work/bracket.py: ok', '/work/arm.py: ok']) expect(both).toContain(path)
+})
+
+test('a file that is not there starts nothing', async ($, on) => {
+  const started: any[] = []
+  await begin($, on, { started, missing: 'brakcet.py' })
+  expect(JSON.stringify(await show($, 'brakcet.py'))).toContain('no file /work/brakcet.py')
+  expect(started).toEqual([])
+})
+
+test('the panel switches between the open models', async ($, on) => {
+  await begin($, on, { state: OK })
+  await show($, 'bracket.py')
+  await show($, 'arm.py')
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Text', text: 'arm.py' })).toBeDefined()
+  await ui.press({ key: 'model /work/bracket.py' })
+  expect(await ui.find({ type: 'Text', text: 'bracket.py' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'model /work/arm.py' })).toBeDefined()
+  await ui.unmount()
 })
 
 test('view sends only what was asked, and reset clears the rest', async ($, on) => {
@@ -139,7 +190,7 @@ test('what Claude says about a view stays unsaid when the view is refused', asyn
 test('look sends only what was given, and a mass that leaves parts out says so', async ($, on) => {
   const sent = await begin($, on)
   const answer = await $.tool.call({ tool: 'mcp__live-cad__look', refs: ['asm/post#face2'], color: null })
-  expect(sent[0]).toEqual({ path: 'look', token: 'k', body: { refs: ['asm/post#face2'], color: null, by: 'claude' } })
+  expect(sent[0]).toEqual({ path: 'look', port: 5, token: 'k', body: { refs: ['asm/post#face2'], color: null, by: 'claude' } })
   expect(String(answer.result)).toContain('58.2 g, without asm/base')
 })
 

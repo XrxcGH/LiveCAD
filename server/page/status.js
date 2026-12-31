@@ -3,7 +3,7 @@ import { $, setIcon, menuUnder, closeDialog, dialogId } from './ui.js';
 import { num, inInches } from './units.js';
 import { app } from './store.js';
 import { clock, renderNow } from './log.js';
-import { modelName } from './refs.js';
+import { modelName, nameOf } from './refs.js';
 import { mainItems, unitItems } from './menus.js';
 import { errorDialog } from './tools.js';
 import { TOOLS } from './toolbar.js';
@@ -16,6 +16,7 @@ function emptyText(state, lost) {
   if (build.status === 'setup') return ['Starting the CAD tools', FIRST];
   if (build.status === 'error') return ['Nothing to show yet', 'The first build failed. Details are above, and Claude sees them too.'];
   if (build.status === 'building') return [`Building ${model?.name ?? ''}`, 'The first build of a large model can take a minute.'];
+  if (build.status === 'new') return [nameOf(model.title).name, state.activity.findLast(a => a.by === 'claude')?.text ?? 'Parts appear here as they are made.'];
   if (model) return [`Loading ${model.name}`, ''];
   return ['No model yet', 'Tell Claude what to design, or ask it to open a .py, .step, or .brep file.'];
 }
@@ -24,11 +25,11 @@ export function renderStatus(lost) {
   const state = app.state, { status, shown, error, seconds } = state?.build ?? {}, past = app.pastBuild;
   const busy = status === 'building' || status === 'setup', failed = status === 'error';
   const [tone, text] = lost ? ['bad', 'No connection'] : !state ? ['', 'Connecting'] : app.past ? ['old', 'Old build'] : status === 'setup' ? ['busy', 'Starting']
-    : busy ? ['busy', shown == null ? 'Building' : 'Building, earlier version shown'] : failed ? ['bad', 'Build failed'] : status === 'ok' ? ['ok', 'Up to date'] : app.viewer.model ? ['old', 'Not open'] : ['', 'Ready'];
+    : busy ? ['busy', shown == null ? 'Building' : 'Building, earlier version shown'] : failed ? ['bad', 'Build failed'] : status === 'new' ? ['', 'New project'] : status === 'ok' ? ['ok', 'Up to date'] : app.viewer.model ? ['old', 'Not open'] : ['', 'Ready'];
   $('docState').className = tone;
   $('docState').lastElementChild.textContent = text;
   $('docState').title = status === 'ok' && seconds != null ? `${text}, built in ${num(seconds, 1)} s` : text === 'Not open' ? 'The CAD server started again. Ask Claude to open the file.' : text;
-  const file = state?.model?.name, own = modelName();
+  const file = state?.model?.name, own = modelName() ?? (state?.model?.title ? nameOf(state.model.title) : null);
   // Until the model is here its own name is not known: nothing, rather than the file's for a moment.
   $('docName').textContent = $('docName').title = own?.name ?? (!file ? 'No model' : app.viewer.model || failed ? file : '');
   $('docFile').textContent = $('docFile').title = own ? [own.number, file].filter(Boolean).join('  ') : '';

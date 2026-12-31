@@ -39,9 +39,9 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
 {
   "rev": 41,                       // goes up by one on every change
   "pages": 1,                      // open pages
-  "model": { "path": "C:/work/bracket.py", "name": "bracket.py", "files": ["C:/work/bracket.py", "C:/work/sizes.py"] },   // files: what is watched; or null
+  "model": { "path": "C:/work/bracket.py", "name": "bracket.py", "files": ["C:/work/bracket.py", "C:/work/sizes.py"] },   // files: what is watched; a new project also has its "title"; or null
   "build": {
-    "status": "ok",                // idle | setup | building | ok | error
+    "status": "ok",                // idle | setup | building | ok | error | new (a script with an empty `result`)
     "id": 7,                       // the build this status is about
     "seconds": 1.8,
     "progress": null,              // or { "done": 12, "total": 40, "label": "side plate" } while building
@@ -93,6 +93,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `GET /api/state?wait=60` | | The state, after waiting up to `wait` seconds for a running build to end. With a wait above 0, the watched files are looked at first, so that a save just made is built before the answer. |
 | `POST /api/open` | `{ "path": "...", "wait": 60 }` | Opens a `.py`, `.step`, `.stp` or `.brep` file, builds it and watches it. Waits up to `wait` seconds for the build to end, then answers the state. |
 | `POST /api/saved` | `{ "path": "...", "wait": 20 }` | Says that a file was just saved. When it is watched, builds at once instead of waiting for the watcher, then answers the state. Otherwise answers `null`. |
+| `POST /api/rest` | `{}` | Stops the idle workers, because the work went on in another model. The next job starts one again. |
 | `POST /api/rebuild` | `{ "wait": 60 }` | Builds again in a new process, then answers the state. |
 | `POST /api/run` | `{ "code": "...", "timeout": 30 }` | Runs Python on the shown shapes, see Asking by code. |
 | `POST /api/export` | `{ "path", "refs"?, "each"?, "overwrite"? }` | Writes a file, see Exporting. |
@@ -157,7 +158,7 @@ Front looks along +Y (seen from -Y). Right is seen from +X.
 
 ### History
 
-The server keeps its data in `--data`: every build, the activity, and how the view moved. It is there again after a restart, so that a design made over many days is one history. The plugin gives each working folder its own. When another server already uses that folder, this one uses a temporary folder instead. Without `--data`, the folder is temporary too. Above 1 GB the oldest builds go first, but never `shown` or `previous`. A build with a damaged or locked file is left on disk and not listed; `history/clear` deletes it.
+The server keeps its data in `--data`: every build, the activity, and how the view moved. It is there again after a restart, so that a design made over many days is one history. The plugin starts one server for each model file, with a data folder of its own, so every model has its own window and its own history. When another server already uses that folder, this one uses a temporary folder instead. Without `--data`, the folder is temporary too. Above 1 GB the oldest builds go first, but never `shown` or `previous`. A build with a damaged or locked file is left on disk and not listed; `history/clear` deletes it.
 
 ```jsonc
 {
@@ -277,6 +278,8 @@ A script is ordinary build123d. The worker runs it as `__main__` in its own fold
 3. Every top-level build123d shape or builder that is not already inside another one.
 
 A builder inside another builder is not shown by itself, unless its mode is `PRIVATE`. A shape with children becomes a tree of parts. A shape without a label takes its variable's name. In a ref, `/`, `#`, and characters that do not print become `_`, and a name is cut at 80 characters. A ref over 300 characters loses its first levels.
+
+A `result` that is a Compound with a label and nothing in it is a new project: `status` is `new`, the window shows its name and what Claude says, and no build is kept.
 
 A STEP file that refers to other files is not opened.
 

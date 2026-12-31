@@ -589,11 +589,36 @@ class Tests(unittest.TestCase):
         build = self.open("nothing.py", "x = 1\n")["build"]
         self.assertIn("no shapes", build["error"]["message"])
 
+        builds = self.server.ok("/api/history")["builds"]
+        state = self.open("fresh.py", "from build123d import *\nresult = Compound(label='PMP-000 Water Pump')\n")
+        self.assertEqual((state["build"]["status"], state["model"]["title"]), ("new", "PMP-000 Water Pump"), state["build"])
+        self.assertEqual(self.server.ok("/api/history")["builds"], builds)
+        self.write("fresh.py", "from build123d import *\nresult = Compound(label='PMP-000 Water Pump', children=[Box(1, 1, 1)])\n")
+        self.assertEqual(self.server.ok("/api/state?wait=60")["build"]["status"], "ok")
+
         # a history entry that cannot be written: the build is good all the same
         state = self.open("full.py", "import os, sys\nfrom build123d import *\nresult = Box(1, 1, 1)\n"
                           "os.makedirs(os.path.join(os.path.dirname(sys.pycache_prefix), 'entry.part'))\n")
         self.assertEqual(state["build"]["status"], "ok", state["build"])
         self.assertIn(state["build"]["shown"], [b["id"] for b in self.server.ok("/api/history")["builds"]])
+
+    def test_6g_rest_lets_the_idle_workers_go_and_the_next_question_still_works(self):
+        self.open("rest.py", "from build123d import *\nresult = Box(1, 1, 1)\n")
+        self.server.ok("/api/rest", {})
+        self.assertEqual(self.server.ok("/api/run", {"code": "len(parts)", "timeout": 120})["output"].strip(), "1")
+
+    def test_6i_a_script_can_bend_sheet_metal_and_its_own_module_wins_over_the_library(self):
+        bent = ("from build123d import *\nfrom sheet_metal import Sheet\nsheet = Sheet(2, 2)\n"
+                "sheet.panel(Rectangle(40, 30)).flange('right', 20)\nresult = sheet.folded()\n")
+        state = self.open("bent.py", bent)
+        self.assertEqual(state["build"]["status"], "ok", state["build"])
+        self.assertEqual([os.path.basename(f) for f in state["model"]["files"]], ["bent.py"])
+        self.write("sheet_metal.py", "from build123d import *\nclass Sheet:\n    def __init__(self, *a): pass\n"
+                   "    def panel(self, face): return self\n    def flange(self, *a): pass\n    def folded(self): return Box(1, 1, 1)\n")
+        try:
+            self.assertAlmostEqual(self.open("bent.py", bent)["build"]["summary"]["volume"], 1, places=6)
+        finally:
+            (self.folder / "sheet_metal.py").unlink()
 
     def test_6h_a_save_just_made_is_built_before_the_answer(self):
         self.open("saved.py", "from build123d import *\nresult = Box(1, 1, 1)\n")

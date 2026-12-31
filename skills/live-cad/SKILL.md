@@ -7,6 +7,25 @@ description: Design, change, view, or check a 3D part or assembly in the live CA
 
 The person watches the model in a 3D window while you edit its source. Work so that they can follow and stop you early.
 
+## Start a new design with a new window
+
+Each model file has its own window and its own history. So give every new design its own folder and file, and never build it in the file of another.
+
+1. **Open the window first**, before any research or planning. Write the script with only its name, and `open` it:
+
+   ```python
+   from build123d import *
+
+   result = Compound(label="PMP-000 Water Pump")
+   ```
+
+   The person sees a new, empty window with that name. What you `say` in `view` shows in it, so say each thing you look up as you start it.
+2. **Find out what the design depends on.** See Requirements.
+3. **Lay it out.** Put each sub-assembly in as a simple block of the right size in the right place, and check reach, clearance, and mass while a change is still cheap.
+4. **Build one sub-assembly at a time**, each in its own file that the main script imports. The person watches every part arrive.
+
+With several models open, name the one you mean with `model`.
+
 ## Work in small steps
 
 1. Write a build123d script (`from build123d import *`) with its dimensions as named constants at the top, in millimeters. Give each part a `label` (see Names and numbers) and a `material`, such as `bd_materials.resolve("petg")` (`import bd_materials`), which sets its mass and its color. Assign the whole model to `result`, as one shape or as `Compound(label="name", children=[...])`. With hundreds of parts, group them into labeled sub-Compounds of about 50: one flat Compound gets much slower as it grows.
@@ -27,13 +46,16 @@ The labels are what the person reads in the tree, the parts list, the drawings, 
 - Copies share one label. The window counts them.
 - A project's own scheme wins. Leave the names in a STEP file as they are.
 
-## Requirements come from the person
+## Requirements
 
-Limits of a field, a client, or a competition are not built in. Never fill one in from memory.
+Limits of a field, a client, or a competition are not built in. Never fill one in from memory. They come from the chat, from a document the person gives you, or from the official source that their request points to.
 
-- Take them from the chat or from a document the person gives you. Read the document, and list each limit that touches the design with its number, unit, and page, in `requirements.md` beside the model. Ask them to confirm the list before you design to it.
-- Name the source again when a limit shapes the design, and say so when two limits conflict or one is unclear.
-- Check the ones that can be measured with `run` after a change that could break them. Tell the person which ones you cannot check.
+- **Ask what decides a dimension**: the rules, what the machine must handle and reach, the place it works in, the loads, and the parts to buy. Look those up, and nothing else.
+- **Look things up at the same time.** Give each topic to its own agent when you have agents. Each one brings back the number, its unit, and where it stands: the document, its version, and the page or section.
+- **Use the official document**: the manual, the standard, the drawing, or the maker's data sheet, in its newest version with its corrections. Other pages only help to find it. Confirm a number that the whole design rests on in a second place, such as the drawing.
+- **Write them down** in `requirements.md` beside the model, one line each with number, source, and how it is checked, and as named constants in a module that the parts import. Mark a number without a source as assumed.
+- **Go on.** When the person asked for the whole design, show the list and start. Stop to ask only when two limits conflict, or when a choice would change the whole machine.
+- **Check them** with `run` after a change that could break one. Say which ones you cannot check.
 
 ## Work by code, not by eye
 

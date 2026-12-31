@@ -30,7 +30,7 @@ from cad_materials import catalog
 from cad_memory import memory
 from cad_mesh import HEADERS, Placer, hex_color, write
 from cad_query import diff, export, measure, run
-from cad_script import SHOWN, Empty, captured, collect, described, imported, parts_of, run_script
+from cad_script import SHOWN, Empty, captured, collect, described, imported, new_project, parts_of, run_script
 
 
 class Reader(build123d.importers.STEPCAFControl_Reader):
@@ -58,11 +58,14 @@ def build(job):
             stem, suffix = os.path.splitext(os.path.basename(path))
             if suffix.lower() == ".py":
                 sys.pycache_prefix = os.path.join(out, "pycache")  # never load stale bytecode
-                roots = collect(run_script(path))
+                namespace = run_script(path)
+                reply["new"] = new_project(namespace)
+                roots = [] if reply["new"] else collect(namespace)
             else:
                 read = b.import_brep if suffix.lower() == ".brep" else b.import_step
                 roots = [(read(path), stem, None)]
-            reply["summary"] = save(parts_of(roots), data, out, job["id"])
+            if not reply.get("new"):
+                reply["summary"] = save(parts_of(roots), data, out, job["id"])
             if job["materials"]:
                 reply["materials"] = catalog()
         except BaseException as e:
