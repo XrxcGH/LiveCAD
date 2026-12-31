@@ -186,7 +186,7 @@ After every build the server checks it in the background, in slices of about 3 s
 }
 ```
 
-In a strength result, `buckling` is the factor on the loads at which the part buckles, and it must reach `needs`. It is also `null` when the loads do not make the part buckle below 1000 times. `frequency` is the lowest natural frequency in Hz of the part as it is held, with the masses that the study says it carries, and lowered for loads that press it: by a factor of at most the root of 1 - 1 / `buckling`. `above` is the least frequency the study asks for.
+In a strength result, `buckling` is the factor on the loads at which the part buckles, and it must reach `needs`. It is also `null` when the loads do not make the part buckle below 1000 times. `frequency` is the lowest natural frequency in Hz of the part as it is held, with the masses that the study says it carries (one at a point turns about its own center as if it were spread like its faces), and lowered for loads that press it: by a factor of at most the root of 1 - 1 / `buckling`. `above` is the least frequency the study asks for.
 
 A script says on the part itself how it is made and loaded. Set these last: a boolean, a fillet, or a mirror gives a new shape without them.
 
@@ -196,7 +196,7 @@ A script says on the part itself how it is made and loaded. Set these last: a bo
 | `part.k` | The K-factor of a bent part, for its flat pattern, 0.44 when it sets none. `library/sheet_metal.py` sets it. |
 | `part.wire` | From `library/wiring.py`: name, gauge, color, ends, and cut length, for the cut list. |
 | `part.order` | Where a bought part comes from: `{ "vendor", "number", "price", "pack", "currency", "link" }`, of which only `vendor` is needed. `price` is for one pack, in `currency` (three capital letters, `USD` when not given), `pack` is a whole number of at least 1 (1 when not given), no number is above a billion, and `link` starts with `https://`. `name` is what the line of the order list is called, else the label of its first part. For material cut from a length, `stock` (the length that is sold, mm) and `cut` (the length this part takes, mm, not longer than `stock`) come together: `price` is then for one length, and there is no `pack`. Such an order may stand on a part that is made, for its raw material. Any other key, or an order without `stock` on a part that is not bought, fails the build. |
-| `part.study` | From `strength.study(...)` in `library/`. Solved by `server/strength.py`, in a process of its own. |
+| `part.study` | From `strength.study(...)` in `library/`. Solved by `server/strength.py`, in a process of its own. A load with `force` or `mass` may have `at`, the point where it acts, in the part's own frame like every vector there: its faces then hold it as the end of a rigid arm without weight, which turns with them. Without `at` it is spread over the faces. |
 | `part.drawing` | What its drawing says that no shape shows, see Drawings. |
 
 They stand in `model.json` as `process`, `study`, `wire`, and `order`. An assembly that is `bought`, such as a bearing, comes in one piece: its parts carry `unit`, the ref of that assembly, and count as one in lists and checks; the assembly carries their `order`, and an order inside it while it has none fails the build. Screws, nuts, washers, and bearings of `bd_warehouse` are `bought` by themselves. Your own shop's limits go into `shop.json` beside the model, by process: `{ "laser": { "max_thickness": 10 } }`.

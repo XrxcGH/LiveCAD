@@ -35,6 +35,7 @@ CHANGE = 0.05             # of the judged stress between two meshes
 FACTOR = 1000             # a part that buckles only above this many times its loads does not buckle
 STEPS = 64                # Lanczos vectors at most; two arrays of them take 400 MB at LIMIT
 TOLERANCE = 1e-4          # of an eigenvalue
+NARROW = 1e-9             # faces this easy to turn about one axis, against all three, hold no moment about it
 # corners and edge midpoints of the reference tetrahedron
 NODES = [(1, 0, 0), (0, 1, 0), (0, 0, 1), (0, 0, 0), (.5, .5, 0), (.5, 0, .5), (.5, 0, 0), (0, .5, .5),
          (0, .5, 0), (0, 0, .5)]
@@ -193,7 +194,9 @@ def largest(apply, inverted, n, floor=0.0):
 
 
 def largest_of(stiffness, other, inverse, free, floor=0.0):
-    """largest() of other x = t stiffness x over the free unknowns, with the factorization at hand."""
+    """largest() of other x = t stiffness x over the free unknowns, with the factorization at hand. other is a matrix
+    and what lever() adds to it: pairs of rows and a small matrix, for rows^T small rows."""
+    matrix, added = other
     x, y = stiffness.CreateColVector(), stiffness.CreateColVector()
 
     def times(matrix, part):
@@ -203,7 +206,46 @@ def largest_of(stiffness, other, inverse, free, floor=0.0):
         y.data = matrix * x
         return y.FV().NumPy()[free]                       # a copy
 
-    return largest(lambda v: times(other, v), lambda r: times(inverse, r), int(free.sum()), floor)
+    def both(v):
+        return sum((rows.T @ (small @ (rows @ v)) for rows, small in added), times(matrix, v))
+
+    return largest(both, lambda r: times(inverse, r), int(free.sum()), floor)
+
+
+def lever(mesh, space, region, point, force):
+    """A force at a point away from the faces of region, which hold it as the end of a rigid arm without weight.
+
+    They take the traction force / area, and spin x r for its moment about their center. The answer is mean, turn,
+    unit, and swing. For a displacement u, mean @ u and turn @ u are the mean shift and turn of the faces, and unit @ u
+    is how far the point moves, so force @ unit is the load vector. swing goes with turn into push: what the force does
+    as the arm turns.
+    """
+    def over(f):
+        return ngs.Integrate(f, mesh, ngs.BND, definedon=region, order=6)
+
+    def loaded(traction):
+        form = ngs.LinearForm(space)
+        form += ngs.InnerProduct(traction, space.TestFunction()) * ngs.ds(definedon=region)
+        form.Assemble()
+        return np.array(form.vec.FV().NumPy())            # a copy
+
+    area = over(ngs.CF(1))
+    center = [over(f) / area for f in (ngs.x, ngs.y, ngs.z)]
+    r = ngs.CF((ngs.x, ngs.y, ngs.z)) - ngs.CF(tuple(center))
+    spread = np.array([[over(r[i] * r[j]) for j in range(3)] for i in range(3)])     # of r r^T
+    inertia = np.trace(spread) * np.eye(3) - spread
+    if not np.linalg.eigvalsh(inertia)[0] > NARROW * np.trace(inertia):
+        raise ValueError("The faces that hold a force or a mass at a point are too narrow for its moment; "
+                         "name a wider face, or more faces.")
+    ease, arm = np.linalg.inv(inertia), np.asarray(point, float) - center
+    turn = np.array([loaded(ngs.Cross(ngs.CF(tuple(row.tolist())), r)) for row in ease])
+    mean = np.array([loaded(ngs.CF(tuple(row.tolist()))) for row in np.eye(3) / area])
+    unit = mean + np.cross(arm, np.eye(3)) @ turn
+    # After a small turn t the arm asks for the moment (t x arm) x force. The stress already counts what the tractions
+    # do as they ride along, the integral of (t x r) x traction. swing t is the first less the second.
+    spin = ease @ np.cross(arm, force)
+    swing = np.outer(arm, force) - arm @ force * np.eye(3) + spread @ np.cross(np.eye(3), spin)
+    return mean, turn, unit, (swing + swing.T) / 2        # symmetric but for rounding
 
 
 def solve(mesh, space, study, count, fixed):
@@ -222,14 +264,32 @@ def solve(mesh, space, study, count, fixed):
     mass = ngs.BilinearForm(space, symmetric=True)
     mass += study["density"] * 1e-9 * ngs.InnerProduct(u, v) * ngs.dx     # tonnes
     carried = []                                          # tonnes per mm2, and where
+    free = np.array(space.FreeDofs(), bool)
+    # mm/s2, on every mass
+    fall = sum((np.asarray(item["acceleration"], float) * G for item in study["loads"] if "acceleration" in item),
+               np.zeros(3))
+    # what acts at a point away from its faces: the load of it all, and what it adds to the matrices push and mass
+    away, to_push, to_mass = np.zeros(space.ndof), [], []
     for item in study["loads"]:
+        tonnes = float(item.get("mass", 0)) * 1e-3
         if "mass" in item:
             region = mesh.Boundaries(names(item["faces"], count))
-            thin = float(item["mass"]) * 1e-3 / ngs.Integrate(ngs.CF(1), mesh, ngs.BND, definedon=region)
-            carried.append((thin, ngs.ds(definedon=region)))
-            mass += thin * ngs.InnerProduct(u.Trace(), v.Trace()) * carried[-1][1]
+            thin = tonnes / ngs.Integrate(ngs.CF(1), mesh, ngs.BND, definedon=region)
+            mass += thin * ngs.InnerProduct(u.Trace(), v.Trace()) * ngs.ds(definedon=region)
+            if "at" not in item:                          # one at a point is pulled on there, below
+                carried.append((thin, ngs.ds(definedon=region)))
+        if "at" in item:
+            acting = tonnes * fall if "mass" in item else np.asarray(item["force"], float)
+            mean, turn, unit, swing = lever(mesh, space, mesh.Boundaries(names(item["faces"], count)), item["at"],
+                                            acting)
+            away += acting @ unit
+            to_push.append((turn[:, free], swing))
+            if "mass" in item:
+                # The mass stays spread as above, or it would turn too easily, but all of it stands off by the arm:
+                # the mean of |u + turn x arm|^2 over the faces is that of |u|^2, plus |unit u|^2 - |mean u|^2.
+                to_mass += [(unit[:, free], tonnes * np.eye(3)), (mean[:, free], -tonnes * np.eye(3))]
     for item in study["loads"]:
-        if "mass" in item:
+        if "mass" in item or "at" in item:
             continue
         if "acceleration" in item:
             pull = np.asarray(item["acceleration"], float) * G
@@ -258,13 +318,14 @@ def solve(mesh, space, study, count, fixed):
         load += ngs.InnerProduct(traction, v) * on
     stiffness.Assemble()
     load.Assemble()
+    load.vec.FV().NumPy()[:] += away
     moved = ngs.GridFunction(space)
     inverse = stiffness.mat.Inverse(space.FreeDofs(), inverse="sparsecholesky")
     moved.vec.data = inverse * load.vec
     rest = load.vec.CreateVector()
     rest.data = stiffness.mat * moved.vec - load.vec
     # the vertex functions add up to one, so their residuals add up to the total force
-    values, free = rest.FV().NumPy(), np.array(space.FreeDofs(), bool)
+    values = rest.FV().NumPy()
     reactions, total = [], []
     for k in range(3):
         block = space.Range(k)
@@ -294,7 +355,7 @@ def solve(mesh, space, study, count, fixed):
                      * ngs.ds(definedon=mesh.Boundaries(names(item["faces"], count))))
     push.Assemble()
     mass.Assemble()
-    return moved, six, reactions, (stiffness.mat, push.mat, mass.mat, inverse, free)
+    return moved, six, reactions, (stiffness.mat, (push.mat, to_push), (mass.mat, to_mass), inverse, free)
 
 
 def meshed(shape, size, curvature):
@@ -422,7 +483,12 @@ def analyze(job):
 
     safety = min(study["yield"] / result["stress"], 1e6)
     limit, above = study.get("deflection"), study.get("above")
-    if above is not None and not any("mass" in item for item in study["loads"]):
+    masses = [item for item in study["loads"] if "mass" in item]
+    if any("at" in item for item in masses):
+        notes.append("A mass at a point turns about its own center as if it were spread like the faces that hold it. "
+                     "For a body larger than they are, given as one mass, the frequency comes out too high, sometimes "
+                     "far too high: give it as four quarters, as carried() says.")
+    if above is not None and not masses:
         notes.append("The frequency is of the part alone. What it carries lowers it: give that mass with "
                      "carried(faces, kg).")
     return {"safety": safety, "stress": result["stress"], "peak": result["peak"], "where": result["where"],

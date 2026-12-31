@@ -2,6 +2,12 @@
 
 What changed for you in each version.
 
+## 0.4.0
+
+### New
+
+- **Loads and masses that stand away from the part.** In a strength study, `force(faces, vector, at=)` takes the point where the force acts, such as the end of a bracket that is not modeled, and `carried(faces, kg, at=)` the center of the mass, such as a motor in front of its mounting face. Stress, bending, buckling, and the natural frequency then count that distance.
+
 ## 0.3.0
 
 ### New
