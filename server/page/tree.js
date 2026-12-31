@@ -86,8 +86,9 @@ function makeRow() {
   const twist = iconButton('chevron', 'Expand', null, 'twist'), mark = el('span', { className: 'mark' });
   const eye = iconButton('eye', 'Hide', null, 'act eye'), more = iconButton('more', 'More', null, 'act more');
   for (const b of [twist, eye, more]) b.tabIndex = -1;
-  const row = el('div', { className: 'node', role: 'treeitem' }, twist, mark, el('span', { className: 'title' }, el('span', { className: 'name' }), el('span', { className: 'count' }), el('span', { className: 'number' })), el('span', { className: 'meta' }), eye, more);
-  return Object.assign(row, { twist, mark, eye, more, name: row.children[2].children[0], count: row.children[2].children[1], number: row.children[2].children[2], meta: row.children[3] });
+  const [name, count, number, meta] = ['name', 'count', 'number', 'meta'].map(className => el('span', { className }));
+  const row = el('div', { className: 'node', role: 'treeitem' }, twist, mark, el('span', { className: 'title' }, el('span', { className: 'who' }, name, count), number), meta, eye, more);
+  return Object.assign(row, { twist, mark, eye, more, name, count, number, meta });
 }
 
 function fillRow(row, i) {

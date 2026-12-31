@@ -2,6 +2,8 @@
 
 Watch Claude design a part or a whole machine, live, in a 3D window beside the chat. You see each part being made and what changed. You can turn it, measure it, and point at what is wrong.
 
+![The live window with the example gearbox: its parts on the left, the 3D view in the middle, and the checks on the right](docs/pictures/window.png)
+
 > **Early version.** Of the [roadmap](docs/roadmap.md), the live view, joints, the checks, lightening, drawings, and the simulation of machines are here, all of them new. Expect rough edges.
 
 ## What it does
@@ -22,7 +24,7 @@ Watch Claude design a part or a whole machine, live, in a 3D window beside the c
 - **Writes the project report.** One PDF with a business summary and a technical binder: what you asked for, each requirement and its source, the parts to make and buy, the checks, and the time and tokens it took.
 - **Takes notes.** Pin a note to a face, and Claude reads it and marks it done.
 - **Lets you try a move.** Drag a part to where you want it, then ask Claude to put it in the script.
-- **Opens STEP and BREP files** from other CAD programs, and exports STEP, STL, 3MF, GLB, and BREP, as one file or one for each different part. Printed parts go out with their best side up. Flat patterns go out as DXF, one by one or laid out on stock sheets, and the cut list as CSV.
+- **Opens STEP and BREP files** from other CAD programs, and exports STEP, STL, 3MF, GLB, and BREP, as one file or one for each different part. With one file for each part, printed parts go out as STL and 3MF with their best side up. Flat patterns go out as DXF, one by one or laid out on stock sheets, and the cut list as CSV.
 - **Draws engineering drawings** as PDF: the assembly with balloons and a parts list, and a dimensioned sheet for each part that is made, with views, hole callouts, bends, fits, and a title block.
 - **Lets Claude work at its own speed.** Claude asks the exact shapes by code instead of looking at pictures, and each edit it makes answers with the build result.
 
@@ -58,9 +60,9 @@ The mouse works like Onshape at first. Choose Fusion or SolidWorks in the view's
 - **Claude checks a model by code**: its `run` and `simulate` tools run Python that Claude writes, with your permissions, whatever kind of file is open. Whether Claude Code asks you first depends on your permission mode.
 - What you or Claude set in the window, such as a color or a material, is saved in `NAME.look.json` beside the model.
 - The window is served on your own computer only (`127.0.0.1`), and each request needs a random key. Nothing is uploaded, and there is no usage tracking.
-- The build history stays on your computer, in the plugin's data folder, up to 1 GB for each model. **Clear history** in the window deletes it. When two sessions open the same model at the same time, only the first keeps its history.
+- The build history stays on your computer, in the plugin's data folder, up to 1 GB for each model, and the finished shapes of its parts beside it, up to 2 GB, so that an edit does not make them again. **Clear history** in the window deletes both. When two sessions open the same model at the same time, only the first keeps its history.
 - For the report, the plugin keeps a record beside that history: your requests that worked on the model, your answers to Claude's questions, the pages and files that Claude opened for it, and the time and tokens. **Clear history** deletes it too.
-- On the first run, uv downloads its own build of Python from Astral, and the packages that [the worker](server/worker.py) lists from PyPI, in the versions that its lock file names.
+- On the first run, uv downloads its own build of Python from Astral, and the packages that [the worker](server/worker.py) lists from PyPI, in the versions that its lock file names. The first strength study, the first simulation, and the first drawing or report each download their own packages in the same way, as listed in [strength.py](server/strength.py), [physics.py](server/physics.py), [drawing.py](server/drawing.py), and [report.py](server/report.py).
 
 ## How it works
 
