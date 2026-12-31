@@ -105,8 +105,8 @@ Stress, buckling, and natural frequency of one part for build123d scripts. Milli
 
 One part at a time: nothing is assembled, so give what the neighbors do to it as loads by hand. Fixed faces
 are clamped, which is stiffer than any real bolt or weld. Every study also gives the factor on the loads at which
-the part buckles, which must reach safety, and its lowest natural frequency as it is held. Buckling is the linear
-kind, of a perfect shape: a real part buckles sooner.
+the part buckles, which must reach safety, and its lowest natural frequency as it is held, with what carried()
+puts on it. Buckling is the linear kind, of a perfect shape: a real part buckles sooner.
 
 E, nu, yield, and density come from material=dict(E=, nu=, yield_=, density=) (MPa, MPa, g/cm3), else from
 the name in material= or part.material. PLA, PETG, ABS, and ASA take the printed strength across layers, the
@@ -116,9 +116,10 @@ is more than a print of it holds.
 - `force(faces, vector)`: A total force (x, y, z) in N, spread evenly over the faces.
 - `pressure(faces, p)`: A pressure in MPa, pushing into the faces.
 - `torque(faces, nmm, axis)`: A torque in N mm about axis, an Axis or (point, direction), right-hand rule. The force on the faces runs around the axis and grows with the distance from it, so faces away from the axis are pushed like a crank. On the bare end of a thin tube that bends the walls: join the plate or hub that brings the torque to the part, and put the torque on that.
-- `acceleration(vector)`: A pull on the whole mass in g, like gravity: (0, 0, -1) is the part's own weight.
-- `study(part, fixed, loads, safety=2, deflection=None, material=None, above=None)`: Put the study on the part and return it. fixed and the faces of loads are faces of this part. Vectors are given as the part stands now. They are kept in the part's own frame, so the study still holds after the part is moved or turned. A boolean makes a new part without a study. safety is also the least buckling factor. above is in Hz: the study fails when the lowest natural frequency is under it.
-- `solve(part)`: The answer for the study on the part: safety, stress, peak, where, deflection, buckling, frequency, ok, notes and more. buckling is the factor on the loads, None when they do not make the part buckle below 1000 times; frequency is in Hz. where is in the part's own frame. Answers are kept in the folder LIVE_CAD_KEEP when that is set.
+- `acceleration(vector)`: A pull on the whole mass in g, like gravity: (0, 0, -1) is the part's own weight and that of what it carries.
+- `carried(faces, kg)`: A mass that the part carries on these faces, such as a motor, spread evenly over them. It lowers the natural frequency, often many times, and acceleration() pulls on it too, so do not give its weight as a force as well. Its center counts as on the faces: one that stands far out swings slower still.
+- `study(part, fixed, loads, safety=2, deflection=None, material=None, above=None)`: Put the study on the part and return it. fixed and the faces of loads are faces of this part. Vectors are given as the part stands now. They are kept in the part's own frame, so the study still holds after the part is moved or turned. A boolean makes a new part without a study. safety is also the least buckling factor. above is in Hz: the study fails when the lowest natural frequency is under it. Give the mass of what the part carries with carried(), or the frequency comes out too high.
+- `solve(part)`: The answer for the study on the part: safety, stress, peak, where, deflection, buckling, frequency, ok, notes and more. buckling is the factor on the loads, None when they do not make the part buckle below 1000 times; frequency is in Hz, lowered for loads that press the part. where is in the part's own frame. Answers are kept in the folder LIVE_CAD_KEEP when that is set.
 
 ## lighten
 

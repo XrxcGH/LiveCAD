@@ -14,7 +14,7 @@ SHOWN = {
     "machining": "pocket relieved fit_size bore tapped engagement shaft groove keyway",
     "gears": "spur ring rack pair contact",
     "printing": "clearance teardrop insert_boss gusset bridged_counterbore",
-    "strength": "force pressure torque acceleration study solve",
+    "strength": "force pressure torque acceleration carried study solve",
     "lighten": "plate tube search pockets hollow solve",
     "wiring": "wire cable ribbon Harness chain route block pins bend_radius gauge_data",
     "motion": "hinge slide",

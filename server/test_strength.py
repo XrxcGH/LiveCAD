@@ -12,7 +12,7 @@ from build123d import *
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "library"))
 import strength
-from strength import acceleration, force, pressure, solve, study, torque
+from strength import acceleration, carried, force, pressure, solve, study, torque
 
 E, NU, RHO = 68000.0, 0.33, 2.7
 ALU = dict(E=E, nu=NU, yield_=270, density=RHO)
@@ -123,6 +123,7 @@ class Strength(unittest.TestCase):
         first = 1.875104**2 / (2 * pi * 200**2) * sqrt(E * inertia / (RHO * 1e-9 * 100))     # 202.7 Hz
         answer = self.column(-1000)
         self.assertAlmostEqual(answer.buckling, critical / 1000, delta=0.02 * critical / 1000)
+        first *= sqrt(1 - 1000 / critical)                # the load takes this part of the stiffness: 171.3 Hz
         self.assertAlmostEqual(answer.frequency, first, delta=0.02 * first)
         self.assertTrue(answer.ok, answer)
         heavy = self.column(-2500)                        # strong enough, but too near buckling
@@ -134,9 +135,23 @@ class Strength(unittest.TestCase):
         answer = self.column(1000, above=150)
         self.assertIsNone(answer.buckling)
         self.assertFalse([note for note in answer.notes if note.startswith("Buckling")])
-        self.assertAlmostEqual(answer.frequency, 202.7, delta=4)     # the load does not change it
+        self.assertAlmostEqual(answer.frequency, 202.7, delta=4)     # without what the pull adds
         self.assertTrue(answer.ok, answer)
+        self.assertTrue(any("carried(faces, kg)" in note for note in answer.notes))
         self.assertFalse(self.column(1000, above=300).ok)
+
+    def test_what_the_part_carries(self):
+        post = Box(10, 10, 200)
+        base, top = ends(post, Axis.Z)
+        own = 10 * 10 * 200 * RHO * 1e-9                  # tonnes
+        first = sqrt(3 * E * 10**4 / 12 / 200**3 / (1e-3 + 0.2427 * own)) / (2 * pi)     # 23 Hz, a ninth of the bare 203
+        study(post, base, [acceleration((0, 0, -1)), carried(top, 1)], material=ALU, above=150)
+        answer = solve(post)
+        self.assertAlmostEqual(answer.frequency, first, delta=0.02 * first)
+        self.assertAlmostEqual(answer.reactions[2], (1e-3 + own) * 9806.65, delta=0.01)     # it is pulled on too
+        self.assertFalse(answer.ok)
+        self.assertFalse(any("carried(faces, kg)" in note for note in answer.notes))
+        self.assertRaisesRegex(ValueError, "above 0 kg", carried, top, 0)
 
     def test_strip_buckles_sideways(self):
         strip = Box(200, 2, 20)
@@ -166,6 +181,9 @@ class Strength(unittest.TestCase):
                 "value, sure = of(np.r_[0.5, 0.5, np.linspace(-10, -1, 500)])\n"
                 "assert sure and abs(value - 0.5) < 5e-5, (value, sure)\n"
                 "assert of(np.linspace(-10, -1, 500))[0] < 1e-3\n"
+                # one that has not settled counts as over the floor
+                "for d in (np.linspace(-10, 5e-4, 4000), np.linspace(-1, 9.9e-4, 9000)):\n"
+                "    value, sure = of(d); assert sure or value >= 1e-3, (value, sure)\n"
                 "value, sure = of(np.array([0.25, -1.0, 0.1]))\n"
                 "assert sure and abs(value - 0.25) < 1e-12, (value, sure)")
         done = subprocess.run(["uv", "run", "--quiet", "--no-project", "--with", "ngsolve==6.2.2608", "--with",

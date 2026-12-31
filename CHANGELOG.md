@@ -7,7 +7,7 @@ What changed for you in each version.
 ### New
 
 - **Buckling in every strength study.** The factor by which the loads would have to grow until the part buckles. A study fails when it is under the safety factor, so a part that passed before can fail now.
-- **Lowest natural frequency.** Of the part as it is held. `above=` makes the study fail when it is lower.
+- **Lowest natural frequency.** Of the part as it is held, with what it carries, such as a motor, given as `carried(faces, kg)`. `above=` makes the study fail when it is lower.
 - **An order list.** A bought part can say its vendor, part number, price of a pack, and link. The cut list (`.csv`) and the project report list what to order by vendor, with the packs you need and a subtotal, and name the bought parts that have no vendor yet. Material cut from a length is counted as the lengths to buy, for a made part too, and `supplies.json` beside the model adds what is not drawn, such as glue or wire.
 
 ### Better

@@ -189,8 +189,7 @@ def largest(apply, inverted, n, floor=0.0):
         # not before 12 steps: a smaller eigenvalue can look settled while the largest has not shown yet
         if j >= 11 and (off <= TOLERANCE * max(value, floor) or value + off < floor):
             return value, True
-    # not settled: err to the side that fails sooner, but make nothing out of what is under the floor
-    return (value + off if value > floor else value), False
+    return value + off, False                             # not settled: err to the side that fails sooner
 
 
 def largest_of(stiffness, other, inverse, free, floor=0.0):
@@ -220,10 +219,22 @@ def solve(mesh, space, study, count, fixed):
     normal = ngs.specialcf.normal(3)
     # the sign that makes the normal point out of the solid
     out = 1 if ngs.Integrate(position * normal, mesh, ngs.BND) > 0 else -1
+    mass = ngs.BilinearForm(space, symmetric=True)
+    mass += study["density"] * 1e-9 * ngs.InnerProduct(u, v) * ngs.dx     # tonnes
+    carried = []                                          # tonnes per mm2, and where
     for item in study["loads"]:
+        if "mass" in item:
+            region = mesh.Boundaries(names(item["faces"], count))
+            thin = float(item["mass"]) * 1e-3 / ngs.Integrate(ngs.CF(1), mesh, ngs.BND, definedon=region)
+            carried.append((thin, ngs.ds(definedon=region)))
+            mass += thin * ngs.InnerProduct(u.Trace(), v.Trace()) * carried[-1][1]
+    for item in study["loads"]:
+        if "mass" in item:
+            continue
         if "acceleration" in item:
-            pull = np.asarray(item["acceleration"], float) * study["density"] * 1e-9 * G
-            load += ngs.InnerProduct(ngs.CF(tuple(pull.tolist())), v) * ngs.dx
+            pull = np.asarray(item["acceleration"], float) * G
+            for heavy, there in [(study["density"] * 1e-9, ngs.dx), *carried]:
+                load += ngs.InnerProduct(ngs.CF(tuple((pull * heavy).tolist())), v) * there
             continue
         region = mesh.Boundaries(names(item["faces"], count))
         on = ngs.ds(definedon=region)
@@ -243,7 +254,7 @@ def solve(mesh, space, study, count, fixed):
             second = ngs.Integrate(ngs.InnerProduct(arm, arm), mesh, ngs.BND, definedon=region, order=6)
             traction = float(item["torque"]) / second * ngs.Cross(a, arm)
         else:
-            raise ValueError("A load is a force, a pressure, a torque, or an acceleration.")
+            raise ValueError("A load is a force, a pressure, a torque, an acceleration, or a mass that is carried.")
         load += ngs.InnerProduct(traction, v) * on
     stiffness.Assemble()
     load.Assemble()
@@ -282,8 +293,6 @@ def solve(mesh, space, study, count, fixed):
                      * (ngs.InnerProduct(turned(u), v.Trace()) + ngs.InnerProduct(turned(v), u.Trace()))
                      * ngs.ds(definedon=mesh.Boundaries(names(item["faces"], count))))
     push.Assemble()
-    mass = ngs.BilinearForm(space, symmetric=True)
-    mass += study["density"] * 1e-9 * ngs.InnerProduct(u, v) * ngs.dx     # tonnes
     mass.Assemble()
     return moved, six, reactions, (stiffness.mat, push.mat, mass.mat, inverse, free)
 
@@ -397,14 +406,14 @@ def analyze(job):
     stiffness, push, mass, inverse, free = matrices
     t, sure = largest_of(stiffness, push, inverse, free, 1 / FACTOR)
     buckling = 1 / t if t * FACTOR >= 1 else None
-    if not sure:
-        notes.append("The buckling factor had not settled; treat it as approximate." if buckling is not None else
-                     "The search for buckling had not settled; buckling is not ruled out.")
     if buckling is not None:
+        if not sure:
+            notes.append("The buckling factor had not settled; treat it as approximate.")
         notes.append("Buckling is linear, of a perfect shape: a thin curved shell can buckle at a small part of the "
                      "factor, and a part near its yield strength fails before either limit.")
     t, sure = largest_of(stiffness, mass, inverse, free)
-    frequency = 1 / (2 * pi * sqrt(t))
+    # loads that press the part lower it by at most this, to nothing where it buckles
+    frequency = 1 / (2 * pi * sqrt(t)) * sqrt(max(1 - 1 / buckling, 0) if buckling else 1)
     if not sure:
         notes.append("The natural frequency had not settled; treat it as approximate.")
 
@@ -413,6 +422,9 @@ def analyze(job):
 
     safety = min(study["yield"] / result["stress"], 1e6)
     limit, above = study.get("deflection"), study.get("above")
+    if above is not None and not any("mass" in item for item in study["loads"]):
+        notes.append("The frequency is of the part alone. What it carries lowers it: give that mass with "
+                     "carried(faces, kg).")
     return {"safety": safety, "stress": result["stress"], "peak": result["peak"], "where": result["where"],
             "deflection": result["deflection"],
             "buckling": buckling, "frequency": frequency,

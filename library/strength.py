@@ -5,8 +5,8 @@
 
 One part at a time: nothing is assembled, so give what the neighbors do to it as loads by hand. Fixed faces
 are clamped, which is stiffer than any real bolt or weld. Every study also gives the factor on the loads at which
-the part buckles, which must reach safety, and its lowest natural frequency as it is held. Buckling is the linear
-kind, of a perfect shape: a real part buckles sooner.
+the part buckles, which must reach safety, and its lowest natural frequency as it is held, with what carried()
+puts on it. Buckling is the linear kind, of a perfect shape: a real part buckles sooner.
 
 E, nu, yield, and density come from material=dict(E=, nu=, yield_=, density=) (MPa, MPa, g/cm3), else from
 the name in material= or part.material. PLA, PETG, ABS, and ASA take the printed strength across layers, the
@@ -66,8 +66,19 @@ def torque(faces, nmm, axis):
 
 
 def acceleration(vector):
-    """A pull on the whole mass in g, like gravity: (0, 0, -1) is the part's own weight."""
+    """A pull on the whole mass in g, like gravity: (0, 0, -1) is the part's own weight and that of what it carries."""
     return {"acceleration": tuple(vector)}
+
+
+def carried(faces, kg):
+    """A mass that the part carries on these faces, such as a motor, spread evenly over them.
+
+    It lowers the natural frequency, often many times, and acceleration() pulls on it too, so do not give its
+    weight as a force as well. Its center counts as on the faces: one that stands far out swings slower still.
+    """
+    if not kg > 0:
+        raise ValueError(f"A carried mass is above 0 kg, not {kg}.")
+    return {"faces": faces, "mass": float(kg)}
 
 
 def properties(material):
@@ -116,7 +127,7 @@ def study(part, fixed, loads, safety=2, deflection=None, material=None, above=No
     after the part is moved or turned. A boolean makes a new part without a study.
 
     safety is also the least buckling factor. above is in Hz: the study fails when the lowest natural frequency
-    is under it.
+    is under it. Give the mass of what the part carries with carried(), or the frequency comes out too high.
     """
     if part.children:
         raise ValueError("This is an assembly; study one solid at a time.")
@@ -201,7 +212,7 @@ def solve(part):
     notes and more.
 
     buckling is the factor on the loads, None when they do not make the part buckle below 1000 times; frequency
-    is in Hz. where is in the part's own frame. Answers are kept in the folder LIVE_CAD_KEEP when that is set.
+    is in Hz, lowered for loads that press the part. where is in the part's own frame. Answers are kept in the folder LIVE_CAD_KEEP when that is set.
     """
     if not getattr(part, "study", None):
         raise ValueError("Call study(part, fixed, loads) on this part first.")
