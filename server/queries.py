@@ -131,6 +131,7 @@ class Queries:
         colors = {r: v.get("color") or self.catalog["color"][v["material"]] for r, v in self.look().items()
                   if ("color" in v or "material" in v) and "#" not in r}
         return {"job": "export", **self.shown(), "log": str(self.data / f"export-{secrets.token_hex(8)}.txt"),
+                "supplies": self.supplies() if any(kind == "csv" for _, kind, _ in targets) else [],
                 "name": safe_name(Path(self.shown_path).stem),
                 "colors": colors, "materials": self.titles(named), "printer": self.shop().get("print") if own else None,
                 "files": [{"path": str(Path(path).parent / f".{secrets.token_hex(8)}.{kind}"), "format": kind, "refs": refs,

@@ -98,7 +98,7 @@ async function touchFile($: EngineInterface, file: string) {
     if (!state?.model) return []
     const path = plain(state.model.path)
     const folder = path.replace(/[^/]*$/, '')
-    const beside = [`${folder}requirements.md`, `${folder}shop.json`, `${path.replace(/\.[^./]*$/, '')}.look.json`]
+    const beside = [`${folder}requirements.md`, `${folder}shop.json`, `${folder}supplies.json`, `${path.replace(/\.[^./]*$/, '')}.look.json`]
     return [...state.model.files.map(plain), ...beside].includes(wanted) ? [key] : []
   })
   if (!keys.length) return

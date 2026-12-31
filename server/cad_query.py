@@ -310,7 +310,7 @@ def nested(job):
     return {"files": files, "left": left}
 
 
-def table(model, refs, path):
+def table(model, refs, path, supplies=()):
     """What to cut, print, and buy, as CSV."""
     rows = cut_list([(p["label"], p.get("process") or "", p["material"] or "", b.Compound.cast(model.raw(r)), p.get("k", 0.44))
                      for r, p in ((r, model.part(r)) for r in refs) if not p.get("wire") and not p.get("unit")])
@@ -324,7 +324,7 @@ def table(model, refs, path):
             out.writerow([text(r["label"]), r["count"], r["process"], r["material"], by(r["section"]),
                           by(r.get("flat") or r.get("size") or [r["length"]]), r.get("bends", ""), by(r.get("ends", ()))])
         out.writerows([text(name), count, "bought"] + [""] * 5 for name, count in sorted(units.items()))
-        order = listed(model.part(r) for r in refs)
+        order = listed((model.part(r) for r in refs), supplies)
         # shortcut: a spreadsheet may reread a number such as 00570 or 1E5; an apostrophe would become part of it,
         # so write an .xlsx if that bites
         for section in order["vendors"]:
@@ -463,7 +463,7 @@ def export(job):
             elif kind == "dxf":
                 pattern(model, refs, path)
             elif kind == "csv":
-                table(model, refs, path)
+                table(model, refs, path, job["supplies"])
             elif kind == "pdf":
                 left += drawing(model, item["drawing"], path, job["data"])
             else:

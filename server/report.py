@@ -627,7 +627,7 @@ def modeled(value, places=None):
 
 
 def order_section(data, width):
-    """The bought parts that have a vendor. Data kept by an older version has none."""
+    """What to order from each vendor. Data kept by an older version has none."""
     def money(value, currency, places=2):
         return f"{num(value, places)} {currency}" if known(value) else ""
 
@@ -643,7 +643,7 @@ def order_section(data, width):
         totals = ", ".join(money(total, currency) for currency, total in items(vendor, "totals"))
         foot = [f"Subtotal: {totals}" if totals else "", vendor.get("note")]
         out += [heading(said(vendor.get("vendor")), TH), table(width, [
-            ("Part", 60, False), ("Number", 30, False), ("Needed", 16, True), ("Pack", 13, True), ("Packs", 14, True),
+            ("Part", 55, False), ("Number", 30, False), ("Needed", 16, True), ("Pack", 18, True), ("Packs", 14, True),
             ("Price of a pack", 25, True), ("Total", 25, True)], rows),
             P(" ".join(f"{x}." for x in foot if x), LINE)]
     return out

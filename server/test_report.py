@@ -319,6 +319,15 @@ class Report(unittest.TestCase):
         self.assertEqual(flat.count("Socket screw"), 1)  # not again among those with no vendor
         self.assertIn(link, self.links(reader))
 
+    def test_lengths_and_supplies_to_order(self):
+        from cad_orders import listed, supplied
+        order = {"vendor": "Acme", "name": "Square tube", "stock": 2438.4, "cut": 200.0, "pack": 1, "currency": "USD"}
+        _, text = self.make({"order": listed([{"label": "Post", "process": "tube", "order": order}] * 8, supplied(
+            [{"name": "Tape roll", "needed": 12.5, "vendor": "Acme", "pack": 100}]))})
+        flat = " ".join(text.split())
+        for said in ("Square tube", "2438.4", "Tape roll", "12.5"):
+            self.assertIn(said, flat)
+
     def test_bad_input(self):
         source = self.folder / "bad.json"
         source.write_text("{", encoding="utf-8")

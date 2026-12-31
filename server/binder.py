@@ -171,12 +171,13 @@ class Binder:
                 unit["mass"] += grams or 0
                 unit["materials"].add(title)
                 continue
-            # what its sheet and the order list say counts too
-            said = json.dumps([part.get("drawing") or {}, part.get("k"), part.get("order")], sort_keys=True)
+            # what its sheet and the order list say counts too; a made part's order is only of its material
+            order = part.get("order") if part.get("process") == "bought" else None
+            said = json.dumps([part.get("drawing") or {}, part.get("k"), order], sort_keys=True)
             key = part["mesh"], part["label"], part.get("process"), title, grams, said
             row = make.setdefault(key, {"name": part["label"], "quantity": 0, "process": PROCESSES.get(part.get("process")),
                                         "material": title, "mass": grams, "size": [round(b - a, 2) for a, b in zip(*header["bbox"])],
-                                        "bought": part.get("process") == "bought", "order": part.get("order"), "refs": []})
+                                        "bought": part.get("process") == "bought", "order": order, "refs": []})
             row["quantity"] += 1
             row["refs"].append([ref])
         for ref, unit in units.items():
@@ -280,7 +281,7 @@ class Binder:
             make, buy, wires, assemblies = self.parts_list()
             low, high = self.build["summary"]["bbox"]
             facts = {"utc_offset": time.localtime().tm_gmtoff // 60, "title": title, "number": code, "file": os.path.basename(self.shown_path), "date": time.strftime("%Y-%m-%d"),
-                     "build": self.build["shown"], "make": make, "buy": buy, "order": listed(self.parts.values()),
+                     "build": self.build["shown"], "make": make, "buy": buy, "order": listed(self.parts.values(), self.supplies()),
                      "wires": wires, "assemblies": assemblies,
                      "checks": self.checked(), "method": METHOD,
                      "summary_of_model": {"parts": len(self.parts), "different": len(make) + len(buy), "mass": self.weighed["total"],

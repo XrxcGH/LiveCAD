@@ -1428,6 +1428,11 @@ class Units(unittest.TestCase):
             self.assertEqual(sorted(r["quantity"] for r in buy), [1, 2])  # the third is run out
             files = app.per_part("out", [r for r in app.parts if "Block" in r], "dxf")
         self.assertEqual(sorted(len(refs) for _, _, refs in files), [1, 3])
+        # an order for a made part's material does not set it apart
+        app.parts = {"M/Post": {**plain, "matrix": None, "order": {"vendor": "A", "stock": 914.4}},
+                     "M/Post~2": {**plain, "matrix": None}}
+        with mock.patch.object(app, "mesh", return_value={"volume": 1, "bbox": [[0] * 3, [1] * 3]}):
+            self.assertEqual([r["quantity"] for r in app.parts_list()[0]], [2])
 
     def test_sheet_layouts_by_stock(self):
         from checks import Bad
@@ -1477,6 +1482,19 @@ class Units(unittest.TestCase):
         self.app.clear_history()
         self.assertEqual({f.name for n in ("kept", "sheets", "fields", "runs") for f in (self.app.data / n).iterdir()}, {"shown"})
 
+    def test_supplies_stand_beside_the_model(self):
+        from checks import Bad
+        app, file = self.app, self.folder / "supplies.json"
+        self.show(1)
+        self.assertEqual(app.supplies(), [])
+        for text, said in (("[", "not JSON"), ('[{"name": "Glue"}]', "Entry 1 of supplies.json")):
+            file.write_text(text, "utf-8")
+            self.assertRaisesRegex(Bad, said, app.supplies)
+        file.write_text('[{"name": "Glue", "needed": 1, "vendor": "A"}]', "utf-8")
+        with app.cond:
+            listed, other = (app.exporting([(str(self.folder / f"a.{kind}"), kind, [])], False) for kind in ("csv", "step"))
+        self.assertEqual((listed["supplies"][0][1], other["supplies"]), (1, []))
+
     def test_report_gathers_one_build_and_every_export(self):
         import binder
         app, path = self.app, str(self.folder / "a.py")
@@ -1485,6 +1503,7 @@ class Units(unittest.TestCase):
             app.parts, app.weighed = {"a": {}}, {"total": 1, "missing": []}
             entry = {"id": 1, "time": 0, "seconds": 0, "summary": {"parts": 1}, "change": None, "mass": None}
             app.history[1] = {**entry, "path": path.upper() if os.name == "nt" else path}
+            (self.folder / "supplies.json").write_text('[{"name": "Glue", "needed": 1, "vendor": "A"}]', "utf-8")
             app.say("export", "Exported a.step")
             app.say("export", "Exported a.step")
             app.say("export", "Laid out 3 sheets in cut")
@@ -1503,6 +1522,7 @@ class Units(unittest.TestCase):
                 app.report(str(self.folder / "a.pdf"), {}, "claude")
             self.assertEqual(([(f["file"], f["what"]) for f in given["files"]], len(given["builds"])),
                              ([("a.step", ""), ("cut", "Stock layout, 3 sheets")], 1))
+            self.assertEqual(given["order"]["vendors"][0]["lines"][0]["part"], "Glue")
             with mock.patch.object(app, "pictured", side_effect=lambda *a: self.show(2, path) or []):
                 self.assertRaisesRegex(Exception, "model changed", app.report, str(self.folder / "b.pdf"), {}, "claude")
 

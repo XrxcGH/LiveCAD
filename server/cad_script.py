@@ -207,9 +207,10 @@ def extra_of(shape, ref, inside=False):
     if bought(shape):
         extra.setdefault("process", "bought")
     if (order := order_of(shape)) is not None:
-        if extra.get("process") != "bought" and not inside:
-            raise ValueError(f'{ref} has an order but is not bought. Set part.process = "bought", or take the order away.')
         extra["order"] = checked(order, ref)
+        if extra.get("process") != "bought" and not inside and "stock" not in extra["order"]:
+            raise ValueError(f'{ref} has an order but is not bought. Set part.process = "bought", give the "stock" and '
+                             '"cut" of its material, or take the order away.')
     for key, needed in NEEDED.items():
         if key in extra and not (isinstance(extra[key], dict) and needed <= extra[key].keys()):
             raise ValueError(f"{ref} has a {key} that lacks some of {', '.join(sorted(needed))}. "
@@ -264,7 +265,7 @@ def parts_of(roots):
             if (order := order_of(shape)) is not None:
                 if unit is None:
                     raise ValueError(f'{ref} has an order but is not bought. Set its process to "bought", '
-                                     "or give each bought part in it an order of its own.")
+                                     "or put the order on each part in it that is bought or cut from stock.")
                 if outermost:
                     sold = checked(order, ref)
             for child in shape.children:
