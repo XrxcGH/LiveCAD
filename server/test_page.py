@@ -14,6 +14,13 @@ HERE = Path(__file__).resolve().parent
 POST = "BRK-000 Post Bracket/BRK-102 Post"
 PANELS = "Properties", "Appearance and material", "Parts table", "Activity", "Notes"
 DIALOGS = "Material", "Appearance", "Section view", "Exploded view", "Move", "Export", "Make a film"
+# What a film writes on its frames.
+NOTE_TEXT = """() => {
+  const { prototype } = OffscreenCanvasRenderingContext2D, { fillText } = prototype;
+  window.drawn = new Set();
+  prototype.fillText = function (text, ...rest) { window.drawn.add(text); return fillText.call(this, text, ...rest); };
+}"""
+BEGINNING = "import('/static/timeline.js').then(m => m.beginning([{ path: 'a' }, { path: 'b' }, { path: 'b' }]))"
 PLAY = """data => new Promise((done, fail) => {
     const video = document.querySelector('video');
     video.onloadeddata = () => done([video.duration, video.videoWidth, video.videoHeight]);
@@ -124,9 +131,13 @@ def check(ready, model):
         assert picture() != cut, "the dark theme does not draw"
         api("view", {"section": None, "by": "claude"})
 
+        page.evaluate(NOTE_TEXT)
         film = model.with_name("film.mp4")
         answer = api("film", {"path": str(film), "seconds": 1, "size": [320, 240], "wait": 180})["film"]
         assert answer["done"] == 1 and not answer["error"], answer
+        drawn = page.evaluate("[...window.drawn]")
+        assert "Post Bracket" in drawn and "BRK-000" in drawn, f"the film does not name the model: {drawn}"
+        assert page.evaluate(BEGINNING) == 1, "a film starts with another model"
         player = browser.new_page()
         player.set_content("<video muted></video>")
         length, *size = player.evaluate(PLAY, "data:video/mp4;base64," + base64.b64encode(film.read_bytes()).decode())

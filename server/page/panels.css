@@ -36,7 +36,7 @@
 /* Over the row, so that pointing at it moves nothing. */
 .node .act { visibility: hidden; position: absolute; right: 6px; color: var(--quiet); background: inherit; }
 .node .eye { right: 30px; }
-.node.off { padding-right: 54px; }
+.node.off:not(.datum) { padding-right: 54px; }
 .node:hover .act, .node.off .eye, .node.active:focus-within .act { visibility: visible; }
 .node .act .icon { width: 16px; height: 16px; }
 .node.datum .name, .node.off .name, .node.off .meta { color: var(--quiet); }

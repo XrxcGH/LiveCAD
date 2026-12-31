@@ -27,7 +27,7 @@ export function sameAs({ ref, info }) {
 }
 
 // The model's own name and number: those of the one part or assembly that holds everything, or null.
-export function modelName() {
-  const parts = app.viewer?.model?.parts ?? [], root = parts[0]?.ref.split('/')[0];
+export function modelName(parts = app.viewer?.model?.parts ?? []) {
+  const root = parts[0]?.ref.split('/')[0];
   return root && parts.every(p => p.ref === root || p.ref.startsWith(`${root}/`)) ? nameOf(root) : null;
 }

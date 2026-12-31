@@ -24,6 +24,9 @@ function along(points, x, from, to) {
   return a[to] + (b[to] - a[to]) * (x - a[from]) / (b[from] - a[from] || 1);
 }
 
+// Where the model that was built last began: the history also holds the other models of this folder.
+export const beginning = builds => builds.findIndex(b => b.path === builds.at(-1).path);
+
 // options: from, to (build ids), speed or seconds, gap (null keeps the waits), camera, fps.
 export function makeTimeline(history, options = {}) {
   const fps = options.fps ?? FPS;

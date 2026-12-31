@@ -42,7 +42,9 @@
     const top = r.top + parseFloat(s.borderTopWidth), bottom = r.bottom - parseFloat(s.borderBottomWidth);
     const off = (t.top - top) - (bottom - t.base); // above minus below
     const lines = texts.filter(o => box.contains(o.el) && Math.abs(o.base - t.base) > 4).length;
-    if (!lines && Math.abs(off) > 2.4) note('not centered (above minus below)', t.el, off, t.text);
+    // Two sizes on one baseline cannot both be centered: the larger one counts.
+    const larger = texts.some(o => box.contains(o.el) && Math.abs(o.base - t.base) <= 0.6 && o.top < t.top - 0.5);
+    if (!lines && !larger && Math.abs(off) > 2.4) note('not centered (above minus below)', t.el, off, t.text);
     if (box.matches('button, [role=tab]') && s.textAlign === 'center' && box.textContent.trim() === t.text && !box.querySelector('svg') && !(s.display.includes('flex') && s.justifyContent !== 'center')) {
       const side = (t.left - r.left) - (r.right - t.right);
       if (Math.abs(side) > 2) note('not centered sideways', t.el, side, t.text);

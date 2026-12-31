@@ -173,7 +173,7 @@ A film is playback saved as an MP4 file (H.264). The page draws every frame at i
 ```jsonc
 {
   "path": "C:/work/machine.mp4",     // absolute; needs "overwrite" when it exists
-  "from": 12, "to": 340,           // build numbers, optional
+  "from": 12, "to": 340,           // build numbers, optional: from the first build of the model that was built last, to the last build
   "speed": 1,                      // times real time, or
   "seconds": 45,                   // how long the film is; one of the two, 30 seconds when neither is given
   "gap": 2,                        // no wait between two events lasts longer than this many seconds of the film (above 0); null keeps the real waits

@@ -4,7 +4,7 @@ import { num } from './units.js';
 import { app } from './store.js';
 import { api } from './net.js';
 import { loadHistory } from './playback.js';
-import { makeTimeline, elapsed } from './timeline.js';
+import { makeTimeline, beginning, elapsed } from './timeline.js';
 import { createReplay } from './replay.js';
 import { makeFilm, makeStudio, drawFrame, disposeStudio, canEncode, bitrateFor } from './film.js';
 
@@ -40,7 +40,7 @@ export async function filmDialog() {
     const text = el('span', { className: 'u' });
     return { input, text, row: [el('span', { textContent: label }), el('span', { className: 'with' }, input, text)] };
   };
-  const first = pick('First build', 0), last = pick('Last build', count - 1);
+  const first = pick('First build', beginning(history.builds)), last = pick('Last build', count - 1);
   const canvas = el('canvas', { id: 'filmPreview', role: 'img', 'aria-label': 'Film preview' });
   const estimate = el('p', { role: 'status', className: 'small' });
   const bar = el('progress', { max: 1, value: 0, hidden: true, 'aria-label': 'Making the film' });

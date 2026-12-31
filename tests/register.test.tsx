@@ -71,6 +71,29 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
   return sent
 }
 
+test('open uses the tab again that is still open from before', async ($, on) => {
+  const calls: any[] = []
+  const tab = (port: number) => `{ "tabs": [ { "tabId": "tab-7", "origin": "http://127.0.0.1:${port}", "isActive": false } ] }`
+  let port = 5
+  on('tool.call', { tool: 'mcp__Claude_Browser__tabs_context' }, () => ({ result: tab(port), text: tab(port) }))
+  for (const name of ['navigate', 'tabs_select', 'preview_start'])
+    on('tool.call', { tool: `mcp__Claude_Browser__${name}` }, (_: unknown, e: any) => (calls.push([name, e.tabId]), { result: 'done' }))
+  await begin($, on, { state: { ...OK, pages: 0 } })
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+  expect(calls).toEqual([['navigate', 'tab-7'], ['tabs_select', 'tab-7']])
+  port = 6 // another site
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+  expect(calls.slice(2)).toEqual([['preview_start', undefined]])
+})
+
+test('a build result names copies once and a single part as one', async ($, on) => {
+  const change = { volume: 5, added: ['asm/nut', 'asm/nut~2', 'asm/nut~3', 'asm/pin'], removed: [], changed: ['asm/base~2'] }
+  await begin($, on, { state: { ...OK, build: { ...OK.build, change, summary: { ...OK.build.summary, parts: 1 } } } })
+  const answer = String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)
+  expect(answer).toContain('added asm/nut (3 of these), asm/pin; changed asm/base~2')
+  expect(answer).toContain('1 part, ')
+})
+
 test('open resolves a relative path and reports a failed build as failed', async ($, on) => {
   const sent = await begin($, on)
   const answer = await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })

@@ -3,10 +3,11 @@ import * as THREE from 'three';
 import { Muxer, ArrayBufferTarget } from './vendor/mp4-muxer.mjs';
 import { createViewer, STUDIO } from './viewer.js';
 import { createReplay } from './replay.js';
-import { makeTimeline, elapsed } from './timeline.js';
+import { makeTimeline, beginning, elapsed } from './timeline.js';
 import { between, basis, look } from './camera.js';
 import { SHAPES, kindOf } from './marks.js';
 import { faceColors, resolve } from './looks.js';
+import { api } from './net.js';
 import { app } from './store.js';
 import * as refs from './refs.js';
 
@@ -51,11 +52,13 @@ function recordedAt(views, t) {
 
 const nameOf = label => refs.nameOf?.(label) ?? { number: null, name: label };
 const stem = build => build.name.replace(/\.[^.]*$/, '');
+// The name in the model itself, or else that of its file.
+const ownName = async build => refs.modelName((await (await api(`model.json?b=${build.id}`)).json()).parts) ?? nameOf(stem(build));
 
 // Where the specs table goes, at the top right. Its rows are fixed, so that nothing moves as values change.
 function table(timeline, [w, h]) {
   const unit = Math.min(w, h) / 1080, edge = Math.round(44 * unit);
-  const number = nameOf(stem(timeline.builds.at(-1))).number;
+  const { number } = timeline.own;
   const rows = [...number ? ['Number'] : [], 'Size', 'Mass', 'Parts', 'Builds', 'Time'];
   const width = Math.round(365 * unit), row = Math.round(40 * unit);
   return { unit, edge, rows, width, row, number, x: w - edge - width, y: edge, height: row * rows.length };
@@ -193,7 +196,8 @@ function captions(ctx, timeline, t, [w, h], dark) {
   ctx.font = font(600, Math.round(30 * unit));
   ctx.fillStyle = ink;
   // Its capitals start level with the top of the table. Short of the table, which shares that edge.
-  ctx.fillText(fit(ctx, nameOf(stem(build)).name, w / 2), edge, edge + Math.round(capOf(ctx)));
+  const { name } = build.path === timeline.builds.at(-1).path ? timeline.own : nameOf(stem(build));
+  ctx.fillText(fit(ctx, name, w / 2), edge, edge + Math.round(capOf(ctx)));
 
   const rule = h - edge;
   marks(ctx, timeline, t, i, { x: edge, y: rule, width: w - edge * 2, unit, ink, quiet, ground });
@@ -300,6 +304,7 @@ const font = (weight, px) => `${weight} ${px}px system-ui, "Segoe UI", sans-seri
 
 // Draws film time t onto ctx at `size`.
 export async function drawFrame(studio, replay, t, options, size, current, ctx) {
+  replay.timeline.own ??= await ownName(replay.timeline.builds.at(-1));
   await replay.prepare(t);
   const view = viewAt(replay.timeline, t, options, size, current, replay.boxes);
   studio.viewer.cam = view.camera;
@@ -320,7 +325,7 @@ export function disposeStudio(studio) {
 export async function makeFilm(history, options, { progress, signal } = {}) {
   const size = (options.size ?? [1920, 1080]).map(v => v - v % 2), fps = options.fps ?? 30;
   if (!await canEncode(size, fps)) throw new Error('This browser cannot encode H.264 video, so it cannot make a film.');
-  const timeline = makeTimeline(history, options);
+  const timeline = makeTimeline(history, { ...options, from: options.from ?? history.builds[beginning(history.builds)]?.id });
   if (!timeline) throw new Error('There is no build to film yet.');
   const studio = makeStudio(options.background);
   const replay = createReplay(studio.viewer, timeline);

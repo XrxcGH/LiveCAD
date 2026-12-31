@@ -47,6 +47,16 @@ const at = (p: Point) => `(${p.map(round).join(', ')})`
 const size = ([low, high]: [Point, Point]) => high.map((v, i) => round(v - low[i]!)).join(' x ')
 const some = (items: string[], most = 20) =>
   items.slice(0, most).join(', ') + (items.length > most ? `, and ${items.length - most} more` : '')
+const partCount = (n: number) => `${n} ${n === 1 ? 'part' : 'parts'}`
+// Copies of a part (`screw`, `screw~2`) as one entry.
+function grouped(refs: string[]): string[] {
+  const copies = new Map<string, string[]>()
+  for (const ref of refs) {
+    const name = ref.replace(/~\d+$/, '')
+    copies.set(name, [...(copies.get(name) ?? []), ref])
+  }
+  return [...copies].map(([name, all]) => (all.length > 1 ? `${name} (${all.length} of these)` : all[0]!))
+}
 const same = (a: string, b: string) => a.replaceAll('\\', '/').toLowerCase() === b.replaceAll('\\', '/').toLowerCase()
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 // What Claude reads when a tool of this plugin fails.
@@ -68,12 +78,12 @@ function describe(s: CadState): string {
   // While a build runs or after it failed, the numbers are those of another version.
   if (build.status === 'ok' && build.summary) {
     const { summary, change } = build
-    lines.push(`${summary.parts} parts, ${round(summary.volume)} mm³, ${size(summary.bbox)} mm, built in ${build.seconds} s`)
+    lines.push(`${partCount(summary.parts)}, ${round(summary.volume)} mm³, ${size(summary.bbox)} mm, built in ${build.seconds} s`)
     if (summary.warnings.length) lines.push(`Warnings: ${some(summary.warnings)}`)
     if (change)
       lines.push(
         `Since the build before: volume ${change.volume >= 0 ? '+' : ''}${round(change.volume)} mm³` +
-          (['added', 'removed', 'changed'] as const).filter(k => change[k].length).map(k => `; ${k} ${some(change[k])}`).join(''),
+          (['added', 'removed', 'changed'] as const).filter(k => change[k].length).map(k => `; ${k} ${some(k === 'changed' ? change[k] : grouped(change[k]))}`).join(''),
       )
     if (s.mass?.total) lines.push(`Mass ${round(s.mass.total)} g, center of mass ${at(s.mass.center)}`)
     if (s.mass?.missing.length) lines.push(`No material, so not in the mass: ${some(s.mass.missing)}`)
@@ -206,9 +216,17 @@ async function poll($: EngineInterface) {
 }
 
 async function showPage($: EngineInterface): Promise<boolean> {
-  const { url } = await connect($)
-  const opened = await $.tool.call({ tool: 'mcp__Claude_Browser__preview_start', url }).catch(() => undefined)
-  return !!opened && !opened.deny && !opened.isError
+  const { url, port } = await connect($)
+  const browser = (name: string, input: object) =>
+    $.tool.call({ tool: `mcp__Claude_Browser__${name}`, ...input }).then(answer => (answer.deny || answer.isError ? undefined : answer)).catch(() => undefined)
+  // The window's own tab, still open from before the server started again. A second one would only draw the same.
+  const tabs = await browser('tabs_context', {})
+  const tabId = tabs?.text?.match(new RegExp(`"tabId":\\s*"([^"]+)",\\s*"origin":\\s*"http://127\\.0\\.0\\.1:${port}"`))?.[1]
+  if (tabId && (await browser('navigate', { tabId, url }))) {
+    await browser('tabs_select', { tabId })
+    return true
+  }
+  return !!(await browser('preview_start', { url }))
 }
 
 const absolute = (path: string) => (/^([a-z]:)?[\\/]/i.test(path) ? path : `${cwd}/${path}`)
@@ -543,7 +561,7 @@ export const register: Register = on => {
         )}
         {build.summary && (
           <Text dimColor tabular>
-            {build.summary.parts} parts, {size(build.summary.bbox)} mm, {round(build.summary.volume / 1000)} cm³{state.mass?.total ? `, ${round(state.mass.total)} g` : ''}
+            {partCount(build.summary.parts)}, {size(build.summary.bbox)} mm, {round(build.summary.volume / 1000)} cm³{state.mass?.total ? `, ${round(state.mass.total)} g` : ''}
           </Text>
         )}
         {state.mass && state.mass.total > 0 && state.mass.missing.length > 0 && (
