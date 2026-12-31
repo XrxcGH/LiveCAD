@@ -2,7 +2,7 @@
 import re
 
 SUFFIXES = (".py", ".step", ".stp", ".brep")
-EXPORTS = ("step", "stl", "3mf", "glb", "brep", "dxf", "csv")
+EXPORTS = ("step", "stl", "3mf", "glb", "brep", "dxf", "csv", "pdf")
 FLAT = ("laser", "waterjet", "router", "bend")  # processes that start from a flat sheet
 COLOR = re.compile(r"#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,30}")
 CLIENT = re.compile(r"[A-Za-z0-9-]{1,40}")
@@ -22,8 +22,8 @@ def need(ok, what):
         raise Bad(what)
 
 
-def number(v):
-    return type(v) in (int, float) and abs(v) < 1e12  # also refuses nan and inf
+def number(v, most=1e12):
+    return type(v) in (int, float) and abs(v) < most  # also refuses nan and inf
 
 
 def vector(v, n=3):
@@ -75,7 +75,7 @@ LOOK_CHECKS = {
 
 
 FILM = {"from": None, "to": None, "speed": None, "seconds": None, "gap": 2, "camera": "orbit",
-        "size": [1920, 1080], "fps": 30, "captions": True, "specs": True, "background": "light"}
+        "size": [1920, 1080], "fps": 30, "captions": True, "specs": True, "background": "light", "motion": False}
 
 
 FILM_CHECKS = {
@@ -91,6 +91,7 @@ FILM_CHECKS = {
     "captions": lambda v: type(v) is bool,
     "specs": lambda v: type(v) is bool,
     "background": lambda v: v in ("light", "dark"),
+    "motion": lambda v: type(v) is bool or v == "simulation" or type(v) is list and 0 < len(v) <= 200 and all(map(VIEW_CHECKS["pose"], v)),
 }
 
 

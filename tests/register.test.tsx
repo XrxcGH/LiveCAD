@@ -22,6 +22,7 @@ const STATE = {
   film: { path: '/work/machine.mp4', done: 0.4, error: null },
 }
 const OK = { ...STATE, build: { ...STATE.build, status: 'ok', error: null } }
+const EXPORTED = { files: [{ path: '/work/out/Plate.pdf', refs: [], count: 4, size: 1500 }], left: ['Gear: too small'] }
 const PARTS = { parts: [{ ref: 'asm/base', mesh: 'a' }, { ref: 'asm/screw', mesh: 'b' }, { ref: 'asm/screw~2', mesh: 'b' }] }
 const MEASURE = {
   a: 'asm/base',
@@ -72,7 +73,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
     const port = Number(host.split(':').at(-1))
     sent.push({ path, port, token: e.init.headers['X-Token'], body: e.init.body && JSON.parse(e.init.body) })
     const own = port === 5 ? state : { ...state, model: { path: '/work/arm.py', name: 'arm.py', files: ['/work/arm.py', '/work/sizes.py'] } }
-    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : own)
+    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'export' ? EXPORTED : own)
     if (path === refused) return { value: { status: 400, ok: false, headers: {}, text: '{"error":"no such part: asm/bolt"}' } }
     return { value: { status: 200, ok: true, headers: {}, text } }
   })
@@ -226,6 +227,56 @@ test('an answer from an older version than the file says so', async ($, on) => {
   await begin($, on, { measure: { a: 'asm/post#face1', properties: { a: MEASURE.properties.b } } })
   for (const input of [{ tool: 'mcp__live-cad__run', code: '1' }, { tool: 'mcp__live-cad__inspect', a: 'asm/base' }, { tool: 'mcp__live-cad__inspect', part: 'asm/post#face1' }])
     expect(String((await $.tool.call(input as any)).result)).toMatch(/^From the last version that built, not from bracket\.py/)
+})
+
+test('a finding comes in full once, then as a number, and all lists it again', async ($, on) => {
+  const cut = (b: string) => ({ a: 'asm/base', b, pairs: [], count: 1, volume: 4, depth: 1, center: [0, 0, 0], kind: 'overlap' })
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [cut('asm/post'), cut('asm/lid')], loose: [], motion: [], making: [], strength: [] }
+  const state = { ...OK, checks }
+  await begin($, on, { state })
+  const check = async (e = {}) => String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1', ...e } as any)).result)
+  const first = await check()
+  expect(first).toContain('- asm/base and asm/post')
+  expect(first).toContain('- asm/base and asm/lid')
+  state.checks = { ...checks, overlaps: [cut('asm/lid'), cut('asm/pin')] }
+  const second = await check()
+  expect(second).toContain('(2):\n- asm/base and asm/pin')
+  expect(second).toContain('and 1 as listed before')
+  expect(second).toContain('1 listed before is gone.')
+  expect(second).not.toContain('asm/lid')
+  expect(await check({ all: true })).toContain('- asm/base and asm/lid')
+})
+
+test('simulate runs the code and says what each joint did, or why it stopped', async ($, on) => {
+  const simulation: Record<string, unknown> = {
+    build: 1, seconds: 2, running: false, done: 1, error: null, output: 'note\n',
+    summary: {
+      joints: {
+        Lift: { end: 300, speed: 812, force: [[0, 0, -52], 0.4], moment: [[1, 0, 0], 0.4], torque: [88, 0.41], power: 61, stall: 0.52, goals: [{ target: 300, settled: 0.7, overshoot: 1.5 }] },
+        Drum: { end: 90, speed: 200, force: [[0, 0, 0], 0], moment: [[0, 0, 0], 0], torque: [1, 0], power: 2, stall: 1, goals: [{ target: 120, settled: 'never', overshoot: 0 }] },
+        Gear: { end: 45, speed: 100, force: [[0, 0, 0], 0], moment: [[0, 0, 0], 0], drive: [0.5, 1.8] },
+      },
+      energy_J: 12, contacts: [{ a: 'line/box', b: 'floor', force: 20, t: 1 }], loose: { 'line/box': { at: [1, 2, 3], moving: true } },
+      notes: ['The pull of the belt is not in it.'],
+    },
+  }
+  const sent = await begin($, on, { state: { ...OK, simulation } })
+  const simulate = () => $.tool.call({ tool: 'mcp__live-cad__simulate', code: 'goal("Lift", 300)', seconds: 2, agentId: 'a1' } as any)
+  const said = String((await simulate()).result)
+  expect(sent.find(one => one.path === 'simulate')?.body).toEqual({ code: 'goal("Lift", 300)', seconds: 2, wait: 570 })
+  expect(said).toContain('- Lift: ends at 300, fastest 812/s; motor at most 88 at 0.41 s, 52% of stall, 61 W; goal 300 reached in 0.7 s, 1.5 too far on the way; force (0, 0, -52) at 0.4 s')
+  expect(said).toContain('goal 120 NEVER REACHED')
+  expect(said).toContain('- line/box and floor press with at most 20 N, at 1 s\n- line/box ends at (1, 2, 3), STILL MOVING\nThe pull of the belt is not in it.\nnote')
+  expect(said).toContain('- Gear: ends at 45, fastest 100/s; driven with at most 0.5 at 1.8 s; force')
+  Object.assign(simulation, { error: 'Line 1: There is no joint Lift.', summary: null })
+  expect(JSON.stringify(await simulate())).toContain('Line 1: There is no joint Lift.')
+})
+
+test('export says how many of each to make, and what could not be drawn', async ($, on) => {
+  const sent = await begin($, on)
+  const answer = await $.tool.call({ tool: 'mcp__live-cad__export', path: 'out', each: true, format: 'pdf', agentId: 'a1' } as any)
+  expect(sent.find(one => one.path === 'export')?.body).toEqual({ path: '/work/out', each: true, format: 'pdf' })
+  expect(String(answer.result)).toContain('/work/out/Plate.pdf (2 KB), make 4\nNot drawn: Gear: too small')
 })
 
 test('film sends an absolute path and says that it goes on', async ($, on) => {

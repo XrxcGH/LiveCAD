@@ -10,7 +10,7 @@ import lighten
 from stock import rounded
 
 ALU = "Alu_G6061_T6"
-STEEL = {"E": 200000, "nu": 0.3, "yield": 250, "density": 7850}
+STEEL = {"E": 200000, "nu": 0.3, "yield": 250, "density": 7.85}
 
 
 def rect(w, h, holes=()):
@@ -31,7 +31,7 @@ def solved(face, t, fixed, loads, h=1.0):
 
 class Solver(unittest.TestCase):
     def test_bar_in_tension(self):
-        grid, (vm, sig, moved) = solved(rect(200, 20), 3, left(20, 1), [((200, y, 0.01), (600, 0)) for y in range(0, 21)])
+        grid, (vm, sig, moved, _) = solved(rect(200, 20), 3, left(20, 1), [((200, y, 0.01), (600, 0)) for y in range(0, 21)])
         middle = np.abs(grid.cx - 100) < 2
         inside = middle & (vm > 0)
         self.assertAlmostEqual(vm[inside].mean(), 12600 / 60, delta=0.02 * 210)
@@ -39,7 +39,7 @@ class Solver(unittest.TestCase):
 
     def test_cantilever(self):
         for h in (1.0, 2.0):
-            grid, (vm, _, moved) = solved(rect(200, 20), 4, left(20, 1), [((200, 10, 0.01), (0, -200))], h)
+            grid, (vm, _, moved, _) = solved(rect(200, 20), 4, left(20, 1), [((200, 10, 0.01), (0, -200))], h)
             inertia, shear = 4 * 20 ** 3 / 12, 200000 / 2.6
             want = 200 * 200 ** 3 / (3 * 200000 * inertia) + 200 * 200 / (5 / 6 * shear * 80)
             self.assertAlmostEqual(moved / want, 1, delta=0.05)
@@ -48,7 +48,7 @@ class Solver(unittest.TestCase):
 
     def test_plate_with_hole(self):
         face = rect(200, 100, [(100, 50, 10)])
-        grid, (vm, _, _) = solved(face, 2, left(100, 1), [((200, y, 0.01), (200, 0)) for y in range(0, 101)])
+        grid, (vm, _, _, _) = solved(face, 2, left(100, 1), [((200, y, 0.01), (200, 0)) for y in range(0, 101)])
         solid = grid.fill(lighten.segments(face.wires())) >= 0.5    # the cells the safety counts
         peak = vm[(np.hypot(grid.cx - 100, grid.cy - 50) < 16) & solid].max()
         # Howland: stress concentration 2.51 on the net section for a hole of 0.2 of the width
@@ -56,7 +56,8 @@ class Solver(unittest.TestCase):
         self.assertAlmostEqual(peak / want, 1, delta=0.05)
 
 
-HOLES = [(15, 15, 4), (15, 185, 4), (285, 15, 4), (285, 185, 4)]
+# 12 mm bolts: 8 mm ones bear 125 MPa under this load, too much for a safety of 2
+HOLES = [(15, 15, 6), (15, 185, 6), (285, 15, 6), (285, 185, 6)]
 FIXED = HOLES[:2]
 LOADS = [(HOLES[2], (0, -1800)), (HOLES[3], (0, -1800))]
 
@@ -114,10 +115,32 @@ class Plate(unittest.TestCase):
             lighten.plate(self.outline, 6, ALU, FIXED, [(HOLES[2], (0, -90000))])
 
 
+class Judged(unittest.TestCase):
+    def test_a_fixed_hole_counts(self):
+        holes = [(10, 10, 2), (10, 30, 2)]
+        found = lighten.solve(rect(250, 40, holes + [(240, 20, 6)]), 5, ALU, holes, [((240, 20, 6), (0, -600))])
+        self.assertLess(found.safety, 1)    # the bolts take 6900 N each: 345 MPa of bearing
+
+    def test_the_whole_plate_buckles(self):
+        holes = [(20, 20, 6), (20, 180, 6), (280, 20, 6), (280, 180, 6)]
+        loads = [(holes[2], (-1000, 0)), (holes[3], (-1000, 0))]
+        with self.assertRaisesRegex(ValueError, "full plate"):
+            lighten.plate(rect(300, 200, holes), 2, ALU, holes[:2], loads)
+
+    def test_touching_pockets(self):
+        squares = [Rectangle(20, 20, align=Align.MIN).face(), (Pos(20, 20) * Rectangle(20, 20, align=Align.MIN)).face()]
+        cores = types.SimpleNamespace(faces=lambda: squares)
+        self.assertEqual(len(lighten.rounded_pockets(cores, 3, 50)), 1)
+
+    def test_a_slender_tube_in_compression(self):
+        with self.assertRaisesRegex(ValueError, "full tube"):
+            lighten.tube(20, 20, 1.5, 2000, ALU, axial=-8000)
+
+
 class Tube(unittest.TestCase):
     def test_tube(self):
         start = time.perf_counter()
-        made = lighten.tube(50, 40, 2, 500, ALU, bending=(150000, 50000), shear=(100, 400), torsion=20000,
+        made = lighten.tube(50, 40, 2, 500, ALU, bending=(70000, 25000), shear=(50, 200), torsion=10000,
                             keep=[(230, 270)])
         print(f"\ntube: {time.perf_counter() - start:.1f} s, {made.before:.0f} -> {made.after:.0f} g, "
               f"safety {made.safety:.2f}")

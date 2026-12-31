@@ -5,7 +5,7 @@ At the first and last point the direction is the way the wire leaves that point,
 take the direction out of the connector. At a point between, it is the direction of travel. `lead` is the
 straight length there in mm. A bend is the radius of the centerline.
 """
-from math import acos, atan2, ceil, cos, degrees, log, pi, sin, sqrt, tan
+from math import acos, atan2, ceil, cos, degrees, hypot, log, pi, sin, sqrt, tan
 
 import bd_materials
 from bd_materials.materials.plastics import custom_plastic
@@ -27,6 +27,9 @@ GAUGES = {30: (.044, .86), 28: (.046, 1.4), 26: (.050, 2.2), 24: (.056, 3.5), 22
 # Multiples of the outside diameter, Lapp OLFLEX CLASSIC 110 data sheet: fixed installation, occasional flexing.
 BEND_FIXED, BEND_MOVING = 4, 15
 
+# the smallest circle around 1 to 10 equal circles, in their diameters (Wikipedia, "Circle packing in a circle")
+AROUND = (1, 2, 2.155, 2.414, 2.701, 3, 3, 3.304, 3.613, 3.813)
+
 ALLOWANCE = 25  # mm added at each end of a cut length for stripping and terminating; a shop habit, set your own
 
 
@@ -41,7 +44,10 @@ def awg_area(awg):
 
 
 def gauge_data(gauge):
-    """AWG number, or metric as "0.75 mm2". Diameters and amps between table sizes are interpolated."""
+    """AWG number, or metric as "0.75 mm2". Diameters and amps between table sizes are interpolated.
+
+    amps is for one wire in open air; take much less in a bundle.
+    """
     metric = isinstance(gauge, str) and gauge.replace(" ", "").endswith("mm2")
     try:
         area = float(gauge.replace(" ", "")[:-3]) if metric else awg_area(float(gauge))
@@ -384,7 +390,10 @@ def _pack(diameters):
             spot = min(free, key=lambda p: p[0] ** 2 + p[1] ** 2)
         done.append((*spot, r))
         placed[i] = spot
-    return placed
+    # a small group built outward from its first circle is off center
+    mx, my = (sum(p[k] for p in placed) / len(placed) for k in (0, 1))
+    centered = [(x - mx, y - my) for x, y in placed]
+    return min(placed, centered, key=lambda spots: max(hypot(*p) + d / 2 for p, d in zip(spots, diameters)))
 
 
 class Harness:
@@ -421,8 +430,10 @@ class Harness:
     def diameter(self, wires):
         """The bundle diameter over these wire dicts, sleeve included."""
         sizes = sorted(w["diameter"] for w in wires)
-        # never less than the two thickest side by side
-        core = max(sqrt(sum(d * d for d in sizes) / self.fill), sum(sizes[-2:])) if len(sizes) > 1 else sizes[0]
+        # never less than the two thickest side by side, or the circle around the k thickest
+        core = sizes[0] if len(sizes) == 1 else max(
+            sqrt(sum(d * d for d in sizes) / self.fill), sum(sizes[-2:]),
+            *(ratio * sizes[-k] for k, ratio in enumerate(AROUND[:len(sizes)], 1)))
         return core + 2 * self.sleeve
 
     def _layout(self):

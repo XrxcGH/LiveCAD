@@ -16,6 +16,7 @@ import { badge as problems } from './checksui.js';
 import { showStress, clearStress } from './stress.js';
 import { initPlayback, historyChanged, forgetHistory, heldBuilds } from './playback.js';
 import { filmForClaude } from './filmui.js';
+import { followRuns, leave, oldRun } from './simulation.js';
 import { picture } from './pictures.js';
 import * as readout from './readout.js';
 import { movePart, dialogPlace } from './tools.js';
@@ -174,6 +175,7 @@ function onState(next) {
   const first = !app.state, rebuilt = app.state && next.build.shown !== app.state.build.shown;
   app.state = next;
   const changes = sync.external(next.view);
+  if (first) oldRun(next.simulation);
   const { camera, goto: target, ...rest } = changes;
   const moved = camera || target;
 
@@ -189,6 +191,7 @@ function onState(next) {
     } else if (camera === null) view.camera = null;
   }
   if ('selection' in rest) readout.clearMeasure();
+  if ('pose' in rest) leave(); // a simulation on screen would hide it
   Object.assign(view, rest);
 
   const measure = JSON.stringify(next.measure);
@@ -234,6 +237,7 @@ function loadModel() {
     modelPath = path;
     liveModel = model;
     if (app.past) return;
+    leave();
     const was = viewer.boxOf([]);
     show(model);
     app.sweep();
@@ -340,6 +344,7 @@ function refresh() {
   viewer.gizmoRef = dialogId() === 'move' && viewer.model?.byRef.has(movePart()) ? movePart() : null;
   viewer.outlineOnly = ['appearance', 'material', 'transparent'].includes(dialogId());
   drawStress();
+  followRuns(app.state?.simulation, liveModel?.id);
   viewer.apply(app.past ? app.pastView() : view);
   syncDialog();
   viewer.center(app.center && !app.past ? app.state?.mass?.center ?? null : null);
@@ -350,7 +355,7 @@ function refresh() {
   updateTabs();
   updateDock();
   badge('checks', problems(app.state));
-  showButton('motion', viewer.model?.joints.size > 0);
+  showButton('motion', viewer.model?.joints.size > 0 || !!app.state?.simulation);
 }
 
 app.themeChanged = () => { applyTheme(); viewer.theme(); drawDatums(); };

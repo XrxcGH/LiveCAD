@@ -2,6 +2,8 @@
 import csv
 import io
 import json
+import os
+import re
 import struct
 import tempfile
 import unittest
@@ -70,12 +72,18 @@ class Tests(unittest.TestCase):
             self.assertLess(strong["where"][0], 30)  # in place, near the fixed end at x = 10
             self.assertGreater(strong["where"][2], 17)
             field = server.ok(f"/api/field?key={strong['field']}")
-            mesh = next(p["mesh"] for p in server.ok(f"/api/model.json?b={checks['build']}")["parts"] if p["ref"] == arm)
-            header = server.ok(f"/api/mesh/{mesh}")
-            points = json.loads(header[4:4 + int.from_bytes(header[:4], "little")])["positions"] // 3
-            self.assertEqual(len(field), 16 * points)
-            values = struct.unpack(f"<{4 * points}f", field)
-            self.assertAlmostEqual(min(values[3::4]), -strong["deflection"], delta=0.02)
+            points, triangles = struct.unpack("<2I", field[:8])
+            self.assertEqual(len(field), 8 + 28 * points + 12 * triangles)
+            values = struct.unpack(f"<{7 * points}f", field[8:8 + 28 * points])
+            self.assertAlmostEqual(min(values[6::7]), -strong["deflection"], delta=0.02)
+            self.assertAlmostEqual(max(values[3::7]), strong["peak"], delta=0.1 * strong["peak"])
+
+            # Another material in the window is not what was solved, until it is put back.
+            for material, ok in (("petg", False), (None, True)):
+                server.ok("/api/look", {"refs": [arm], "material": material})
+                [again] = server.ok("/api/check", {"wait": 600})["checks"]["strength"]
+                self.assertEqual((again["ok"], again["safety"]), (ok, strong["safety"]))
+                self.assertEqual(any("petg" in note for note in again["notes"]), not ok)
 
             # Colors of a part without a result are refused, those of the arm go away with the next build.
             self.assertEqual(server.request("/api/view", {"stress": post, "by": "claude"})[0], 400)
@@ -97,14 +105,45 @@ class Tests(unittest.TestCase):
             self.assertEqual({(r["Part"], r["Make"], r["Process"]) for r in rows},
                              {("CHK-101 Plate", "1", "laser"), ("CHK-102 Post", "1", "mill"),
                               ("CHK-103 Far Block", "1", "print"), ("CHK-104 Arm", "1", "mill")})
+            sheets = str(Path(folder, "sheets"))
+            answer = server.ok("/api/export", {"path": sheets, "each": True, "format": "dxf", "sheets": True})
+            self.assertEqual((answer["left"], len(answer["files"]), answer["files"][0]["refs"]), ([], 1, [plate]))
+            self.assertRegex(Path(answer["files"][0]["path"]).name, r"^Laser_cut_.*6061.*_6_mm_Sheet_1\.dxf$")
+            self.assertIn("SHEET", Path(answer["files"][0]["path"]).read_text("utf-8"))
+            self.assertEqual(server.request("/api/export", {"path": sheets, "each": True, "format": "dxf", "sheets": True})[0], 400)
+            self.assertEqual(server.request("/api/export", {"path": sheets, "each": True, "format": "stl", "sheets": True})[0], 400)
             packed = server.ok("/api/export?format=dxf&each=1")
             self.assertEqual(len(zipfile.ZipFile(io.BytesIO(packed)).namelist()), 1)
+
+            # Drawings: the assembly, then a sheet for each part. What the script says about a part is on its sheet.
+            pdf = str(Path(folder, "drawings.pdf"))
+            answer = server.ok("/api/export", {"path": pdf})
+            self.assertEqual(answer["left"], [])
+            self.assertGreaterEqual(len(re.findall(rb"/Type /Page\b", Path(pdf).read_bytes())), 5)
+            files = server.ok("/api/export", {"path": folder, "each": True, "format": "pdf"})["files"]
+            self.assertEqual(sorted(Path(f["path"]).stem[:7] for f in files), ["CHK-101", "CHK-102", "CHK-103", "CHK-104"])
 
             # The shop's own limits.
             Path(folder, "shop.json").write_text('{"laser": {"max_thickness": 5}}', "utf-8")
             server.ok("/api/rebuild", {"wait": 600})
             checks = server.ok("/api/check", {"wait": 600})["checks"]
             self.assertEqual({f["rule"] for m in checks["making"] for f in m["findings"]}, {"thickness"})
+
+    def test_drawings_of_a_machine_in_little_memory(self):
+        """All sheets of a gearbox with 66 parts, or a plain word that the memory was too small: never a crash."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            server = Server("--data", str(Path(folder, "data")), env={**os.environ, "LIVE_CAD_MEMORY": "3"})
+            self.addCleanup(server.close)
+            model = Path(__file__).resolve().parent.parent / "examples" / "gearbox.py"
+            state = server.ok("/api/open", {"path": str(model), "wait": 600})
+            self.assertEqual((state["build"]["status"], state["build"]["summary"]["parts"]), ("ok", 66), state["build"])
+            pdf = Path(folder, "gearbox.pdf")
+            status, answer = server.request("/api/export", {"path": str(pdf)})
+            if status != 200:
+                self.assertRegex(answer["error"], "memory, so")
+                return
+            self.assertEqual(answer["left"], [])
+            self.assertGreaterEqual(len(re.findall(rb"/Type /Page\b", pdf.read_bytes())), 15)
 
 
 if __name__ == "__main__":

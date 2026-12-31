@@ -35,8 +35,8 @@ cope) before you move it.
 - `angle(width, height, wall, length)`: A sharp cornered angle with its legs on the left and bottom.
 - `channel(width, height, wall, length)`: A sharp cornered channel, web on the bottom, open to the top.
 - `holes_along(tube, side, diameter, pitch, start, rows=1, row_pitch=None, through=True)`: The cutters for holes along one side of a tube; subtract the result from the tube. The first hole is `start` mm from the low end, then every `pitch` mm. Rows are centered on the side. through=True cuts both walls, False only the named one (the cutter stops at the tube axis).
-- `miter(tube, end, angle, long='top')`: The tube with one end cut `angle` degrees from square. The `long` side keeps the full length.
-- `cope(tube, end, other_diameter, angle=90)`: A round tube with one end fitted to a tube of `other_diameter` mm that meets it at `angle` degrees. The other tube's axis lies in the XZ plane and crosses this axis at the present end, so the length stays the length to its centerline.
+- `miter(tube, end, angle, long='top')`: The tube with its "start" (low z) or "end" cut `angle` degrees from square. The `long` side, "top", "bottom", "left", or "right", keeps the full length.
+- `cope(tube, end, other_diameter, angle=90)`: A round tube with its "start" (low z) or "end" fitted to a tube of `other_diameter` mm that meets it at `angle` degrees. The other tube's axis lies in the XZ plane and crosses this axis at the present end, so the length stays the length to its centerline.
 
 ## machining
 
@@ -58,7 +58,7 @@ A cutter starts at Z=0 and goes down into the part: move it to the face, then su
 
 Features that print well on an FDM printer. Millimeters, printed upward along +Z.
 
-- `clearance(fit)`: Gap per side between printed parts. It depends on the printer and material: print a test pair.
+- `clearance(fit)`: Gap per side between printed parts, "tight", "slide", or "loose". It depends on the printer and material: print a test pair.
 - `teardrop(diameter, length, axis='X', flat=False)`: Cutter for a horizontal hole without support, centered on the origin. `flat` bridges the top.
 - `insert_boss(size, height, wall=None)`: (add, cut) for a heat-set insert boss from Z=0 up to `height`; the insert goes in from the top.
 - `gusset(size, thickness)`: Triangular brace under an overhang: wall at X=0, overhang at Z=0, 45 degree underside.
@@ -81,7 +81,7 @@ is more than a print of it holds.
 
 - `force(faces, vector)`: A total force (x, y, z) in N, spread evenly over the faces.
 - `pressure(faces, p)`: A pressure in MPa, pushing into the faces.
-- `torque(faces, nmm, axis)`: A torque in N mm about axis, an Axis or (point, direction), right-hand rule. The force on the faces runs around the axis and grows with the distance from it, so faces away from the axis are pushed like a crank.
+- `torque(faces, nmm, axis)`: A torque in N mm about axis, an Axis or (point, direction), right-hand rule. The force on the faces runs around the axis and grows with the distance from it, so faces away from the axis are pushed like a crank. On the bare end of a thin tube that bends the walls: join the plate or hub that brings the torque to the part, and put the torque on that.
 - `acceleration(vector)`: A pull on the whole mass in g, like gravity: (0, 0, -1) is the part's own weight.
 - `study(part, fixed, loads, safety=2, deflection=None, material=None)`: Put the study on the part and return it. fixed and the faces of loads are faces of this part. Vectors are given as the part stands now. They are kept in the part's own frame, so the study still holds after the part is moved or turned. A boolean makes a new part without a study.
 - `solve(part)`: The answer for the study on the part: safety, stress, peak, where, deflection, ok, notes and more. where is in the part's own frame. Answers are kept in the folder LIVE_CAD_KEEP when that is set.
@@ -90,11 +90,14 @@ is more than a print of it holds.
 
 Take material away where it carries little, and size what stays by the stress. Millimeters, newtons, MPa.
 
-Plate and tube loads lie in the plane of the walls; forces across a plate are not covered.
+Plate and tube loads lie in the plane of the walls; forces across a plate are not covered. A plate in net
+compression is also checked for buckling as one wide column with a free end; twisting sideways and shear
+buckling of the whole plate are not. The safety of pocketed plates and cut tubes is lowered for the corner and
+node stresses that the plate grid and the tube truss do not see; confirm a part that matters with strength.solve.
 
-- `plate(outline, thickness, material, fixed, loads, keep=(), safety=2, tool=4, rib=None, pattern='truss', deflection=None)`: The outline with pockets, the lightest that passes. See the module text for what is covered.
-- `tube(width, height, wall, length, material, bending=(0, 0), shear=(0, 0), axial=0, torsion=0, keep=(), safety=2, tool=4)`: A box tube with truss cutouts. bending (Mx, My) and torsion in N mm, shear (Fx, Fy) and axial in N. The loads count over the whole length. The deflection is that of a cantilever under the end moments.
-- `search(make, ranges, study, start=None, most=16)`: The lightest values of `make` that pass strength.solve, with at most `most` solves. ranges: {name: (low, high, step)}. Returns .part, .values, .rounds (volume in mm3, safety, note).
+- `plate(outline, thickness, material, fixed, loads, keep=(), safety=2, tool=4, rib=None, pattern='truss', deflection=None)`: The outline with pockets, the lightest that passes. See the module text for what is covered. fixed: holes that hold it, each (x, y, radius). loads: [((x, y, radius), (fx, fy) in N), ...]. keep: circles (x, y, radius) that stay solid. Returns .face, .before and .after (g), .safety, .deflection (mm), .rounds.
+- `tube(width, height, wall, length, material, bending=(0, 0), shear=(0, 0), axial=0, torsion=0, keep=(), safety=2, tool=4)`: A box tube with truss cutouts. bending (Mx, My) and torsion in N mm, shear (Fx, Fy) and axial in N. The loads count over the whole length. The deflection is that of a cantilever under the end moments, and the axial force counts as compression on that cantilever (Euler with a free end). The safety of a cut tube is its truss stress raised for the bending at the nodes. keep: [(from, to), ...] along the length stay closed. Returns .part, .before and .after (g), .safety, .deflection (mm), .rounds.
+- `search(make, ranges, study, start=None, most=16)`: The lightest values of `make` that pass strength.solve, with at most `most` solves. make(**values) gives the part, and study(part) puts a strength.study on it and returns it. ranges: {name: (low, high, step)}. Returns .part, .values, .rounds (volume in mm3, safety, note).
 - `pockets(part, face, floor, rib, tool, cell, keep=())`: The part with a grid of square pockets cut into a flat face, leaving `floor` below and `rib` between. keep: (x, y, radius) left solid, in the face's plane; on a face that looks up or down x and y are the world x and y. Pockets go at most 5 x tool deep and skip anything that would break into another feature.
 - `hollow(part, wall, rib, cell, openings=())`: A printed part as a shell with a square grid of ribs inside, running along Z. openings: faces left open.
 - `solve(face, thickness, material, fixed, loads, h=None)`: .safety, .deflection (mm), .stress (MPa) of a flat plate as it is; h is the cell size in mm.
@@ -125,7 +128,7 @@ straight length there in mm. A bend is the radius of the centerline.
 - `block(size, pins, pitch, label='connector', color='gray')`: A plain stand-in connector: a box of `size` (x, y, z) on z = 0 with a row of pins along X on its top.
 - `pins(part)`: (point, direction out) of each pin of a block where it is now, ready to use in a route.
 - `bend_radius(diameter, moving=False)`: The smallest centerline radius for a wire or cable of this outside diameter.
-- `gauge_data(gauge)`: AWG number, or metric as "0.75 mm2". Diameters and amps between table sizes are interpolated.
+- `gauge_data(gauge)`: AWG number, or metric as "0.75 mm2". Diameters and amps between table sizes are interpolated. amps is for one wire in open air; take much less in a bundle.
 
 ## motion
 

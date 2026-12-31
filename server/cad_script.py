@@ -190,11 +190,12 @@ def bought(shape):
 
 NEEDED = {"study": {"fixed", "loads", "E", "nu", "yield", "density", "safety"},  # what the checks and report read
           "wire": {"name", "gauge", "color", "length", "start", "end"}}
+DRAWN = {"tolerance", "finish", "fits", "threads", "datum", "notes"}  # what only the designer can say on a drawing
 
 
 def extra_of(shape, ref):
     """What the script says about how a part is made and loaded; see Making in docs/protocol.md."""
-    extra = {key: value for key in ("process", "study", "wire", "k")
+    extra = {key: value for key in ("process", "study", "wire", "k", "drawing")
              if (value := getattr(shape, key, None)) is not None and not callable(value)}  # every Shape has a wire()
     if bought(shape):
         extra.setdefault("process", "bought")
@@ -202,12 +203,15 @@ def extra_of(shape, ref):
         if key in extra and not (isinstance(extra[key], dict) and needed <= extra[key].keys()):
             raise ValueError(f"{ref} has a {key} that lacks some of {', '.join(sorted(needed))}. "
                              f"Make it with {'strength.study' if key == 'study' else 'wiring.wire'}().")
+    notes = extra.get("drawing", {})
+    if not isinstance(notes, dict) or not notes.keys() <= DRAWN:
+        raise ValueError(f"{ref} has a drawing that is not a dict of {', '.join(sorted(DRAWN))}.")
     if extra.get("process", "wire") not in (*PROCESSES, "wire"):
         raise ValueError(f"{ref} has the process {extra['process']!r}. Use one of: {', '.join(PROCESSES)}, wire.")
     try:
         json.dumps(extra, allow_nan=False)
     except (TypeError, ValueError) as e:
-        raise ValueError(f"{ref} has a study or wire that cannot be kept: {e}") from None
+        raise ValueError(f"{ref} has a study, wire, or drawing that cannot be kept: {e}") from None
     return extra
 
 
@@ -295,7 +299,8 @@ def described(error, folder):
         where, message = (error.filename, error.lineno), f"{type(error).__name__}: {error.msg}"
     if isinstance(error, Empty):
         where, message, mine = (None, None), str(error), []
-    text = "".join(traceback.format_list(frames[frames.index(mine[0]):] if mine else frames)
+    # their own lines, and the last one inside a library: what lies between tells nobody anything
+    text = "".join(traceback.format_list(mine + ([] if frames[-1:] == mine[-1:] else frames[-1:]) if mine else frames)
                    + traceback.format_exception_only(error))
     files = [f.filename for f in mine] + ([where[0]] if where[0] else [])
     return {"message": message, "file": where[0], "line": where[1], "traceback": text[-6000:]}, files

@@ -75,12 +75,26 @@ class Routes:
         need(number(timeout) and 0 < timeout <= 600, "timeout must be up to 600")
         self.send(200, self.app.run(code, timeout))
 
+    def post_simulate(self, body):
+        code, seconds, wait, app = body.get("code"), body.get("seconds", 3), self.seconds(body), self.app
+        need(type(code) is str and len(code) <= 200_000, "code must be a string")
+        need(number(seconds) and 0 < seconds <= 120, "seconds must be up to 120")
+        run = app.simulate(code, seconds)
+        state = app.wait(lambda: app.simulation is not run or not run["running"], wait)
+        if app.simulation is not run:
+            raise Bad("a newer simulation took its place", 409)
+        self.send(200, state)
+
     def post_export(self, body):
         refs, each, overwrite = body.get("refs", []), body.get("each", False), body.get("overwrite", False)
         need(strings(refs), "refs must be a list of refs")
         need(type(each) is bool and type(overwrite) is bool, "each and overwrite must be true or false")
         kind = body.get("format", "")
         need(type(kind) is str, "format must be a string")
+        need(type(body.get("sheets", False)) is bool, "sheets must be true or false")
+        if body.get("sheets"):
+            need(each and kind.lstrip(".").lower() == "dxf", "sheets needs each and the format dxf")
+            return self.send(200, self.app.nest(self.file_path(body), refs, overwrite, self.by(body)))
         self.send(200, self.app.export_to(self.file_path(body), refs, each, overwrite, kind.lstrip(".").lower(),
                                           self.by(body)))
 
@@ -116,6 +130,15 @@ class Routes:
         need(os.path.isdir(os.path.dirname(path)) and not os.path.isdir(path), "the folder does not exist")
         need(overwrite or not os.path.lexists(path), "the file exists, say overwrite")
         app = self.app
+        with app.cond:
+            if options["motion"] == "simulation":
+                need(app.simulation and app.simulation["summary"] and app.simulation["build"] == app.build["shown"],
+                     "there is no simulation of this build yet, call simulate first")
+                need(options["to"] in (None, app.build["shown"]), "the simulation is of the last build, so the film must end there")
+            else:
+                need(not options["motion"] or app.joints, "nothing in this model has a joint, so it cannot move")
+            for pose in options["motion"] if type(options["motion"]) is list else []:
+                app.need_pose(pose)
         film = app.start_film(path, options, overwrite, by)
         self.send(200, app.wait(lambda: not app.making(film), wait))
 
@@ -198,6 +221,9 @@ class Routes:
         for key, value in (scene or {}).items():
             need(key in SCENE_CHECKS, f"unknown scene key: {key}")
             need(SCENE_CHECKS[key](value), f"bad value for {key}")
+        if scene and scene.get("refs"):
+            with self.app.cond:
+                self.app.chosen(scene["refs"])  # refuses a part that is not there
         png = self.app.picture(width, height, scene, 60 if scene else 10)
         if "path" not in body:
             return self.send(200, {"png": base64.b64encode(png).decode()})

@@ -15,7 +15,7 @@ import { createRefiner } from './refine.js';
 import { cast } from './pick.js';
 import { faceGeometry, geometryOf } from './meshes.js';
 import { splitRef, moveOf } from './refs.js';
-import { placesOf } from './joints.js';
+import { placer } from './joints.js';
 
 const FOV = 30, DEG = Math.PI / 180;
 // Above this many triangles, frames are cheaper and there are fewer of them.
@@ -440,11 +440,12 @@ export function createViewer(canvas, onRender, onGizmo) {
     const accent = new THREE.Color(css('--accent'));
     const hidden = new Set(view.hidden), ghosts = new Set(view.ghost);
     const looks = new Map();
-    const places = placesOf(v.model?.joints ?? new Map(), comparing ? {} : view.pose);  // two builds are compared as built
+    // Two builds are compared as built. A simulation says for itself where everything is.
+    const placeOf = placer(v.model?.joints ?? new Map(), comparing ? {} : v.placed ?? view);
     for (const part of v.model?.parts ?? []) {
       part.visible = !hidden.has(part.ref);
       part.ghost = ghosts.has(part.ref);
-      pose(part, view, center, places.get(part.info.joint));
+      pose(part, view, center, placeOf(part.ref, part.info.joint));
       // Playback and films outline what changed, and move and fade what comes and goes.
       const look = v.lookOf(part), effect = v.effects?.get(part.ref);
       if (effect) {

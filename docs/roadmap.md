@@ -4,7 +4,7 @@ The goal: you watch Claude design a whole machine from nothing, such as a gearbo
 
 It is a general CAD tool. It knows geometry, materials, standard hardware, and how things are made. The rules of one field, client, or competition are not built in: they come from you, in the chat or in a document you give it (stage 3).
 
-Each stage works by itself. Stage 1 is built, and most of stages 3 and 4.
+Each stage works by itself. Stage 1 is built, and most of the others.
 
 ## 1. Live view
 
@@ -13,7 +13,7 @@ The shared 3D window, with failed builds shown in place, compare, exact measurin
 ## 2. Whole machines
 
 - A project of many files. Each part is kept until its own source changes, so editing one plate does not rebuild the machine.
-- Joints with limits, gears, racks, belts, and screws, which you can drag in the window.
+- Joints with limits, gears, racks, belts, and screws, which you can move with a slider (built), and by dragging a part.
 - Standard screws, nuts, washers, bearings, and inserts by size, with matching holes.
 - The steps inside a part, so you can watch a plate go from sketch to finished part.
 - Sliders for the named sizes of a script, and saved sets of values.
@@ -49,12 +49,12 @@ It covers only the loads you give it. Fatigue, impact, and vibration need a marg
 
 ## 5. Drawings and pictures
 
-- Dimensioned drawings made from the model, with views, sections, hole callouts, tolerances, balloons, a parts list, and a title block, as PDF and DXF.
+- Dimensioned drawings made from the model, with views, sections, hole callouts, tolerances, balloons, a parts list, and a title block, as PDF (built).
 - Rendered pictures with real materials and light, and the same look for films.
 
 ## 6. Simulation
 
-- Physics with MuJoCo.
-- Your own control code moving the joints live.
+- Physics with MuJoCo: motors with their real torque and speed, gears, friction, loads, gravity, contact, and loose parts. Each run plays in the window and can end a film (built).
+- Your own control code driving the motors in the simulation (built).
 - Vibration and heat.
-- Loads from a simulation, used in a stress study or for lightening.
+- Loads from a simulation, used in a stress study or for lightening. Claude does that by hand for now.

@@ -155,7 +155,7 @@ class Builder:
                 code = worker.process.wait(5)
             except subprocess.TimeoutExpired:
                 code = None
-            reply = {"error": failure(f"the build process crashed (exit code {code}); "
+            reply = {"error": failure(f"the build process crashed{worker.crashed()} (exit code {code}); "
                                       "the CAD kernel may have failed on this geometry"), "retire": True}
         with self.cond:
             self.current = None

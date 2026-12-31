@@ -6,7 +6,12 @@ intersected as triangle meshes with manifold3d, and a common volume is confirmed
 Smallest overlap found for sure: 0.005 mm thick between flat faces. Where curved faces meet, the common volume
 must be on average thicker than the two meshing tolerances added (each 0.1% of its part's size, from 0.01 to
 0.5 mm), so count on twice that sum: 0.04 mm for small parts, 2 mm for parts 500 mm across.
-Curved parts that miss each other by less than that sum can count as touching.
+Curved parts that miss each other by less than that sum can count as touching. A thinner common volume still
+counts where two parallel cylinders reach into each other, as a shaft in a hole that is too small for it.
+
+"fit" is an overlap that is meant: a press fit of at most 0.1% of the diameter plus 0.03 mm, up to a thread
+depth where a screw, a nut, or a part with threads on its drawing is one of the two, and wires that only press
+into each other (or run in one harness).
 """
 import hashlib
 import math
@@ -45,16 +50,16 @@ class Solid:
             f.seek(int.from_bytes(f.read(4), "little"), 1)
             floats = np.frombuffer(f.read(4 * (header["positions"] + header["normals"] + header["lines"])), "<f4")
             index = np.frombuffer(f.read(4 * header["indices"]), "<u4")
-        points = floats[:header["positions"]].reshape(-1, 3)
+        points = self.points = floats[:header["positions"]].reshape(-1, 3)
         normals = floats[header["positions"]:][:header["normals"]].reshape(-1, 3)
-        faces = header["faces"]
+        faces, self.index = header["faces"], index
         curved = np.concatenate([np.full(f["count"] // 3, f["type"] != "plane") for f in faces] or [[]]).astype(bool)
         # the deflection that cad_mesh.mesh_of meshed it with
         self.dev = min(max(0.001 * math.dist(*header["bbox"]), 0.01), 0.5) if curved.any() else 0.0
         self.cylinders = [c for f in faces if f["type"] == "cylinder" and f["count"]
                           if (c := cylinder(f, points, normals, index))]
         self.faces = len(faces)
-        self.manifold = None
+        self.manifold, self.normals = None, normals
         if len(index):
             _, first, weld = np.unique(np.rint(points * 1e4).astype(np.int64), axis=0,
                                        return_index=True, return_inverse=True)
@@ -142,8 +147,25 @@ def smallest_side(shape, matrix):
     return min(q - p for p, q in zip(low, high))
 
 
+def crossed(a, b, rel):
+    """Do parallel cylinders of the two reach into each other? Then a thin common volume is not faceting."""
+    turn, shift = rel[:3, :3], rel[:3, 3]
+    for p, axis, r, hole in a.cylinders:
+        for q, other, s, other_hole in b.cylinders:
+            if (hole and other_hole) or np.linalg.norm(np.cross(turn @ other, axis)) >= 1e-3:
+                continue
+            apart = np.linalg.norm(np.cross(turn @ q + shift - p, axis))
+            into = apart + s - r if hole else apart + r - s if other_hole else r + s - apart
+            if into > 0.005 and apart < r + s:
+                return True
+    return False
+
+
 def sleeve(pieces, a, b, rel, back):
-    """The radial overlap when everything shared lies in the thin ring between a shaft and a coaxial hole."""
+    """(radial overlap, kind) when everything shared lies in a thin ring around a hole, else None.
+
+    kind is "fit" for a press fit, and "thread" for what only a thread explains.
+    """
     turn, shift = rel[:3, :3], rel[:3, 3]
     rings = []
     for p, axis, r, hole in a.cylinders:
@@ -156,22 +178,29 @@ def sleeve(pieces, a, b, rel, back):
                 continue
             between = turn @ q + shift - p
             if np.linalg.norm(np.cross(turn @ other, axis)) < 1e-3 and np.linalg.norm(np.cross(between, axis)) < 0.01:
-                rings.append((p, axis, inner, outer))
-    worst = 0.0
+                rings.append((p, axis, inner, outer, 2 * deep <= 0.002 * outer + 0.03))
+    # a modeled thread has no outer cylinder: the ring a thread deep around a hole stands for it
+    holes = [(p, axis, r) for p, axis, r, hole in a.cylinders if hole]
+    holes += [(turn @ q + shift, turn @ other, s) for q, other, s, hole in b.cylinders if hole]
+    rings += [(p, axis, r, r + THREAD * float(np.interp(2.4 * r, *zip(*PITCH))), False) for p, axis, r in holes]
+    worst, kind = 0.0, "fit"
     for shape, volume, _ in pieces:
         corners = np.array([xyz(BRep_Tool.Pnt_s(TopoDS.Vertex(v)))
                             for v in keys(submap(shape, Kind.TopAbs_VERTEX))])
         corners = corners @ back[:3, :3].T + back[:3, 3]  # into a's frame
-        for p, axis, inner, outer in rings:
+        for p, axis, inner, outer, press in rings:
             along = (corners - p) @ axis
             radial = np.linalg.norm(np.cross(corners - p, axis), axis=1)
             if (radial.min() >= inner - 0.01 and radial.max() <= outer + 0.01
                     and volume <= 1.05 * math.pi * (outer**2 - inner**2) * np.ptp(along)):
-                worst = max(worst, outer - inner)
+                deep = min(outer, radial.max()) - inner
+                worst = max(worst, deep)
+                if not press:
+                    kind = "thread"
                 break
         else:
             return None
-    return worst
+    return worst, kind
 
 
 def near(build, x, y, a, b, moved, sliver):
@@ -202,7 +231,7 @@ def look(build, x, y, rel, matrix):
         common = a.manifold ^ moved
         sliver = not common.is_empty() and common.volume() > 0
         thick = thick_pieces(common, a, b) if sliver else []
-        if not thick:
+        if not thick and not (sliver and crossed(a, b, rel)):
             return {"touch": near(build, x, y, a, b, moved, sliver), "hit": None}
     pieces = exact_common(build.placed(x), build.placed(y))
     back = np.linalg.inv(matrix)
@@ -212,7 +241,7 @@ def look(build, x, y, rel, matrix):
         center = (back[:3, :3] @ center + back[:3, 3]).tolist()
         deep = sleeve(pieces, a, b, rel, back)
         if deep is not None:
-            return {"touch": True, "hit": [volume, deep, center, "fit"]}
+            return {"touch": True, "hit": [volume, deep[0], center, deep[1]]}
         depth = smallest_side(max(pieces, key=lambda p: p[1])[0], build.part(x)["matrix"])
         return {"touch": True, "hit": [volume, depth, center, "overlap"]}
     if pieces is None and thick:  # the exact boolean failed: the mesh is all there is, and it must not be lost
@@ -220,6 +249,11 @@ def look(build, x, y, rel, matrix):
         center = (sum(np.array(c) * v for v, c, _ in thick) / volume).tolist()
         return {"touch": True, "hit": [volume, max(t for _, _, t in thick), center, "overlap"]}
     return {"touch": near(build, x, y, a, b, moved, sliver), "hit": None}
+
+
+def threaded(part):
+    """A screw, nut, or washer (bought in one solid), or a part whose drawing names its threads."""
+    return (part.get("process") == "bought" and not part.get("unit")) or bool((part.get("drawing") or {}).get("threads"))
 
 
 def candidates(low, high):
@@ -322,8 +356,15 @@ def fit(build, kept, seconds):
             entry = overlaps.get(key)
             if entry is None:
                 volume, depth, center, kind = found["hit"]
+                if kind == "thread":
+                    kind = "fit" if threaded(parts[x]) or threaded(parts[y]) else "overlap"
                 if parts[x].get("wire") and parts[y].get("wire"):
-                    kind = "fit"  # wires in a bundle are drawn round, and lie closer than that
+                    # wires in a bundle are drawn round and press into each other; through each other is a clash
+                    harness = {ref.rpartition("/")[0] for ref in (refs[x], refs[y])}
+                    thin = min((2 * c[2] for ref in (refs[x], refs[y]) for c in solid(build, ref).cylinders),
+                               default=math.inf)
+                    if (len(harness) == 1 and "" not in harness) or depth < 0.3 * thin:
+                        kind = "fit"
                 entry = overlaps[key] = {
                     "a": refs[x], "b": refs[y], "pairs": [], "count": 0, "volume": volume, "depth": depth,
                     "center": (matrices[x][:3, :3] @ center + matrices[x][:3, 3]).tolist(), "kind": kind}

@@ -12,7 +12,7 @@ INSERT_WALL = 0.5  # of the insert diameter, so the boss is twice the insert, co
 
 
 def clearance(fit):
-    """Gap per side between printed parts. It depends on the printer and material: print a test pair."""
+    """Gap per side between printed parts, "tight", "slide", or "loose". It depends on the printer and material: print a test pair."""
     if fit not in CLEARANCE:
         raise ValueError(f'There is no fit "{fit}": use "tight", "slide", or "loose".')
     return CLEARANCE[fit]

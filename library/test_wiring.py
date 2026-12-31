@@ -2,12 +2,12 @@ import json
 import random
 import time
 import unittest
-from math import pi, sqrt
+from math import hypot, pi, sqrt
 
 from build123d import GeomType, Pos, Rot, Vector
 from OCP.BRepAdaptor import BRepAdaptor_Surface
 
-from wiring import (Harness, bend_radius, block, cable, chain, gauge_data, pins, ribbon, route, wire)
+from wiring import (Harness, _pack, bend_radius, block, cable, chain, gauge_data, pins, ribbon, route, wire)
 
 
 def one_good_solid(test, part):
@@ -141,6 +141,8 @@ class Harnesses(unittest.TestCase):
         self.assertAlmostEqual(h.diameter([one]), 3)
         self.assertAlmostEqual(h.diameter([one, two]), 4)
         self.assertAlmostEqual(h.diameter([one] * 7), sqrt(28 / 0.7) + 1)
+        self.assertAlmostEqual(h.diameter([one] * 3), 2 * 2.155 + 1)
+        self.assertLess(2 * max(hypot(*p) for p in _pack([1, 1, 1])) + 1, 2.2)
 
     def test_five_branches(self):
         h = star()

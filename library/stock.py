@@ -241,7 +241,8 @@ def end_of(tube, end):
 
 
 def miter(tube, end, angle, long="top"):
-    """The tube with one end cut `angle` degrees from square. The `long` side keeps the full length."""
+    """The tube with its "start" (low z) or "end" cut `angle` degrees from square. The `long` side, "top", "bottom",
+    "left", or "right", keeps the full length."""
     need(0 < angle < 90, "The miter angle must be between 0 and 90 degrees from a square cut.")
     need(long in SIDES, f"The long side must be one of {', '.join(SIDES)}.")
     z, way = end_of(tube, end)
@@ -255,7 +256,7 @@ def miter(tube, end, angle, long="top"):
 
 
 def cope(tube, end, other_diameter, angle=90):
-    """A round tube with one end fitted to a tube of `other_diameter` mm that meets it at `angle` degrees.
+    """A round tube with its "start" (low z) or "end" fitted to a tube of `other_diameter` mm that meets it at `angle` degrees.
 
     The other tube's axis lies in the XZ plane and crosses this axis at the present end, so the length stays
     the length to its centerline.

@@ -1,6 +1,9 @@
 """Take material away where it carries little, and size what stays by the stress. Millimeters, newtons, MPa.
 
-Plate and tube loads lie in the plane of the walls; forces across a plate are not covered.
+Plate and tube loads lie in the plane of the walls; forces across a plate are not covered. A plate in net
+compression is also checked for buckling as one wide column with a free end; twisting sideways and shear
+buckling of the whole plate are not. The safety of pocketed plates and cut tubes is lowered for the corner and
+node stresses that the plate grid and the tube truss do not see; confirm a part that matters with strength.solve.
 """
 from math import ceil, dist, hypot, pi, sqrt
 from types import SimpleNamespace
@@ -15,20 +18,17 @@ from stock import box_tube, need, offset_wire, one_face
 
 MARGIN = 1.08   # aim this far above the safety asked for, so that a finer grid still passes
 SPOT = 4        # mm2: a higher stress over less area than this is taken as noise of the stepped grid edge
+CORNER = 1.4    # the grid reads the peak at pocket corners up to this much too low
+NODE = 2.1      # chords and diagonals bend at the nodes: a solid model reads up to this much above the truss
+TWIST = 3.3     # the same for the corner chords of a twisted tube, against solid models with end plates
 SLENDER = 1     # Euler end factor: both ends pinned, the cautious choice for a rib between two nodes
 
 
 def properties(material):
-    """(E MPa, Poisson ratio, yield MPa, density kg/m3); a catalog range counts at its low end."""
-    if isinstance(material, dict):
-        return tuple(float(material[k]) for k in ("E", "nu", "yield", "density"))
-    import bd_materials
-    m = bd_materials.resolve(material).material
-    strength = getattr(m, "yield_strength", None) or getattr(m, "tensile_strength", None)
-    stiff, nu = getattr(m, "modulus_of_elasticity", None), getattr(m, "poisson_ratio", None)
-    need(strength and stiff and nu and strength.min == strength.min and stiff.min == stiff.min,
-         "This material has no stiffness or strength values; pass a dict with E, nu, yield and density.")
-    return stiff.min * 1000, (nu.min + nu.max) / 2, strength.min, m.density
+    """(E MPa, Poisson ratio, yield MPa, density kg/m3) of what strength.properties takes."""
+    from strength import properties as read    # here: server/strength.py shares the name
+    m = read(material)
+    return m["E"], m["nu"], m["yield"], 1000 * m["density"]
 
 
 # ---------------------------------------------------------------- the grid solver
@@ -97,7 +97,8 @@ class Grid:
 
 
 def analyze(grid, share, thickness, E, nu, fixed, loads):
-    """Plane stress on the grid. Returns cell von Mises stress, cell stress (sx, sy, sxy) and deflection."""
+    """Plane stress on the grid. Returns cell von Mises stress, cell stress (sx, sy, sxy), deflection and the
+    reactions of the fixed holes as loads ((x, y, r), (fx, fy))."""
     h, nx, ny = grid.h, grid.nx, grid.ny
     solid = share > 0.02
     # loose crumbs would make the system singular: keep only what hangs together with a support
@@ -152,7 +153,12 @@ def analyze(grid, share, thickness, E, nu, fixed, loads):
     mises = np.where(share[solid] >= 0.99, mises, np.sqrt(sx * sx - sx * sy + sy * sy + 3 * sxy * sxy))
     vm, sig = np.zeros(share.shape), np.zeros(share.shape + (3,))
     vm[solid], sig[solid] = mises, mean
-    return vm, sig, float(np.hypot(u[0::2], u[1::2]).max())
+    held = np.nonzero(~free)[0]
+    pull = system[held] @ u - force[held]
+    of = np.argmin([np.hypot(px[held // 2] - x, py[held // 2] - y) - r for x, y, r in fixed], axis=0)
+    reactions = [(tuple(hole), (pull[(of == i) & (held % 2 == 0)].sum(), pull[(of == i) & (held % 2 == 1)].sum()))
+                 for i, hole in enumerate(fixed)]
+    return vm, sig, float(np.hypot(u[0::2], u[1::2]).max()), reactions
 
 
 def measured(grid, share, fixed, loads):
@@ -173,15 +179,31 @@ def bearing(thickness, loads):
     return max((hypot(*f) / (2 * c[2] * thickness) for c, f in loads), default=0)
 
 
+def column(E, thickness, area, fixed, loads):
+    """The safety against buckling of the whole plate, as a wide column from the loads to the fixed holes."""
+    ax, ay = np.mean([(x, y) for x, y, _ in fixed], axis=0)
+    push = length = 0
+    for (x, y, _), (fx, fy) in loads:
+        d = hypot(ax - x, ay - y)
+        if d > 1e-6:
+            push += (fx * (ax - x) + fy * (ay - y)) / d
+            length = max(length, d)
+    if push <= 1e-9:
+        return float("inf")
+    # shortcut: the mean width of the material; a plate with a narrow neck needs a real buckling analysis
+    return pi * pi * E * (area / length) * thickness ** 3 / 12 / (2 * length) ** 2 / push
+
+
 def solve(face, thickness, material, fixed, loads, h=None):
     """.safety, .deflection (mm), .stress (MPa) of a flat plate as it is; h is the cell size in mm."""
     E, nu, strength, _ = properties(material)
     face = one_face(face)
     grid = Grid(face, h)
     share = grid.fill(segments(face.wires()))
-    vm, _, moved = analyze(grid, share, thickness, E, nu, fixed, loads)
-    peak = max(highest(vm * measured(grid, share, fixed, loads), grid.h), bearing(thickness, loads))
-    return SimpleNamespace(safety=strength / max(peak, 1e-9), deflection=moved, stress=peak)
+    vm, _, moved, held = analyze(grid, share, thickness, E, nu, fixed, loads)
+    peak = max(highest(vm * measured(grid, share, fixed, loads), grid.h), bearing(thickness, list(loads) + held))
+    safety = min(strength / max(peak, 1e-9), column(E, thickness, face.area, fixed, loads))
+    return SimpleNamespace(safety=safety, deflection=moved, stress=peak)
 
 
 # ---------------------------------------------------------------- plates
@@ -210,7 +232,7 @@ def disc(x, y, r):
 
 def rounded_pockets(core, corner, least):
     """The pocket outlines from a core face that stays `corner` inside the pocket."""
-    made = []
+    made, taken = [], []
     for part in core.faces() if core is not None else []:
         # a pocket around an island would cut it loose
         if part.area < 1e-2 or part.inner_wires():
@@ -219,7 +241,9 @@ def rounded_pockets(core, corner, least):
             pocket = Face(part.outer_wire().offset_2d(corner))
         except Exception:
             continue
-        if pocket.area >= least:
+        # pieces of a core that meet in one point give pockets that overlap: keep the first
+        if pocket.area >= least and all(pocket.distance_to(other) > 0.1 for other in taken):
+            taken.append(pocket)
             made.append(pocket.outer_wire())
     return made
 
@@ -275,7 +299,11 @@ def cut_pattern(face, triangles, points, widths, corners, border, pads, holes, l
 
 def plate(outline, thickness, material, fixed, loads, keep=(), safety=2, tool=4, rib=None, pattern="truss",
           deflection=None):
-    """The outline with pockets, the lightest that passes. See the module text for what is covered."""
+    """The outline with pockets, the lightest that passes. See the module text for what is covered.
+
+    fixed: holes that hold it, each (x, y, radius). loads: [((x, y, radius), (fx, fy) in N), ...]. keep: circles
+    (x, y, radius) that stay solid. Returns .face, .before and .after (g), .safety, .deflection (mm), .rounds.
+    """
     need(thickness > 0 and tool > 0 and safety > 0, "Thickness, tool and safety must be more than 0.")
     need(pattern in ("truss", "isogrid"), 'The pattern must be "truss" or "isogrid".')
     need(fixed, "Give at least one fixed hole that holds the plate.")
@@ -287,14 +315,15 @@ def plate(outline, thickness, material, fixed, loads, keep=(), safety=2, tool=4,
     grams = thickness * density * 1e-6
     margin, fine = MARGIN, Grid(face, 0.7 * grid.h)
 
-    def run(lines, grid=grid):
+    def run(lines, grid=grid, corner=CORNER):
         share = grid.fill(lines)
-        vm, sig, moved = analyze(grid, share, thickness, E, nu, fixed, loads)
+        vm, sig, moved, held = analyze(grid, share, thickness, E, nu, fixed, loads)
         counts = measured(grid, share, fixed, loads)
-        peak = max(highest(vm * counts, grid.h), bearing(thickness, loads))
-        return vm * counts, sig, share, moved, strength / max(peak, 1e-9)
+        peak = max(corner * highest(vm * counts, grid.h), bearing(thickness, list(loads) + held))
+        buckling = column(E, thickness, share.sum() * grid.h ** 2, fixed, loads)
+        return vm * counts, sig, share, moved, min(strength / max(peak, 1e-9), buckling)
 
-    _, _, _, moved, reached = run(base)
+    _, _, _, moved, reached = run(base, corner=1)
     need(reached >= safety, f"The full plate only reaches a safety of {reached:.2f}; use a thicker plate, "
                             "a stronger material or a smaller load.")
     need(deflection is None or moved <= deflection,
@@ -303,7 +332,7 @@ def plate(outline, thickness, material, fixed, loads, keep=(), safety=2, tool=4,
     best = SimpleNamespace(face=face, before=before, after=before, safety=reached, deflection=moved)
     rounds = best.rounds = [{"mass": before, "safety": reached, "note": "Full plate."}]
 
-    wmin = max(1.5, thickness / 2, rib or 0)
+    wmin = rib or max(1.5, thickness)  # the least that a cutting service takes
     holes = []  # (x, y, size, wire) for the holes of the outline that have no ring of their own
     rings = [(c[0], c[1], c[2]) for c in list(fixed) + [c for c, _ in loads]]
     for wire in face.inner_wires():
@@ -323,7 +352,7 @@ def plate(outline, thickness, material, fixed, loads, keep=(), safety=2, tool=4,
 
     last = 0
     for _ in range(10):
-        allow = strength / (safety * margin)
+        allow = strength / (safety * margin * CORNER)
         pads = [(x, y, r + max(ring, 0.4 * r)) for x, y, r in rings] + list(keep)
         try:
             wires = cut_pattern(face, triangles, points, widths, corners, border, pads, holes, least)
@@ -358,7 +387,8 @@ def plate(outline, thickness, material, fixed, loads, keep=(), safety=2, tool=4,
                     ratio = max(ratio, over ** (1 / 3) if w < thickness else over)
             used[edge] = ratio
         stiff = deflection is None or moved <= deflection
-        passes = reached >= safety * margin and stiff and not buckles
+        previous = best.after
+        passes = reached >= safety * margin and stiff and not buckles and made.is_valid
         if passes and mass < best.after:
             # one grid can flatter a stress peak, so a new best must also pass on a finer one
             check = run(lines, fine)[4]
@@ -377,8 +407,8 @@ def plate(outline, thickness, material, fixed, loads, keep=(), safety=2, tool=4,
         else:
             note = "Too stressed or bends too much; widening ribs."
         rounds.append({"mass": mass, "safety": reached, "note": note})
-        if best.after < before and best.face is not made:
-            break    # past the lightest one that passes, more rounds only cost time
+        if best.after < before and (best.face is not made or mass > 0.99 * previous):
+            break    # past the lightest one that passes, or gaining grams: more rounds only cost time
 
         changed = False
         for edge, ratio in used.items():
@@ -411,7 +441,10 @@ def tube(width, height, wall, length, material, bending=(0, 0), shear=(0, 0), ax
          safety=2, tool=4):
     """A box tube with truss cutouts. bending (Mx, My) and torsion in N mm, shear (Fx, Fy) and axial in N.
 
-    The loads count over the whole length. The deflection is that of a cantilever under the end moments.
+    The loads count over the whole length. The deflection is that of a cantilever under the end moments, and the
+    axial force counts as compression on that cantilever (Euler with a free end). The safety of a cut tube is
+    its truss stress raised for the bending at the nodes. keep: [(from, to), ...] along the length stay closed.
+    Returns .part, .before and .after (g), .safety, .deflection (mm), .rounds.
     """
     need(tool > 0 and safety > 0, "Tool and safety must be more than 0.")
     E, nu, strength, density = properties(material)
@@ -437,6 +470,10 @@ def tube(width, height, wall, length, material, bending=(0, 0), shear=(0, 0), ax
     ix, iy = (width * height ** 3 - iw * ih ** 3) / 12, (height * width ** 3 - ih * iw ** 3) / 12
     tau = max(fy / (2 * height * wall) + flow / wall, fx / (2 * width * wall) + flow / wall)
     full = strength / max(hypot(stress(area, ix, iy), sqrt(3) * tau), 1e-9)
+    def euler(second):
+        return pi * pi * E * second / (2 * length) ** 2 / abs(axial) if axial else float("inf")
+
+    full = min(full, euler(min(ix, iy)))
     need(full >= safety, f"The full tube only reaches a safety of {full:.2f}; use a larger or thicker tube.")
     grams = density * 1e-6
     corner, least_width = tool / 2, max(1.5, wall / 2)
@@ -455,7 +492,7 @@ def tube(width, height, wall, length, material, bending=(0, 0), shear=(0, 0), ax
         d = least_width
         while d < pitch / 2:
             inertia = min(wall * d ** 3, d * wall ** 3) / 12
-            holds = min(strength * d * wall / max(push, 1e-9),
+            holds = min(strength * d * wall / NODE / max(push, 1e-9),
                         pi * pi * E * inertia / diagonal ** 2 / max(push, 1e-9))
             if holds >= safety * MARGIN:
                 return d, holds
@@ -468,11 +505,14 @@ def tube(width, height, wall, length, material, bending=(0, 0), shear=(0, 0), ax
         while chord < min(width, height) / 2:
             a, cx_, cy_ = section(chord)
             sigma = stress(a, cx_, cy_)
+            # twisting: the walls push the chord to and fro between their nodes
+            twist = max(flow * depth / (depth - 2 * chord) for depth in (width, height)) * pitch / 2 / (a / 4)
             # a corner chord is an angle with legs `chord`: it buckles as a column between two nodes
             # (thin equal angle: least r^2 = chord^2 / 24) or as a leg with one free edge (plate factor 0.43)
             column = pi * pi * E * chord ** 2 / 24 / pitch ** 2
             leg = 0.43 * pi * pi * E / (12 * (1 - nu * nu)) * (wall / chord) ** 2
-            holds = min(strength, column, leg) / max(sigma, 1e-9)
+            holds = min(strength / max(NODE * sigma + TWIST * twist, 1e-9), min(column, leg) / max(sigma + twist, 1e-9),
+                        euler(min(cx_, cy_)))
             if holds >= safety * MARGIN:
                 break
             chord += 0.5
@@ -527,6 +567,7 @@ def tube(width, height, wall, length, material, bending=(0, 0), shear=(0, 0), ax
 def search(make, ranges, study, start=None, most=16):
     """The lightest values of `make` that pass strength.solve, with at most `most` solves.
 
+    make(**values) gives the part, and study(part) puts a strength.study on it and returns it.
     ranges: {name: (low, high, step)}. Returns .part, .values, .rounds (volume in mm3, safety, note).
     """
     import strength

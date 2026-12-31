@@ -31,10 +31,32 @@ export type CadState = {
   }
   mass: { total: number; center: Point; missing: string[] } | null
   checks: Checks | null
+  simulation: Simulation | null
   look: Record<string, { material?: string | null; density?: number | null; color?: string | null }>
   notes: Note[]
   activity: Activity[]
   film: { path: string; done: number; error: string | null } | null
+}
+
+// The last run by real physics. Degrees or mm, N or N·m, and seconds from its start.
+export type Simulation = {
+  build: number
+  seconds: number
+  running: boolean
+  done: number
+  error: string | null
+  output: string
+  summary: {
+    joints: Record<string, {
+      end: number; speed: number; force: [number[], number]; moment: [number[], number]
+      torque?: [number, number]; power?: number; stall?: number; drive?: [number, number]
+      goals?: { target: number; settled: number | 'never'; overshoot: number }[]
+    }>
+    energy_J: number
+    contacts?: { a: string; b: string; force: number; t: number }[]
+    loose?: Record<string, { at: Point; moving: boolean }>
+    notes?: string[]
+  } | null
 }
 
 export type Checks = {

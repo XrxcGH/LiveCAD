@@ -1,10 +1,18 @@
 """Makeability rules on parts with one known fault each. Run: python server/test_making.py"""
+import os
+import sys
 import time
 import unittest
 
 import build123d as b
+from bd_warehouse.thread import IsoThread
 
-from cad_making import check
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "library"))
+
+import machining as pocketing
+from cad_making import check, upright
+from sheet_metal import Sheet
+from stock import cope, round_tube
 
 LOW = (b.Align.CENTER, b.Align.CENTER, b.Align.MIN)
 
@@ -81,6 +89,14 @@ class Making(unittest.TestCase):
             self.assertNotIn("—", text)
         return found
 
+    def test_a_study_or_wire_made_by_hand_is_refused(self):
+        from cad_script import extra_of
+        part = b.Box(1, 1, 1)
+        for key, value in (("study", 5), ("study", {"safety": 2}), ("wire", {"name": "W1"})):
+            setattr(part, key, value)
+            self.assertRaisesRegex(ValueError, f"a {key} that lacks", extra_of, part, "p")
+            delattr(part, key)
+
     def test_names(self):
         with self.assertRaisesRegex(ValueError, "Known processes: laser"):
             check(plate().wrapped, "cast")
@@ -117,11 +133,15 @@ class Making(unittest.TestCase):
         sharp = (box(0, 0, 0, 40, 40, 2) + box(38, 0, 0, 2, 40, 30)).clean()
         self.assert_rules(sharp, "bend", ["sharp-fold"], "2 mm or more")
         self.assert_rules(bent(r=1.0), "bend", ["bend-radius"], "radius of 1 mm")
-        self.assert_rules(bent(flange=2), "bend", ["flange"], "6 mm long", "8 mm")
+        found = check(bent().wrapped, "bend", None, "alu_g6061_t6")
+        self.assertEqual([f["rule"] for f in found], ["bend-radius"], "6061-T6 needs 2.5 times a thickness of 2 mm")
+        self.assertIn("Use 5 mm or more", found[0]["text"])
+        self.assertEqual(check(bent().wrapped, "bend", {"min_radius": 1}, "alu_g6061_t6"), [], "the shop has the last word")
+        self.assert_rules(bent(flange=2), "bend", ["flange"], "6 mm long", "10 mm")
         self.assert_rules(bent(hole=3), "bend", ["hole-near-bend"], "3 mm from", "6 mm")
         self.assert_rules(bent(hole=8), "bend", [])
         self.assert_rules((bent() + box(0, 0, 0, 20, 40, 3)).clean(), "bend", ["thickness"], "3 mm")
-        self.assert_rules(bent(), "bend", ["sheet-size"], "40 x", sheet=[50, 30])
+        self.assert_rules(bent(), "bend", ["sheet-size"], "x 40", sheet=[50, 30])
 
     def test_tube(self):
         self.assert_rules(square_tube(), "tube", [])
@@ -172,6 +192,15 @@ class Making(unittest.TestCase):
         self.assert_rules(shaft() - box(4, -10, 40, 10, 20, 21), "turn", ["needs-milling"])
         self.assert_rules(rod(0, 0, 0, 5, 100), "turn", ["slender"], "10 times")
 
+    def test_turned_and_milled(self):
+        self.assert_rules(shaft() - box(4, -10, 40, 10, 20, 21), "millturn", [])
+        hexagon = b.extrude(b.RegularPolygon(5, 6, major_radius=False), 60, both=True)
+        self.assert_rules(rod(0, 0, 0, 12, 25) - hexagon, "millturn", [])  # a broach cuts it
+        self.assert_rules(rod(0, 0, 0, 12, 25) - hexagon, "mill", [])
+        self.assert_rules(rod(0, 0, 0, 12, 25) - b.Pos(Z=70) * hexagon, "millturn", ["inside-corner"])  # not through
+        self.assert_rules(rod(0, 0, 0, 12, 40) - hexagon, "millturn", ["inside-corner"])  # too long
+        self.assert_rules(rod(0, 0, 0, 12, 25) - b.extrude(b.Rectangle(10, 14), 60, both=True), "mill", ["inside-corner"])
+
     def test_print(self):
         bridge = box(0, 0, 0, 40, 10, 10) - box(16, -1, -1, 7, 12, 8)
         self.assert_rules(bridge, "print", [])
@@ -183,7 +212,95 @@ class Making(unittest.TestCase):
         fin = box(0, 0, 0, 30, 30, 3) + box(10, 0, 3, 0.5, 30, 10)
         self.assert_rules(fin.clean(), "print", ["thin-wall"], "0.5 mm")
         self.assert_rules(plate(5, 30, 30) - rod(15, 15, -1, 0.5, 7), "print", ["hole-size"], "1 mm across")
-        self.assert_rules(plate(5, 300, 30), "print", ["bed-size"], "300 x 30 x 5")
+        self.assert_rules(plate(5, 400, 30), "print", ["bed-size"], "400 x 30 x 5")
+        self.assert_rules(plate(5, 300, 30), "print", [])  # turned on the bed
+        self.assert_rules(box(0, 0, 0, 80, 80, 80) - rod(40, 40, -1, 30, 82) - b.Pos(40, 40, 40) * b.Rot(0, 90, 0)
+                          * b.Cylinder(30, 82), "print", ["overhang"])
+
+    def test_what_looks_turned_or_broached(self):
+        shaft = rod(0, 0, 0, 10, 50)
+        for notch in (box(3, -10, 20, 10, 20, 1), box(-1, -10, 20, 20, 20, 1)):
+            self.assertIn("narrow-slot", self.rules(shaft - notch, "millturn"))
+        self.assert_rules(shaft - (rod(0, 0, 20, 11, 1) - rod(0, 0, 20, 8, 1)), "millturn", [])  # all around: a turned groove
+        chamber = box(-20, -20, 0, 40, 40, 40) - rod(0, 0, -1, 3, 42) - rod(0, 0, 10, 15, 20)
+        for process in ("mill", "mill5"):
+            self.assertIn("reach", self.rules(chamber, process))
+        window = box(-50, -50, 0, 100, 100, 10)
+        self.assert_rules(window - box(-25, -25, -1, 50, 50, 12), "mill", ["inside-corner"])
+        self.assert_rules(window - box(-10, -10, -1, 20, 20, 12), "mill", [])
+
+    def test_the_best_side_up(self):
+        def up(part, **limits):
+            return tuple(int(round(v)) for v in upright(part.wrapped, limits))
+
+        self.assertIn(up(box(0, 0, 0, 40, 3, 30)), ((0, 1, 0), (0, -1, 0)))  # a plate that stands lies down
+        self.assertEqual(up((box(0, 0, 0, 10, 10, 30) + box(-20, -20, 30, 50, 50, 4)).clean()), (0, 0, -1))
+        self.assertIn(up(box(0, 0, 0, 30, 30, 200), bed=[100, 100, 250]), ((0, 0, 1), (0, 0, -1)))  # too long to lie
+
+    def rules(self, part, process):
+        return sorted({f["rule"] for f in check(part.wrapped, process)})
+
+    def test_library_reliefs(self):
+        partial = Sheet(2, 2)
+        partial.panel(b.Rectangle(80, 50)).flange("top", 20, start=10, end=15)
+        tray = Sheet(2, 2)
+        base = tray.panel(b.Rectangle(100, 60))
+        for side in ("left", "right", "top", "bottom"):
+            base.flange(side, 20)
+        for sheet in (partial, tray):
+            self.assertEqual(self.rules(sheet.folded(), "bend"), [])
+
+    def test_more_bent(self):
+        self.assertIn("thickness", self.rules(bent(t=8, r=8, flange=50), "bend"))
+        self.assertIn("hole-size", self.rules(bent(hole=10) + rod(28, 20, 0, 2, 2) - rod(28, 20, -1, 0.4, 4), "bend"))
+        edge = bent() - rod(20, 2.3, -1, 2, 4)  # 0.3 mm from the side
+        self.assertEqual(self.rules(edge, "bend"), ["web"])
+        notch = bent() - box(35, -1, -1, 4, 11, 4)  # open to the side, 1 mm before the bend
+        self.assertIn("hole-near-bend", self.rules(notch, "bend"))
+        u = Sheet(2, 2)
+        base = u.panel(b.Rectangle(14, 40))
+        for side in ("left", "right"):
+            base.flange(side, 60)
+        self.assertEqual(self.rules(u.folded(), "bend"), ["channel"])
+
+    def test_more_flat(self):
+        fingers = plate(3, 60, 40)
+        for x in (10, 13.5):
+            fingers -= box(x, 20, -1, 3, 21, 5)
+        self.assertEqual(self.rules(fingers, "laser"), ["web"])
+        holes = plate(6) - [rod(x, 20, -1, 1.7, 8) for x in (20, 40)]
+        self.assertEqual(self.rules(holes, "router"), [])
+
+    def test_more_mill(self):
+        block = box(0, 0, 0, 40, 40, 15)
+        self.assertIn("thin-wall", self.rules(block - rod(37.2, 12, -1, 2.5, 17), "mill"))
+        boss = (block + rod(20, 20, 15, 8, 4)).clean() - rod(32.4, 20, 10, 4, 5)  # 0.4 mm of floor between them
+        self.assertEqual(self.rules(boss, "mill"), [])
+        self.assertIn("thin-wall", self.rules(boss - rod(32.4, 20, 5, 4, 20) + rod(20, 20, 0, 8, 15) - rod(20, 20, -1, 7.8, 21), "mill"))
+        ears = box(0, 0, 0, 50, 30, 30) - box(20, -1, 5, 10, 32, 30)
+        bore = b.Pos(25, 15, 20) * b.Rot(0, 90, 0) * b.Cylinder(1.75, 60)
+        self.assertEqual(self.rules(ears - bore, "mill"), [])
+        self.assertIn("narrow-slot", self.rules(block - box(19, -1, 5, 1, 42, 11), "mill"))
+        self.assertIn("deep-pocket", self.rules(box(0, 0, 0, 40, 40, 40) - box(18, -1, 5, 4, 42, 36), "mill"))
+        cutter = b.Pos(0, 0, 15) * pocketing.pocket(b.Rectangle(40, 25), 8, 6, floor_radius=1)
+        self.assertEqual(self.rules(box(-30, -20, 0, 60, 40, 15) - cutter, "mill"), [])
+        bearing = box(-25, -25, 0, 50, 50, 20) - rod(0, 0, -1, 16, 22) - (rod(0, 0, 8, 16.85, 1.3) - rod(0, 0, 7, 16, 4))
+        for process in ("mill", "mill5"):
+            self.assertEqual(self.rules(bearing, process), [])
+
+    def test_threads(self):
+        ring = IsoThread(major_diameter=10, pitch=1.5, length=12, end_finishes=("fade", "fade"))
+        stud = rod(0, 0, 0, ring.min_radius, 12) + ring
+        self.assertEqual(self.rules(stud, "turn"), [])
+        inner = IsoThread(major_diameter=10, pitch=1.5, length=10, external=False, end_finishes=("fade", "fade"))
+        nut = box(-15, -15, 0, 30, 30, 10) - rod(0, 0, 0, inner.major_diameter / 2, 10) + inner
+        self.assertEqual(self.rules(nut, "mill"), [])
+
+    def test_more_turn_and_tube(self):
+        self.assertIn("thin-wall", self.rules(rod(0, 0, 0, 10, 20) - rod(0, 0, -1, 9.85, 22), "turn"))
+        self.assertIn("cavity", self.rules(rod(0, 0, 0, 10, 30) - rod(0, 0, 5, 8, 16), "turn"))
+        self.assertIn("deep-hole", self.rules(rod(0, 0, 0, 10, 70) - rod(0, 0, 10, 1, 61), "turn"))
+        self.assertEqual(self.rules(cope(round_tube(30, 2, 200), "end", 40), "tube"), [])
 
     def test_speed(self):
         pockets = plate(3, 300, 200)

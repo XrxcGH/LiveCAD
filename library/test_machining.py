@@ -84,6 +84,10 @@ class Machining(unittest.TestCase):
         self.raises("no thread size M7.7", tapped, "M7.7", 5)
         self.raises("no tap drill", tapped, "M3-9", 5)
         self.raises('no material "oak"', engagement, "M3", "oak")
+        for size in ("1/4-20", "#10-32"):
+            self.raises("not a metric thread", tapped, size, 10)
+            self.raises("not a metric thread", engagement, size, "steel")
+        self.assertEqual(radii(tapped("M22-2.5", 20)), [9.75])
 
     def test_shaft(self):
         steps = [(10, 20), (16, 30), (12, 10)]

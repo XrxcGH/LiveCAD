@@ -17,6 +17,14 @@ function drop() {
 // The canvas stays good until the next picture.
 export async function picture({ width, height, scene: { view = 'iso', refs = [], explode = 0, section = null, background = 'white' } }) {
   clearTimeout(idle);
+  try {
+    return await drawn(width, height, view, refs, explode, section, background);
+  } finally {
+    idle = setTimeout(drop, 10_000); // it holds the whole model a second time, also after a refused picture
+  }
+}
+
+async function drawn(width, height, view, refs, explode, section, background) {
   const id = app.state.build.shown;
   if (studio?.id !== id) {
     const model = await loadBuild('model', id);
@@ -31,6 +39,5 @@ export async function picture({ width, height, scene: { view = 'iso', refs = [],
   viewer.background(...GROUND[background]);
   viewer.apply({ ...plain, explode, section, hidden: all.filter(ref => !kept.has(ref)) });
   viewer.cam = frame(look(START, ...VIEWS[view]), viewer.boxOf(chosen), width / height);
-  idle = setTimeout(drop, 10_000); // it holds the whole model a second time
   return viewer.frameAt(width, height);
 }

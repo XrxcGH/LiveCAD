@@ -23,6 +23,7 @@ KINDS = {"request": ("text",), "question": ("question", "answer"), "opened": ("h
          "tokens": ("model", "category", "input", "output", "cache_read", "cache_write")}
 COUNTS = ("input", "output", "cache_read", "cache_write")
 ASSEMBLIES = 12  # pictures of them at most
+IDENTITY = [float(i % 5 == 0) for i in range(16)]
 WAITING = "Waiting for the person"
 METHOD = [
     "Shapes, sizes, and volumes are exact: they come from the solid model. Mass is volume times the density of the material, or the density that was set.",
@@ -36,7 +37,7 @@ METHOD = [
 def valid_entry(e):
     """Is this a line of the record, as record.ts sends it?"""
     fields = KINDS.get(e.get("kind")) if type(e) is dict else None
-    return bool(fields) and number(e.get("t", 0)) and all(k in e and (number(e[k]) and e[k] >= 0 if k in (*COUNTS, "seconds", "used")
+    return bool(fields) and number(e.get("t", 0), 1e15) and all(k in e and (number(e[k]) and e[k] >= 0 if k in (*COUNTS, "seconds", "used")
                                             else type(e[k]) is str or k == "answer" and e[k] is None) for k in fields)
 
 
@@ -123,11 +124,13 @@ class Binder:
                 "tokens": [{"model": m, **{k: c[k] for k in COUNTS}} for m, c in models.items()],
                 "windows": [{"kind": w, "used": round(u, 1)} for w, u in windows.items()]}
 
-    def parts_list(self):
-        """(make, buy, wires, assemblies) of the shown build. Call with the lock held."""
+    def parts_list(self, refs=None):
+        """(make, buy, wires, assemblies) of these parts of the shown build, or of all. Each part that is made or
+        bought has `refs`: for every one of it a list, of one ref or of all in a unit. Call with the lock held."""
         make, wires, groups, units = {}, [], {}, {}
         titles = {m["name"]: m["title"] for m in self.catalog["list"]} if self.catalog else {}
-        for ref, part in self.parts.items():
+        for ref in self.parts if refs is None else refs:
+            part = self.parts[ref]
             header, look = self.mesh(part["mesh"]), self.part_looks.get(ref, {})
             density = look.get("density") or (self.catalog["density"][look["material"]] if "material" in look
                                               else part["density"])
@@ -146,22 +149,63 @@ class Binder:
             material = look.get("material") or part["material"]
             title = titles.get(material, material)
             if part.get("unit"):  # bought in one piece
-                unit = units.setdefault(part["unit"], {"meshes": [], "mass": 0, "materials": set()})
-                unit["meshes"].append(part["mesh"])
+                unit = units.setdefault(part["unit"], {"refs": [], "mass": 0, "materials": set()})
+                unit["refs"].append(ref)
                 unit["mass"] += grams or 0
                 unit["materials"].add(title)
                 continue
-            key = part["mesh"], part["label"], part.get("process"), title, grams
-            make.setdefault(key, {"name": part["label"], "quantity": 0, "process": PROCESSES.get(part.get("process")),
-                                  "material": title, "mass": grams, "size": [round(b - a, 2) for a, b in zip(*header["bbox"])],
-                                  "bought": part.get("process") == "bought"})["quantity"] += 1
+            said = json.dumps([part.get("drawing") or {}, part.get("k")], sort_keys=True)  # its sheet says it too
+            key = part["mesh"], part["label"], part.get("process"), title, grams, said
+            row = make.setdefault(key, {"name": part["label"], "quantity": 0, "process": PROCESSES.get(part.get("process")),
+                                        "material": title, "mass": grams, "size": [round(b - a, 2) for a, b in zip(*header["bbox"])],
+                                        "bought": part.get("process") == "bought", "refs": []})
+            row["quantity"] += 1
+            row["refs"].append([ref])
         for ref, unit in units.items():
             name = re.sub(r"~\d+$", "", ref.split("/")[-1])
-            make.setdefault((name, *sorted(unit["meshes"])), {
+            # one that stands otherwise inside, such as a cylinder run out, is drawn on its own
+            home, seats = self.parts[unit["refs"][0]]["matrix"] or IDENTITY, []
+            for r in unit["refs"]:
+                m = self.parts[r]["matrix"] or IDENTITY
+                seats.append((self.parts[r]["mesh"], tuple(
+                    # 0.137: or sizes such as 1.5875 round either way
+                    round(1000 * sum(home[4 * i + k] * (m[4 * j + k] - (home[12 + k] if j == 3 else 0)) for k in range(3)) + 0.137)
+                    for j in range(4) for i in range(3))))
+            row = make.setdefault((name, *sorted(seats)), {
                 "name": name, "quantity": 0, "process": PROCESSES["bought"], "mass": unit["mass"] or None, "bought": True,
-                "material": unit["materials"].pop() if len(unit["materials"]) == 1 else None})["quantity"] += 1
+                "material": unit["materials"].pop() if len(unit["materials"]) == 1 else None, "refs": []})
+            row["quantity"] += 1
+            row["refs"].append(unit["refs"])
         rows = sorted(make.values(), key=lambda r: r["name"])
         return [r for r in rows if not r["bought"]], [r for r in rows if r["bought"]], wires, list(groups.values())
+
+    def printed(self, script, source, path):
+        """Lay out a PDF in an environment of its own; the script answers with one line of JSON."""
+        uv = os.environ.get("UV") or shutil.which("uv") or "uv"
+        try:
+            process = subprocess.Popen(
+                [uv, "run", "--frozen", "--script", str(HERE / script), str(source), str(path)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                encoding="utf-8", start_new_session=True)
+        except OSError as e:
+            raise Bad(f"the PDF could not be made: {e}")
+        with self.cond:
+            self.reports.add(process)
+        err = ""
+        try:
+            out, err = process.communicate(timeout=300)
+            answer = json.loads(out.strip().splitlines()[-1])
+        except subprocess.TimeoutExpired:
+            end_tree(process)
+            process.communicate()
+            raise Bad("the PDF took longer than 300 s", 504)
+        except (ValueError, IndexError):
+            raise Bad(f"the PDF could not be made: {err[-500:]}")
+        finally:
+            with self.cond:
+                self.reports.discard(process)
+        need("error" not in answer, answer.get("error"))
+        return answer
 
     def pictured(self, folder, name):
         """The model from all sides and each assembly alone, as far as a page is open to draw them."""
@@ -208,6 +252,7 @@ class Binder:
 
     def report(self, path, body, by):
         """Write the report to `path`; the answer says how long it is."""
+        self.materials()  # for their names
         with self.cond:
             need(self.build["shown"] is not None, "nothing is built yet")
             need(self.current_build(self.build["shown"]), "the model does not build now: fix it, then make the report")
@@ -242,38 +287,22 @@ class Binder:
             with self.cond:
                 need(self.current_build(facts["build"]), "the model changed while the report was made, make it again")
             facts["cover"] = facts["pictures"][0]["file"] if facts["pictures"] else None
+            undrawn = []
+            if body.get("drawings", True):
+                try:
+                    undrawn = self.sheets(Path(folder, "sheets.json"))
+                    facts["drawings"] = str(Path(folder, "sheets.json"))
+                except Bad as e:
+                    undrawn = [f"drawings ({e})"]
             source = Path(folder, "report.json")
             source.write_text(json.dumps(facts), "utf-8")
-            uv = os.environ.get("UV") or shutil.which("uv") or "uv"
-            try:
-                process = subprocess.Popen(
-                    [uv, "run", "--frozen", "--script", str(HERE / "report.py"), str(source), path],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                    encoding="utf-8", start_new_session=True)
-            except OSError as e:
-                raise Bad(f"the report could not be made: {e}")
-            with self.cond:
-                self.reports.add(process)
-            err = ""
-            try:
-                out, err = process.communicate(timeout=300)
-                answer = json.loads(out.strip().splitlines()[-1])
-            except subprocess.TimeoutExpired:
-                end_tree(process)
-                process.communicate()
-                raise Bad("the report took longer than 300 s", 504)
-            except (ValueError, IndexError):
-                raise Bad(f"the report could not be made: {err[-500:]}")
-            finally:
-                with self.cond:
-                    self.reports.discard(process)
-        need("error" not in answer, answer.get("error"))
+            answer = self.printed("report.py", source, path)
         with self.cond:
             self.say("export", f"Saved {os.path.basename(path)}", by, detail=path)
             self.touch()
         lost = [what for what, there in (("requirements", notes["requirement"]), ("documents", notes["document"]),
                                          ("decisions", notes["decision"]), ("pictures", facts["pictures"]),
-                                         ("checks of this build", facts["checks"]), ("requests", told["requests"])) if not there]
+                                         ("checks of this build", facts["checks"]), ("requests", told["requests"])) if not there] + undrawn
         return {"path": path, "pages": answer["pages"], "missing": lost}
 
 
@@ -286,6 +315,8 @@ def check_report(body):
             need(strings(value) and len(value) <= 100, f"{key} must be a list of texts")
         elif key == "plan":
             need(value in ("pro", "max", "ultra"), "plan must be pro, max, or ultra")
+        elif key == "drawings":
+            need(type(value) is bool, "drawings must be true or false")
         elif key == "paper":
             need(value in ("a4", "letter"), "paper must be a4 or letter")
         else:

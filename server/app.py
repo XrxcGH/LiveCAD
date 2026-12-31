@@ -15,10 +15,10 @@ from history import History, mesh_names, read_entry, read_lines
 from look import Looks
 from pool import Pool
 from queries import Queries
+from simulations import Simulations
 
 
-
-class App(Pool, Builder, Checker, Looks, History, Films, Queries, Binder):
+class App(Pool, Builder, Checker, Looks, History, Films, Queries, Simulations, Binder):
     def __init__(self, data):
         self.data = data
         (data / "mesh").mkdir(exist_ok=True)
@@ -43,6 +43,8 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Binder):
         self.history = {e["id"]: e for e in sorted(entries, key=lambda e: e["id"])}  # oldest first
         self.viewed = None  # when the view last changed, until that is recorded
         self.film = None  # {id, path, done, error}
+        self.simulation = None  # the last one, see simulations.py
+        self.solver = None  # its warm process
         self.filming = None  # what the server alone knows of the film being made
         self.looked = None  # the last look change, so that trying a look and undoing it leaves no line
         self.parts = {}  # ref -> model.json entry of the shown build
@@ -104,8 +106,16 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Binder):
                     {"rev": self.rev, "pages": len(self.pages), "model": model, "build": self.build,
                      "view": self.view, "look": self.look(), "mass": self.weighed, "checks": self.checks,
                      "measure": self.measure,
-                     "notes": self.notes, "activity": list(self.activity), "film": self.film}).encode()
+                     "notes": self.notes, "activity": list(self.activity), "film": self.film,
+                     "simulation": self.simulation}).encode()
             return self.encoded[1]
+
+    def need_pose(self, pose):
+        """Refuse a pose that the joints of the shown model cannot take. Call with the lock held."""
+        for name, value in pose.items():
+            need(name in self.joints, f"no such joint: {name}. The joints: {', '.join(self.joints) or 'none'}")
+            problem = wrong_pose(self.joints[name], value)
+            need(not problem, problem)
 
     def set_view(self, changes, by):
         need(type(by) is str and CLIENT.fullmatch(by), "by must be a short id")
@@ -114,10 +124,7 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Binder):
             need(VIEW_CHECKS[key](value), f"bad value for {key}")
         with self.cond:
             if "pose" in changes:
-                for name, value in changes["pose"].items():
-                    need(name in self.joints or by != "claude", f"no such joint: {name}. The joints: {', '.join(self.joints) or 'none'}")
-                    problem = name in self.joints and wrong_pose(self.joints[name], value)
-                    need(not problem, problem)
+                self.need_pose(changes["pose"] if by == "claude" else {n: v for n, v in changes["pose"].items() if n in self.joints})
                 changes = {**changes, "pose": {n: v for n, v in changes["pose"].items() if n in self.joints}}
             if by == "claude":  # the page compares refs exactly: one that matches nothing would pass as a change
                 for key in ("hidden", "ghost"):

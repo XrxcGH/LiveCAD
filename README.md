@@ -2,7 +2,7 @@
 
 Watch Claude design a part or a whole machine, live, in a 3D window beside the chat. You see each part being made and what changed. You can turn it, measure it, and point at what is wrong.
 
-> **Early version.** Of the [roadmap](docs/roadmap.md), the live view, joints, the checks, and lightening are here. Drawings and simulation are planned.
+> **Early version.** Of the [roadmap](docs/roadmap.md), the live view, joints, the checks, lightening, drawings, and the simulation of machines are here, all of them new. Expect rough edges.
 
 ## What it does
 
@@ -17,11 +17,13 @@ Watch Claude design a part or a whole machine, live, in a 3D window beside the c
 - **Builds parts that can be made.** Bent sheet metal with its flat pattern, plates, tubes, milled, turned, and printed parts, wires with real bends, and standard hardware.
 - **Checks each build by itself**: parts that cut into each other or hang loose, holes and walls that a shop cannot make, and the stress in the parts that carry the load, in colors on the model.
 - **Moves.** Hinges, slides, and gears that follow each other, with a slider for each joint. Claude sees what collides on the way.
+- **Runs by real physics.** Motors with their real torque and speed lift the real masses, loose parts fall and get gripped, and your own control code can drive. The run plays in the window, and Claude reads the loads and how hard each motor works.
 - **Takes weight out.** Ribs and pockets sized by their loads, for plates, tubes, and machined or printed parts.
 - **Writes the project report.** One PDF with a business summary and a technical binder: what you asked for, each requirement and its source, the parts to make and buy, the checks, and the time and tokens it took.
 - **Takes notes.** Pin a note to a face, and Claude reads it and marks it done.
 - **Lets you try a move.** Drag a part to where you want it, then ask Claude to put it in the script.
-- **Opens STEP and BREP files** from other CAD programs, and exports STEP, STL, 3MF, GLB, and BREP, as one file or one for each different part. Flat patterns go out as DXF, and the cut list as CSV.
+- **Opens STEP and BREP files** from other CAD programs, and exports STEP, STL, 3MF, GLB, and BREP, as one file or one for each different part. Printed parts go out with their best side up. Flat patterns go out as DXF, one by one or laid out on stock sheets, and the cut list as CSV.
+- **Draws engineering drawings** as PDF: the assembly with balloons and a parts list, and a dimensioned sheet for each part that is made, with views, hole callouts, bends, fits, and a title block.
 - **Lets Claude work at its own speed.** Claude asks the exact shapes by code instead of looking at pictures, and each edit it makes answers with the build result.
 
 ## Install
@@ -53,7 +55,7 @@ The mouse works like Onshape at first. Choose Fusion or SolidWorks in the view's
 ## Safety
 
 - **Opening a script runs it**, with your permissions, and saving it, or a local module that it imports, runs it again. Open only scripts that you or Claude wrote, or that you have read. STEP and BREP files do not run code.
-- **Claude checks a model by code**: its `run` tool runs Python that Claude writes, with your permissions, whatever kind of file is open. Whether Claude Code asks you first depends on your permission mode.
+- **Claude checks a model by code**: its `run` and `simulate` tools run Python that Claude writes, with your permissions, whatever kind of file is open. Whether Claude Code asks you first depends on your permission mode.
 - What you or Claude set in the window, such as a color or a material, is saved in `NAME.look.json` beside the model.
 - The window is served on your own computer only (`127.0.0.1`), and each request needs a random key. Nothing is uploaded, and there is no usage tracking.
 - The build history stays on your computer, in the plugin's data folder, up to 1 GB for each model. **Clear history** in the window deletes it. When two sessions open the same model at the same time, only the first keeps its history.
@@ -62,7 +64,7 @@ The mouse works like Onshape at first. Choose Fusion or SolidWorks in the view's
 
 ## How it works
 
-A small server watches the file and keeps the shared state. Worker processes stay warm to build the model. The page draws it. The plugin gives Claude eleven tools: `open`, `view`, `inspect`, `run`, `check`, `look`, `export`, `film`, `report`, `note`, and `screenshot`. [The protocol](docs/protocol.md) describes how they talk.
+A small server watches the file and keeps the shared state. Worker processes stay warm to build the model. The page draws it. The plugin gives Claude twelve tools: `open`, `view`, `inspect`, `run`, `check`, `simulate`, `look`, `export`, `film`, `report`, `note`, and `screenshot`. [The protocol](docs/protocol.md) describes how they talk.
 
 To check a change:
 

@@ -84,7 +84,7 @@ export function showNote(id) {
 
 let heard = null, heardAt = 0, quiet = 0;
 export function renderNow(state) {
-  const { build, activity = [], notes = [], film } = state;
+  const { build, activity = [], notes = [], film, simulation } = state;
   badge('notes', notes.filter(n => !n.done).length);
   const line = activity.findLast(a => a.by === 'claude');
   if (line && line.id !== heard) {
@@ -102,6 +102,7 @@ export function renderNow(state) {
   if (build.status === 'new') stand(null);
   else if (build.status === 'setup') stand(app.viewer.model ? { busy: true, text: 'Starting the CAD tools' } : null);
   else if (busy) stand({ busy: true, text: progress ? `Building, ${num(progress.done)} of ${num(progress.total)}${progress.label ? `: ${nameOf(progress.label).name}` : ''}` : fresh ? line.text : `Building ${state.model?.name ?? ''}` });
+  else if (simulation?.running) stand({ busy: true, text: `Simulating, ${num(simulation.done * 100, 0)}%` });
   else if (film && !film.error && film.done < 1) stand({ busy: true, text: `Making the film, ${num(film.done * 100, 0)}%` });
   else {
     stand(fresh ? { text: line.text } : null);

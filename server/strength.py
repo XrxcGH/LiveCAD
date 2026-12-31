@@ -79,6 +79,17 @@ def surface(mesh):
     return points, triangles, faces, normals
 
 
+def picture(points, triangles, moved, smooth):
+    """The surface as it was solved: how many vertices and triangles, each vertex as x, y, z, von Mises, dx, dy, dz, then
+    the vertices of each triangle."""
+    used, triangles = np.unique(triangles, return_inverse=True)
+    stress = von_mises(smooth.vec.FV().NumPy().reshape(-1, 6)[used])
+    all_, space = moved.vec.FV().NumPy(), moved.space  # a component's first values are those at the vertices
+    shift = np.column_stack([all_[space.Range(k).start + used] for k in range(3)])
+    return (np.array([len(used), triangles.size // 3], "<u4").tobytes()
+            + np.column_stack([points[used], stress, shift]).astype("<f4").tobytes() + triangles.astype("<u4").tobytes())
+
+
 def edges_of(points, triangles, faces, normals, fixed):
     """Points on the rims of the fixed faces, and on sharp inside corners."""
     sides = {}
@@ -125,6 +136,17 @@ def highest_outside(values, points, rim, reach):
         if len(outside):
             return part[outside[0]]
     return order[0]
+
+
+def carried_to_rim(stress, where, rim, at, reach):
+    """The stress at sample `at` carried on to the fixed rim beside it, along the slope; itself when none is near."""
+    if not len(rim):
+        return float(stress[at])
+    to = rim[np.linalg.norm(rim - where[at], axis=1).argmin()] - where[at]
+    if np.linalg.norm(to) > 1.5 * reach:
+        return float(stress[at])
+    behind = np.linalg.norm(where - (where[at] - to), axis=1).argmin()
+    return float(stress[at] + max(stress[at] - stress[behind], 0))
 
 
 def von_mises(s):
@@ -194,9 +216,8 @@ def solve(mesh, space, study, count, fixed):
     return moved, six, reactions
 
 
-def meshed(shape, size):
-    # finer than netgen's default on curves, where stress gathers: one refinement fewer around a hole
-    mesh = ngs.Mesh(OCCGeometry(shape).GenerateMesh(maxh=size, curvaturesafety=3))
+def meshed(shape, size, curvature):
+    mesh = ngs.Mesh(OCCGeometry(shape).GenerateMesh(maxh=size, curvaturesafety=curvature))
     mesh.Curve(2)
     return mesh
 
@@ -210,6 +231,10 @@ def analyze(job):
         raise ValueError("Give E, yield, and density above 0, and nu between -1 and 0.5.")
     shape, count = read_shape(job["brep"])
     fixed = set(names(study["fixed"], count).split("|"))
+    if not study["loads"]:
+        raise ValueError("No loads: give the study at least one load.")
+    if any(f"f{n}" in fixed for item in study["loads"] for n in item.get("faces", [])):
+        raise ValueError("A load is on a fixed face, where the fixture takes it; load only faces that are not fixed.")
     volume = shape.solids[0].mass
     area = sum(f.mass for f in shape.faces)
     low, high = shape.bounding_box
@@ -218,17 +243,25 @@ def analyze(job):
     size = min(max(wall / 2, (volume / (0.118 * START)) ** (1 / 3)), diagonal / 10)
     reach = min(wall / 2, diagonal / 20)
     send({"progress": 0.05})
-    mesh = meshed(shape, size)
+    # A first mesh that follows many small curves takes minutes; the refinement below finds those that matter.
+    curvature = 1 if count < 60 else 0.5
+    mesh = meshed(shape, size, curvature)
     rule = ngs.IntegrationRule(points=NODES, weights=[1] * len(NODES))
     last, result, settled, notes = None, None, False, []
     for turn in range(8):
         space = ngs.VectorH1(mesh, order=2, dirichlet="|".join(sorted(fixed)))
+        for _ in range(6):    # only the first mesh can be too large; curves set its size more than maxh does
+            if result or space.ndof <= LIMIT:
+                break
+            size *= (space.ndof / LIMIT * 1.3) ** (1 / 3)
+            curvature /= 2
+            mesh = meshed(shape, size, curvature)
+            space = ngs.VectorH1(mesh, order=2, dirichlet="|".join(sorted(fixed)))
         if space.ndof > LIMIT:
             if result:
                 break
-            size *= (space.ndof / LIMIT * 1.3) ** (1 / 3)
-            mesh = meshed(shape, size)
-            space = ngs.VectorH1(mesh, order=2, dirichlet="|".join(sorted(fixed)))
+            raise ValueError(f"The part is too detailed to study: its coarsest mesh has {space.ndof:,} unknowns, "
+                             f"above {LIMIT:,}. Study a simpler form of it, with fewer small curves.")
         moved, six, reactions = solve(mesh, space, study, count, fixed)
         smooth = ngs.GridFunction(ngs.H1(mesh, order=1, dim=6))
         smooth.Set(six)
@@ -242,7 +275,8 @@ def analyze(job):
         peak = int(np.argmax(stress))
         deflection = float(np.linalg.norm(shift, axis=1).max())
         sharp = bool(near(where[[judged]], corner, reach / 2)[0])
-        result = dict(mesh=mesh, moved=moved, smooth=smooth, stress=float(stress[judged]),
+        hot = carried_to_rim(stress, where, rim, judged, reach)
+        result = dict(hot=hot, picture=picture(points, triangles, moved, smooth), stress=float(stress[judged]),
                       peak=float(stress[peak]), where=where[judged].tolist(), deflection=deflection,
                       reactions=reactions, elements=mesh.ne, sharp=sharp,
                       corner=bool(near(where[[peak]], corner, reach / 2)[0]),
@@ -278,51 +312,26 @@ def analyze(job):
                      "round the corner to get a true value.")
     if result["at_rim"] and result["peak"] > (1 + CHANGE) * result["stress"]:
         notes.append(f"The peak is at the rim of a fixed face, where it grows without end; "
-                     f"the judged stress is taken {reach:.2g} mm or more away.")
+                     f"the judged stress leaves that peak out.")
+    if not result["stress"] > 0:
+        raise ValueError("The loads leave the part without stress; check the loads and the faces they are on.")
+    # a clamped rim's own stress is left out above, so the slope beside it is carried to the rim
+    if result["hot"] > (1 + 1e-6) * result["stress"]:
+        result["stress"], result["peak"] = result["hot"], max(result["peak"], result["hot"])
+        notes.append(f"The stress rises toward a fixed face; it is judged as carried to the rim along its slope "
+                     f"from {reach:.2g} mm and more away.")
     notes.append("Buckling is not checked.")
 
-    asked = np.fromfile(job["points"], "<f4").reshape(-1, 3).astype(float)
-    field = sample(result, asked)
-    field.astype("<f4").tofile(job["field"])
+    with open(job["field"], "wb") as f:
+        f.write(result["picture"])
 
-    safety = min(study["yield"] / result["stress"], 1e6) if result["stress"] > 0 else 1e6
+    safety = min(study["yield"] / result["stress"], 1e6)
     limit = study.get("deflection")
     return {"safety": safety, "stress": result["stress"], "peak": result["peak"], "where": result["where"],
             "deflection": result["deflection"],
             "ok": bool(safety >= study["safety"] and (limit is None or result["deflection"] <= limit)),
             "elements": result["elements"], "seconds": round(time.monotonic() - began, 2),
             "reactions": result["reactions"], "notes": notes}
-
-
-def sample(result, asked):
-    """von Mises and displacement at each asked point. A point just off the mesh moves inward until it is in."""
-    mesh = result["mesh"]
-    field = np.zeros((len(asked), 4))
-    if not len(asked):
-        return field
-    found = mesh(asked[:, 0], asked[:, 1], asked[:, 2])
-    inside = found["nr"] >= 0
-    if inside.any():
-        field[inside, 0] = von_mises(np.asarray(result["smooth"](found[inside])))
-        field[inside, 1:] = np.asarray(result["moved"](found[inside]))
-    lost = np.flatnonzero(~inside)
-    if len(lost):
-        # shortcut: nearest element by brute force, slow when more than 100,000 points are off the curved mesh
-        points = np.array([v.point for v in mesh.vertices])
-        centers = points[[[v.nr for v in e.vertices] for e in mesh.Elements(ngs.VOL)]].mean(1)
-        toward = np.concatenate([centers[((asked[part, None, :] - centers[None]) ** 2).sum(2).argmin(1)]
-                                 for part in np.array_split(lost, len(lost) // 256 + 1)])
-        for share in (0.01, 0.05, 0.25, 1):          # 1 is the element's center, always inside or next to it
-            moved_in = asked[lost] + share * (toward - asked[lost])
-            found = mesh(moved_in[:, 0], moved_in[:, 1], moved_in[:, 2])
-            inside = found["nr"] >= 0
-            if inside.any():
-                field[lost[inside], 0] = von_mises(np.asarray(result["smooth"](found[inside])))
-                field[lost[inside], 1:] = np.asarray(result["moved"](found[inside]))
-            lost, toward = lost[~inside], toward[~inside]
-            if not len(lost):
-                break
-    return field
 
 
 def main():

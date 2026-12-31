@@ -3,7 +3,7 @@ import { $, el, say } from './ui.js';
 import { icon } from './icons.js';
 import { num, length, volume, words, inInches } from './units.js';
 import { app } from './store.js';
-import { shownName } from './refs.js';
+import { shownName, nameOf } from './refs.js';
 import { virtualList, rowIndex } from './vlist.js';
 
 // A 20 px drawing for icons.js: a clipboard in ink, and its tick for the accent.
@@ -12,10 +12,17 @@ export const checksIconAccent = 'M7 11.250l2.250 2.250 4-4.750';
 
 const FIRST = '#d9352c', SECOND = '#1a6fd1', ROW = 36;
 
+// Copies are counted; a group of different parts is not shown as copies of its first.
+export function names(refs) {
+  const first = shownName(refs[0]);
+  if (refs.length === 1) return first;
+  return refs.every(r => nameOf(r).name === nameOf(refs[0]).name) ? `${first} × ${num(refs.length)}` : `${first} and ${num(refs.length - 1)} more`;
+}
+
 // What there is to show, as groups of entries, the most serious first.
 function found(checks) {
   const { overlaps = [], loose = [], motion = [], making = [], strength = [] } = checks ?? {};
-  const name = ref => shownName(ref), names = refs => `${name(refs[0])}${refs.length > 1 ? ` × ${num(refs.length)}` : ''}`;
+  const name = ref => shownName(ref);
   const paint = (refs, color) => Object.fromEntries(refs.map(r => [r, color]));
   const overlap = o => {
     const pairs = o.pairs?.length ? o.pairs : [[o.a, o.b]], a = pairs.map(p => p[0]), b = pairs.map(p => p[1]);
@@ -81,9 +88,13 @@ function release() {
     if (app.view.stress) app.update({ stress: null });
     return;
   }
-  const { before, set } = lit;
+  const { before, set, build } = lit;
   lit = null;
-  app.update(Object.fromEntries(KEYS.filter(k => JSON.stringify(app.view[k]) === JSON.stringify(set[k])).map(k => [k, before[k]])));
+  // After a build the server has dropped what is gone from the view: what is left of ours is still ours.
+  const pruned = (now, was) => app.state.build.shown !== build && !!now && typeof now === 'object'
+    && (Array.isArray(now) ? now.every(x => was.includes(x)) : Object.entries(now).every(([k, v]) => was[k] === v));
+  const ours = k => JSON.stringify(app.view[k]) === JSON.stringify(set[k]) || pruned(app.view[k], set[k]);
+  app.update(Object.fromEntries(KEYS.filter(ours).map(k => [k, before[k]])));
   app.go(before.camera, null);
 }
 
@@ -104,7 +115,7 @@ function light(entry) {
     pose: entry.pose ?? {},  // the other checks are of the model as built
     stress: entry.stress ?? null,
   };
-  lit = { key: entry.key, before, set };
+  lit = { key: entry.key, before, set, build: app.state.build.shown };
   app.update({ ...set });
   app.fit(parts);
 }
@@ -135,6 +146,9 @@ export function checksPanel(host) {
     row.id = `check-${i}`;
     row.className = `check-row ${item.kind}${entry?.bad ? ' bad' : ''}${entry && isLit(entry) ? ' sel' : ''}${i === cursor ? ' active' : ''}`;
     row.setAttribute('role', 'option');
+    // Only the rows in view are in the page, so each says where it stands.
+    row.setAttribute('aria-setsize', rows.length);
+    row.setAttribute('aria-posinset', i + 1);
     row.setAttribute('aria-selected', !!entry && isLit(entry));
     row.setAttribute('aria-disabled', item.kind === 'group');
     row.removeAttribute('aria-expanded');
@@ -173,6 +187,7 @@ export function checksPanel(host) {
     if (isLit(item.entry)) release();
     else light(item.entry);
     paint();
+    list.reveal(cursor);  // the details that open take room from the list
   }
   scroller.onclick = e => activate(rowIndex(e));
   scroller.onkeydown = e => {

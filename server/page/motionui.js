@@ -2,17 +2,16 @@
 import { el, button, iconButton, setIcon } from './ui.js';
 import { num, length, words, lengthField, fromLength } from './units.js';
 import { app } from './store.js';
-import { isPosed, valueOf } from './joints.js';
+import { isPosed, limitsOf, valueOf } from './joints.js';
+import { leave, pause, play as playRun, player, seek } from './simulation.js';
 
 const shown = (joint, value) => joint.kind === 'hinge' ? `${num(value, 1)}°` : words(length(value));
 const field = (joint, value) => joint.kind === 'hinge' ? Number(value.toFixed(2)) : lengthField(value);
 
-// How far its slider goes. Without limits: half a turn to each side, or the size of the model.
+// How far its slider goes. A slide without limits gets the size of the model.
 function rangeOf(joint) {
-  if (joint.limits) return joint.limits;
-  if (joint.kind === 'hinge') return [-180, 180];
-  const { box } = app.viewer.model, reach = Math.ceil(box.min.distanceTo(box.max));
-  return [-reach, reach];
+  const { box } = app.viewer.model;
+  return limitsOf(joint, Math.ceil(box.min.distanceTo(box.max)));
 }
 
 let playing = null;
@@ -40,15 +39,46 @@ function play(name, joint, changed) {
   playing = { name, stop, frame: requestAnimationFrame(step) };
 }
 
+// The last simulation: its time, which can be dragged, and what each motor did.
+function simulation() {
+  const clock = el('span', { className: 'quiet clock' }), run = iconButton('play', 'Play the simulation', () => {
+    playing?.stop();
+    if (player.playing) pause(); else playRun();
+  });
+  const time = el('input', { type: 'range', min: 0, step: 'any', 'aria-label': 'Time of the simulation', oninput: () => { playing?.stop(); seek(Number(time.value)); } });
+  const facts = el('div', { className: 'run-facts' });
+  const section = el('div', { className: 'joint', role: 'group', 'aria-label': 'Simulation' }, el('b', { textContent: 'Simulation' }), clock, run, time, facts);
+  let told = null;
+  function syncRun() {
+    section.hidden = !player.run;
+    if (!player.run) return;
+    const { id, seconds } = player.run, now = `${num(player.time, 1)} of ${num(seconds, 1)} s`;
+    time.max = seconds;
+    time.value = player.time;
+    time.setAttribute('aria-valuetext', now);
+    clock.textContent = now;
+    if (run.dataset.on !== String(player.playing)) { run.dataset.on = player.playing; setIcon(run, player.playing ? 'pause' : 'play'); }
+    const { joints } = app.viewer.model, summary = app.state.simulation?.summary;
+    if (told === id || !summary) return;
+    told = id;
+    facts.replaceChildren(...Object.entries(summary.joints).filter(([, j]) => j.torque ?? j.drive).map(([name, j]) => el('div', { className: 'joint-ends' },
+      el('span', { textContent: name }), el('span', { textContent: `${num((j.torque ?? j.drive)[0], 1)} ${joints.get(name)?.kind === 'slide' ? 'N' : 'N·m'}${j.torque ? `, ${num(j.stall * 100, 0)}% of stall` : ''}` }))),
+      ...(summary.notes ?? []).map(note => el('p', { className: 'quiet', textContent: note })));
+  }
+  return { section, syncRun };
+}
+
 export function motionPanel(host) {
-  const reset = button('Put all back', () => { playing?.stop(); app.update({ pose: {} }); });
+  const reset = button('Put all back', () => { playing?.stop(); leave(); app.update({ pose: {} }); });
   const list = el('div', { className: 'joints' }), none = el('p', { className: 'joints-none', textContent: 'Nothing in this model moves. Ask Claude to add a hinge or a slide.' });
-  host.append(none, list, el('div', { className: 'buttons' }, reset));
+  const { section, syncRun } = simulation();
+  host.append(section, none, list, el('div', { className: 'buttons' }, reset));
   let built = null, rows = [];
 
   function row(name, joint, followers) {
     const [low, high] = rangeOf(joint), set = value => {
       playing?.stop();
+      leave();
       app.update({ pose: { ...app.view.pose, [name]: Math.min(high, Math.max(low, value)) } });
     };
     const slider = el('input', { type: 'range', min: low, max: high, step: 'any', 'aria-label': name, oninput: () => set(Number(slider.value)) });
@@ -62,6 +92,7 @@ export function motionPanel(host) {
     const run = iconButton('play', `Play ${name}`, () => {
       const same = playing?.name === name;
       playing?.stop();
+      leave();
       if (!same) play(name, joint, () => list.isConnected && (sync(), true));
     });
     const follows = followers.map(([other, j]) => ({ other, joint: j, text: el('span') }));
@@ -73,7 +104,7 @@ export function motionPanel(host) {
   }
 
   function sync() {
-    const { joints } = app.viewer.model, { pose } = app.view;
+    const { joints } = app.viewer.model, { pose } = app.viewer.placed ?? app.view;
     for (const { name, joint, slider, value, run, follows } of rows) {
       const now = valueOf(joints, name, pose), on = playing?.name === name;
       slider.value = now;
@@ -84,9 +115,15 @@ export function motionPanel(host) {
       run.disabled = !!app.past || (!joint.limits && joint.kind === 'slide');
       for (const f of follows) f.text.textContent = shown(f.joint, valueOf(joints, f.other, pose));
     }
-    reset.disabled = !isPosed(pose) || !!app.past;
   }
 
+  const all = () => {
+    syncRun();
+    if (rows.length) sync();
+    reset.parentElement.hidden = !rows.length && !player.run;
+    reset.disabled = !app.viewer.placed && !isPosed(app.view.pose) || !!app.past;
+  };
+  player.changed = () => { if (section.isConnected) all(); };
   return () => {
     const joints = app.viewer.model?.joints ?? new Map(), key = JSON.stringify([[...joints], length(0)[1]]);
     if (key !== built) {
@@ -97,8 +134,7 @@ export function motionPanel(host) {
       const leaderOf = name => joints.get(name).follows ? leaderOf(joints.get(name).follows[0]) : name;
       rows = leads.map(([name, joint]) => row(name, joint, [...joints].filter(([other, j]) => j.follows && leaderOf(other) === name)));
       none.hidden = rows.length > 0;
-      reset.parentElement.hidden = !rows.length;
     }
-    if (rows.length) sync();
+    all();
   };
 }

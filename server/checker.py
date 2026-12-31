@@ -6,7 +6,7 @@ import queue
 import threading
 import time
 
-from checks import Bad
+from checks import Bad, need
 from pool import Worker
 
 SLICE = 3  # seconds a check holds a worker, so that a question soon gets its turn
@@ -18,6 +18,8 @@ def placed(point, matrix):
     m = matrix or [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
     return [sum(m[4 * k + i] * v for k, v in enumerate([*point, 1])) for i in range(3)]
 
+SETTINGS = {"paper": lambda v: v in ("mm", "inch"), "projection": lambda v: v in ("third", "first"),
+            **{key: lambda v: type(v) is str for key in ("tolerance", "finish", "drawn_by")}}
 
 class Checker:
     """The part of the app that checks."""
@@ -78,7 +80,8 @@ class Checker:
 
     def troubles(self):
         c = self.checks
-        return (sum(o["kind"] == "overlap" for o in c["overlaps"]) + len(c["loose"]) + len(c["motion"]) + len(c["making"])
+        return (sum(o["kind"] == "overlap" for o in c["overlaps"]) + len(c["loose"]) + len(c["motion"])
+                + sum(len(m["findings"]) for m in c["making"])
                 + sum(not s["ok"] for s in c["strength"]))
 
     def fit_and_making(self, number_, start):
@@ -109,14 +112,20 @@ class Checker:
                 return
 
     def shop(self):
-        """Your own limits, from shop.json beside the model: {"laser": {"max_thickness": 10}}."""
+        """The person's own limits and drawing settings, from shop.json beside the model: {"laser": {"max_thickness": 10},
+        "drawing": {"paper": "inch"}}."""
         try:
             with open(os.path.join(os.path.dirname(self.shown_path), "shop.json"), "rb") as f:
                 limits = json.load(f)
         except FileNotFoundError:
             return {}
-        if not isinstance(limits, dict) or not all(isinstance(v, dict) for v in limits.values()):
-            raise ValueError("shop.json must name processes, each with its limits")
+        except ValueError as e:
+            raise Bad(f"shop.json is not JSON: {e}")
+        need(isinstance(limits, dict) and all(isinstance(v, dict) for v in limits.values()),
+             "shop.json must name processes, each with its limits")
+        settings = limits.get("drawing", {})
+        need(all(k in SETTINGS and SETTINGS[k](v) for k, v in settings.items()),
+             "drawing in shop.json takes paper (mm or inch), projection (third or first), and the texts tolerance, finish, and drawn_by")
         return limits
 
     def studies(self, number_):
@@ -127,14 +136,15 @@ class Checker:
             different = {}
             for ref, part in self.parts.items():
                 if part.get("study"):
-                    key = hashlib.md5(json.dumps([part["mesh"], part["study"]], sort_keys=True).encode()).hexdigest()
-                    different.setdefault(key, []).append(ref)
+                    key = hashlib.md5(json.dumps([part["mesh"], part["study"], "surface"], sort_keys=True).encode()).hexdigest()
+                    other = self.part_looks.get(ref, {}).get("material")
+                    different.setdefault((key, other if other != part["material"] else None), []).append(ref)
         if not different:
             return
         folder, solver = self.data / "fields", None
         folder.mkdir(exist_ok=True)
         try:
-            for n, (key, refs) in enumerate(different.items()):
+            for n, ((key, other), refs) in enumerate(different.items()):
                 part, answer = self.parts[refs[0]], folder / f"{key}.json"
                 with self.cond:
                     if not self.current_build(number_):
@@ -153,6 +163,10 @@ class Checker:
                     if not self.current_build(number_):
                         return
                     study = part["study"]
+                    if other:
+                        found["ok"] = False
+                        found["notes"] = [f"The window shows {other}, and this was solved for {part['material'] or 'the material in the script'}. "
+                                          "Set the material in the script.", *found["notes"]]
                     if found["where"]:
                         found["where"] = placed(found["where"], part["matrix"])
                     self.checks["strength"] = [*self.checks["strength"], {
@@ -167,15 +181,8 @@ class Checker:
                 old.unlink(missing_ok=True)
 
     def solve(self, solver, part, field, answer):
-        points, mesh = field.with_suffix(".points"), self.data / "mesh" / part["mesh"]
-        with open(mesh, "rb") as f:
-            size = int.from_bytes(f.read(4), "little")
-            count = json.loads(f.read(size))["positions"]
-            points.write_bytes(f.read(4 * count))
-        try:
-            reply = solver.ask({"brep": f"{mesh}.brep", "study": part["study"], "points": str(points), "field": str(field)}, 300)
-        finally:
-            points.unlink(missing_ok=True)
+        mesh = self.data / "mesh" / part["mesh"]
+        reply = solver.ask({"brep": f"{mesh}.brep", "study": part["study"], "field": str(field)}, 300)
         if reply is None or "fatal" in reply:
             raise Bad(f"the strength solver stopped: {solver.why[-500:]}")
         if "error" in reply:  # this study cannot be solved as it is

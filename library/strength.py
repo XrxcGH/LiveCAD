@@ -56,7 +56,8 @@ def torque(faces, nmm, axis):
     """A torque in N mm about axis, an Axis or (point, direction), right-hand rule.
 
     The force on the faces runs around the axis and grows with the distance from it, so faces away from the
-    axis are pushed like a crank.
+    axis are pushed like a crank. On the bare end of a thin tube that bends the walls: join the plate or hub
+    that brings the torque to the part, and put the torque on that.
     """
     point, direction = (axis.position, axis.direction) if hasattr(axis, "direction") else axis
     return {"faces": faces, "torque": nmm, "axis": (tuple(point), tuple(direction))}
@@ -77,6 +78,11 @@ def properties(material):
         return {k: float(given[k]) for k in ("E", "nu", "yield", "density")}
     if not material:
         raise ValueError("Set part.material to a material name, or pass material=dict(E=, nu=, yield_=, density=).")
+    if not isinstance(material, str):    # part.material = "ASA" reads back as a material, not a name
+        try:
+            material = bd_materials.canonical_name(material)
+        except (TypeError, ValueError):
+            pass    # the script's own material, not in the catalog
     if isinstance(material, str):
         key = material.lower().removesuffix("_generic")
         if key in PRINTED:
@@ -89,9 +95,10 @@ def properties(material):
 
     def value(name, pick):
         x = getattr(material, name, None)
-        if x is None:
+        got = pick(x.min, x.max) if hasattr(x, "min") else x
+        if got is None or got != got:    # the catalog holds NaN where it has no value
             raise ValueError(f"bd_materials has no {name} for this material; pass material=dict(...) instead.")
-        return pick(x.min, x.max) if hasattr(x, "min") else x
+        return got
 
     def middle(a, b):
         return (a + b) / 2
@@ -106,6 +113,8 @@ def study(part, fixed, loads, safety=2, deflection=None, material=None):
     Vectors are given as the part stands now. They are kept in the part's own frame, so the study still holds
     after the part is moved or turned. A boolean makes a new part without a study.
     """
+    if part.children:
+        raise ValueError("This is an assembly; study one solid at a time.")
     faces = IndexedMap_TopoDS_Shape_TopTools_ShapeMapHasher()
     TopExp.MapShapes_s(part.wrapped, TopAbs_FACE, faces)
     back = part.wrapped.Location().Transformation().Inverted()
@@ -190,7 +199,7 @@ def solve(part):
     if not getattr(part, "study", None):
         raise ValueError("Call study(part, fixed, loads) on this part first.")
     with tempfile.TemporaryDirectory() as folder:
-        brep, points, field = (os.path.join(folder, n) for n in ("part.brep", "points", "field"))
+        brep, field = (os.path.join(folder, n) for n in ("part.brep", "field"))
         BRepTools.Write_s(part.wrapped.Located(TopLoc_Location()), brep, False, False,
                           TopTools_FormatVersion.TopTools_FormatVersion_CURRENT)
         keep = os.environ.get("LIVE_CAD_KEEP")
@@ -200,8 +209,7 @@ def solve(part):
             kept = Path(keep) / f"strength-{digest[:32]}.json"
             if kept.is_file():
                 return SimpleNamespace(**json.loads(kept.read_text("utf-8")))
-        Path(points).write_bytes(b"")
-        answer = solver().ask({"brep": brep, "study": part.study, "points": points, "field": field})
+        answer = solver().ask({"brep": brep, "study": part.study, "field": field})
     if keep:
         os.makedirs(keep, exist_ok=True)
         kept.write_text(json.dumps(answer), "utf-8")

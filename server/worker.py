@@ -31,7 +31,7 @@ from cad_check import check
 from cad_materials import catalog
 from cad_memory import memory
 from cad_mesh import HEADERS, Placer, hex_color, write
-from cad_query import diff, export, measure, run
+from cad_query import Build, diff, export, measure, nested, run
 from cad_script import SHOWN, Empty, captured, collect, described, imported, new_project, parts_of, run_script
 
 
@@ -149,6 +149,26 @@ def send(message):
     PROTO.flush()
 
 
+# What many scripts load at their first use, slowest first: with it loaded, a first build waits some seconds less.
+SOON = ["scipy.spatial", "bd_warehouse.gear", "bd_warehouse.bearing", "bd_warehouse.pipe", "bd_warehouse.sprocket"]
+
+
+def next_job(jobs):
+    """The next job. While there is none, load what many scripts need."""
+    while SOON:
+        try:
+            return jobs.get(timeout=0.5)
+        except queue.Empty:
+            importlib.import_module(SOON.pop(0))
+    return jobs.get()
+
+
+def weighed(job):
+    from cad_bodies import bodies  # few models are simulated
+    bodies(Build(job["data"], job["build"]), job["out"], job["densities"])
+    return {}
+
+
 def main():
     jobs = queue.Queue()
 
@@ -163,13 +183,13 @@ def main():
             stream.reconfigure(line_buffering=True, errors="replace")
     sys.dont_write_bytecode = True  # leave no __pycache__ in the user's folder
     clean = Clean()
-    handlers = {"build": build, "measure": measure, "run": run, "export": export, "diff": diff,
-                "check": check,
+    handlers = {"build": build, "measure": measure, "run": run, "export": export, "nest": nested, "diff": diff,
+                "check": check, "bodies": weighed,
                 "materials": lambda job: {"materials": catalog()}}
     builds = 0
     send({"ready": os.getpid()})
     while True:
-        job = jobs.get()
+        job = next_job(jobs)
         try:
             reply = handlers[job["job"]](job)
         except Exception as e:

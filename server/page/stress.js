@@ -31,27 +31,21 @@ export async function showStress(viewer, part, field, scale) {
   if (mine !== ticket) return;
   const parts = [part].flat().map(p => viewer.model?.byRef.get(p.ref ?? p)).filter(Boolean);
   if (!parts.length) throw new Error('That part is not in the model now.');
-  const { mesh } = parts[0], count = mesh.positions.length / 3;
-  if (buffer.byteLength !== count * 16) throw new Error('This stress result is for another shape. Run the checks again.');
-  const data = new Float32Array(buffer);
-
-  // Displacements are in the mesh's own coordinates, as its corners are.
-  const d = new THREE.Vector3();
-  const moved = new Float32Array(count * 3), stress = new Float32Array(count);
-  let highest = 0, bend = 0;
+  const { mesh } = parts[0];
+  // The surface as it was solved, in the part's own coordinates: the display mesh has no corners inside a flat face.
+  const [count, sides] = new Uint32Array(buffer, 0, 2), data = new Float32Array(buffer, 8, count * 7);
+  const home = new Float32Array(count * 3), moved = new Float32Array(count * 3), stress = new Float32Array(count);
   for (let i = 0; i < count; i++) {
-    stress[i] = data[i * 4] || 0;
-    d.fromArray(data, i * 4 + 1);
-    highest = Math.max(highest, stress[i]);
-    bend = Math.max(bend, d.length() || 0);
-    d.toArray(moved, i * 3);
+    home.set(data.subarray(i * 7, i * 7 + 3), i * 3);
+    stress[i] = data[i * 7 + 3];
+    moved.set(data.subarray(i * 7 + 4, i * 7 + 7), i * 3);
   }
-  const factor = scale ?? exaggeration(mesh.across, bend);
+  const factor = scale ?? exaggeration(mesh.across, field.deflection);
 
   const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(mesh.positions.slice(), 3));
+  geometry.setAttribute('position', new THREE.BufferAttribute(home.slice(), 3));
   geometry.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2).fill(0.5), 2));
-  geometry.setIndex(new THREE.BufferAttribute(mesh.index, 1));
+  geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(buffer, 8 + count * 28, sides * 3), 1));
   const texels = new Uint8Array(256 * 4);
   for (let i = 0; i < 256; i++) texels.set([...colorAt(i / 255), 255], i * 4);
   const map = new THREE.DataTexture(texels, 256, 1);
@@ -70,7 +64,7 @@ export async function showStress(viewer, part, field, scale) {
 
   function shape(times) {
     const position = geometry.getAttribute('position');
-    for (let i = 0; i < count * 3; i++) position.array[i] = mesh.positions[i] + moved[i] * times;
+    for (let i = 0; i < count * 3; i++) position.array[i] = home[i] + moved[i] * times;
     position.needsUpdate = true;
     geometry.computeBoundingSphere();
     const outline = new THREE.EdgesGeometry(geometry, 30);
@@ -113,10 +107,12 @@ export async function showStress(viewer, part, field, scale) {
       o.matrixWorldNeedsUpdate = true;
       o.visible = !real.hidden.includes(at.ref);
     }
-    viewer.request();
+    // Drawn here instead of in the batches, but still there to click, select, and fit.
+    for (const ref of shown) now.get(ref).visible = !real.hidden.includes(ref);
+    viewer.overlay();
   };
 
-  const legend = makeLegend(field, highest, bend, factor, color, times => shape(times));
+  const legend = makeLegend(field, factor, color, times => shape(times));
   // viewer.helpers is emptied by the origin and planes, so this hangs on the scene itself.
   viewer.helpers.parent.add(group);
   shape(factor);
@@ -139,7 +135,9 @@ export function clearStress(viewer) {
   viewer.request();
 }
 
-function makeLegend(entry, highest, bend, factor, color, shape) {
+function makeLegend(entry, factor, color, shape) {
+  // As the finding states it: at the rim of a fixed face the picture can show more, which does not count.
+  const highest = entry.stress;
   const full = Math.max(entry.yield || 0, highest) || 1;
   const ramp = el('canvas', { width: 14, height: 160, className: 'stress-ramp', 'aria-hidden': 'true' }), ticks = el('ol', { className: 'stress-ticks' });
   const draw = top => {
@@ -169,9 +167,9 @@ function makeLegend(entry, highest, bend, factor, color, shape) {
     fact('Safety factor', `${num(entry.safety, 1)}${entry.needs ? `, needs ${num(entry.needs, 1)}` : ''}`),
     fact('Highest', `${num(highest, 1)} MPa`),
     fact('Yield', `${num(entry.yield, 1)} MPa`),
-    fact('Bends', words(length(entry.deflection ?? bend))),
+    fact('Bends', words(length(entry.deflection))),
     ...highest > 0 && highest < entry.yield ? [check('Colors up to the highest', false, narrow => draw(narrow ? highest : full))] : [],
-    ...factor ? [check(factor === 1 ? 'Show bent shape' : `Bent ${num(factor)}× for show`, true, bent => shape(bent ? factor : 0))] : []);
+    check(factor === 1 ? 'Show bent shape' : `Bent ${num(factor)}× for show`, factor > 0, bent => shape(bent ? factor || 1 : 0)));
   draw(full);
   document.getElementById('stage').append(node);
   return node;

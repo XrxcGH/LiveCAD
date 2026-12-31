@@ -102,6 +102,7 @@ def joints_of(nodes):
 SAMPLES = 72  # poses at which boxes are compared; between them they are widened by how far a part can get
 MOVE = 1.0  # mm: parts in contact are looked at again after this much motion
 LOOKS = 120  # at most for one pair in contact
+BLIND = 9  # looks, after one that found the pair this near, in which the gap is not measured
 FAR = 20.0  # mm: gaps are measured up to here
 LAST = {}  # (folder, build) -> the pairs to look at
 
@@ -109,8 +110,9 @@ LAST = {}  # (folder, build) -> the pairs to look at
 class Pair:
     """Two parts that move against each other when one joint moves."""
 
-    def __init__(self, joint, x, y, speed, spans, places):
+    def __init__(self, joint, x, y, speed, spans, places, own):
         self.joint, self.x, self.y, self.speed, self.spans, self.places = joint, x, y, speed, spans, places
+        self.own = own  # the joints that move x and not y, and those that move y and not x
 
     def between(self, value):
         """Where y is from x."""
@@ -189,20 +191,103 @@ def pairs_of(build, joints):
                 if b != a + 1:
                     spans.append((max(limits[0], values[first] - spread / 2), min(limits[1], values[a] + spread / 2)))
                     first = b
+            own = [[joints.all[s] for s, _ in moving[body[n]] if s not in shared] for n in (i, j)]
             place = lambda n, name=name: lambda value: (joints.matrix(body[n], {name: value}) if body[n] else np.eye(4)) @ homes[n]
-            found.append(Pair(name, refs[i], refs[j], speed, spans, (place(i), place(j))))
+            found.append(Pair(name, refs[i], refs[j], speed, spans, (place(i), place(j)), own))
     return found
+
+
+CELLS = 600
+
+
+def around(build, ref, point, axis, uneven=False):
+    """[least radius, most, least height, most] of each triangle of a part around an axis.
+
+    With `uneven`, only of the triangles that a turn about the axis takes elsewhere: not those of surfaces of
+    revolution about it, whose normals all meet the axis.
+    """
+    part, one, home = build.parts[ref], solid(build, ref), np.eye(4)
+    if part["matrix"]:
+        home = np.reshape(part["matrix"], (4, 4)).T
+    across = np.linalg.svd(axis[None])[2][1:]  # two directions square to it
+    points = one.points @ home[:3, :3].T + home[:3, 3] - point
+    height, flat = points @ axis, points @ across.T
+    radius = np.linalg.norm(flat, axis=1)
+    corners, keep = one.index.reshape(-1, 3), np.ones(len(one.index) // 3, bool)
+    for f in build.header(ref)["faces"] if uneven else []:
+        used = one.index[f["start"]:f["start"] + f["count"]]
+        if not len(used):
+            continue
+        even = np.abs(np.cross(one.normals[used] @ home[:3, :3].T, points[used]) @ axis).max() < 1e-3
+        keep[f["start"] // 3:(f["start"] + f["count"]) // 3] = not even
+    corners = corners[keep]
+    if not len(corners):
+        return np.zeros((0, 4))
+    p, r, h = flat[corners], radius[corners], height[corners]
+    along = np.roll(p, -1, axis=1) - p
+    t = np.clip(-(p * along).sum(2) / np.maximum((along * along).sum(2), 1e-12), 0, 1)
+    least = np.linalg.norm(p + t[..., None] * along, axis=2).min(1)
+    side = p[..., 0] * along[..., 1] - p[..., 1] * along[..., 0]
+    least[(side > 0).all(1) | (side < 0).all(1)] = 0  # the axis goes through it
+    return np.stack([least, r.max(1), h.min(1), h.max(1)], axis=1)
+
+
+def harmless(build, pair):
+    """Can this turn change nothing, whatever the angle? Then no pose has to be looked at.
+
+    When one part turns about an axis, how much the two share can only change at a radius and height that uneven
+    surfaces of both reach. When both turn, about parallel axes, they stay apart if their radii never add up to the distance.
+    """
+    first, second = pair.own
+    if len(first) > 1 or len(second) > 1 or any(j["kind"] != "hinge" for j in first + second):
+        return False
+    margin = TOUCH + solid(build, pair.x).dev + solid(build, pair.y).dev
+    hinge = (first or second)[0]
+    point, axis = np.array(hinge["point"], float), np.array(hinge["direction"], float)
+    if first and second:
+        other = np.array(second[0]["point"], float)
+        if abs(axis @ second[0]["direction"]) < 1 - 1e-9:
+            return False
+        between = other - point
+        x, y = around(build, pair.x, point, axis), around(build, pair.y, other, axis)
+        y[:, 2:] += between @ axis
+        low, high = max(x[:, 2].min(), y[:, 2].min()) - margin, min(x[:, 3].max(), y[:, 3].max()) + margin
+        distance = np.linalg.norm(between - axis * (between @ axis))
+        step = (high - low) / CELLS
+        for h in np.arange(low, high, step) if step > 0 else []:
+            reach = [t[(t[:, 2] < h + step + margin) & (t[:, 3] > h), 1].max(initial=-math.inf) for t in (x, y)]
+            if sum(reach) + margin > distance:
+                return False
+        return True
+    x, y = around(build, pair.x, point, axis, True), around(build, pair.y, point, axis, True)
+    if not len(x) or not len(y):
+        return True
+    x += np.array([-1, 1, -1, 1]) * margin
+    low = np.maximum(x[:, [0, 2]].min(0), y[:, [0, 2]].min(0))
+    high = np.minimum(x[:, [1, 3]].max(0), y[:, [1, 3]].max(0))
+    if (high <= low).any():
+        return True
+    step, reached = (high - low) / CELLS, []
+    for spans in (x, y):
+        a = np.clip(np.floor((spans[:, [0, 2]] - low) / step), 0, CELLS).astype(int)
+        b = np.clip(np.floor((spans[:, [1, 3]] - low) / step) + 1, 0, CELLS).astype(int)
+        count = np.zeros((CELLS + 1, CELLS + 1), int)
+        for i, j, sign in ((a, a, 1), (b, a, -1), (a, b, -1), (b, b, 1)):
+            np.add.at(count, (i[:, 0], j[:, 1]), sign)
+        reached.append(count.cumsum(0).cumsum(1)[:-1, :-1] > 0)
+    return not (reached[0] & reached[1]).any()
 
 
 def collide(build, pair):
     """[from, to, worst value, volume there] where the two cut into each other, or None."""
     a, b = solid(build, pair.x), solid(build, pair.y)
-    if a.manifold is None or b.manifold is None:
+    if a.manifold is None or b.manifold is None or harmless(build, pair):
         return None
 
-    def cut(value):
+    def cut(value, far=FAR):
+        """(gap, common volume). With `far` 0 the gap, which takes ten times as long, is not measured."""
         moved_b = b.manifold.transform(pair.between(value)[:3])
-        gap = a.manifold.min_gap(moved_b, FAR)
+        gap = far and a.manifold.min_gap(moved_b, far)
         if gap > TOUCH + a.dev + b.dev:
             return gap, 0.0
         common = a.manifold ^ moved_b
@@ -213,9 +298,16 @@ def collide(build, pair):
     hits = []
     for low, high in pair.spans:
         least = max(MOVE / pair.speed, (high - low) / LOOKS)
-        value = low
+        value, near = low, 2 * least * pair.speed + a.dev + b.dev
+        far, blind = near, 0
         while True:
-            gap, volume = cut(value)
+            # Looking far takes long between fine meshes, and only pays when there is nothing near.
+            gap, volume = cut(value, 0 if blind else far)
+            if blind:
+                blind -= 1
+            else:
+                far = min(FAR, 2 * far) if gap >= far else max(near, 1.5 * gap)
+                blind = BLIND if gap - a.dev - b.dev <= least * pair.speed else 0
             if volume:
                 hits.append((value, volume))
             if value >= high:

@@ -199,7 +199,7 @@ export function noteDialog(at) {
   });
 }
 
-const FORMATS = [['step', 'STEP, exact shapes'], ['stl', 'STL, for printing'], ['3mf', '3MF, with colors'], ['glb', 'GLB, for the web'], ['dxf', 'DXF, flat patterns'], ['csv', 'CSV, cut list']];
+const FORMATS = [['step', 'STEP, exact shapes'], ['stl', 'STL, for printing'], ['3mf', '3MF, with colors'], ['glb', 'GLB, for the web'], ['pdf', 'PDF, engineering drawings'], ['dxf', 'DXF, flat patterns'], ['csv', 'CSV, cut list']];
 let format = 'step';
 export function exportDialog(refs) {
   const all = app.viewer.model?.parts.length ?? 0;
@@ -209,17 +209,38 @@ export function exportDialog(refs) {
   const what = el('select', { 'aria-label': 'What to export' }, el('option', { value: 'all', textContent: `The whole model (${num(all)})` }),
     ...refs.length ? [el('option', { value: 'some', textContent: `The selection (${named(refs)})` })] : []);
   what.value = refs.length ? 'some' : 'all';
-  const each = el('input', { type: 'checkbox' });
-  const go = button('Export', () => {
+  let wanted = false;
+  const each = el('input', { type: 'checkbox', onchange: () => { wanted = each.checked; } });
+  // A cut list is one file; a DXF file holds one part, so different parts take a file each.
+  const fit = () => {
+    const chosen = what.value === 'some' ? partRefs(refs) : [];
+    const shapes = new Set(app.viewer.model.parts.filter(p => !chosen.length || chosen.some(r => p.ref === r || p.ref.startsWith(`${r}/`))).map(p => p.mesh.hash));
+    const csv = kind.value === 'csv', forced = kind.value === 'dxf' && shapes.size > 1;
+    each.disabled = csv || forced;
+    each.checked = !csv && (forced || wanted);
+  };
+  kind.onchange = what.onchange = fit;
+  fit();
+  const go = button('Export', async () => {
     format = kind.value;
     const chosen = what.value === 'some' ? refs : [];
-    const link = el('a', { href: downloadUrl('export', [['format', format], ...each.checked ? [['each', '1']] : [], ...chosen.map(r => ['ref', r])]), download: '' });
-    document.body.append(link);
-    link.click();
-    link.remove();
+    const url = downloadUrl('export', [['format', format], ...each.checked ? [['each', '1']] : [], ...chosen.map(r => ['ref', r])]);
     closeDialog(true);
     changed();
     say('Preparing the file. It goes to your downloads.');
+    // Fetched first, so that a refusal is shown instead of a download that never arrives.
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `Request failed (${res.status})`);
+      const name = /filename="(.*)"/.exec(res.headers.get('Content-Disposition'))?.[1] ?? `model.${format}`;
+      const link = el('a', { href: URL.createObjectURL(await res.blob()), download: name });
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+    } catch (error) {
+      say(`Could not export: ${error.message}`, 8000);
+    }
   }, { className: 'primary' });
   openDialog({
     id: 'export', title: 'Export', closeOnly: true, focus: kind,

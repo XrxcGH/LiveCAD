@@ -12,6 +12,7 @@ from bd_warehouse.retaining_ring import ExternalSnapRing, RetainingRingGroove
 from bd_warehouse.shaft_key import ShaftKey
 from build123d import *
 from build123d import SkipClean
+from motion import hinge
 
 MODULE_1, PINION_1, GEAR_1, WIDTH_1 = 1, 18, 60, 8     # teeth, and the face width of the large gear
 MODULE_2, PINION_2, GEAR_2, WIDTH_2 = 1.5, 18, 54, 12
@@ -54,8 +55,8 @@ HARD_ALUMINUM = bd_materials.factory("alu_g7075_t6")(finish=anodize("#7c8288"))
 BLACK_STEEL = bd_materials.factory("alloy_steel")(finish=black_oxide())
 
 
-def named(shape, label, material):
-    shape.label, shape.material = label, bd_materials.resolve(material)
+def named(shape, label, material, process=None):
+    shape.label, shape.material, shape.process = label, bd_materials.resolve(material), process
     return shape
 
 
@@ -102,14 +103,14 @@ def plate(label, outline, outside, inward, motor_pad, motor_holes):
         body += Pos(p) * rod(bearing.outer_diameter + 2 * RIM, at(PLATE), at(back))
         cuts += [Pos(p) * rod(bearing.outer_diameter, at(0), at(bearing.thickness)),
                  Pos(p) * rod(bearing.bearing_dict["Da"], at(0), at(back))]
-    return named(body - cuts - motor_holes, label, "alu_g6061_t6")
+    return named(body - cuts - motor_holes, label, "alu_g6061_t6", "mill")
 
 
 def standoff():
     """A turned spacer. Its ends sit in the plates and line them up."""
     body = turned(STANDOFF, PLATE, FRONT - PLATE) + rod(SPIGOT, PLATE - SPIGOT_DEPTH, FRONT - PLATE + SPIGOT_DEPTH)
     waist = rod(STANDOFF, PLATE + 8, FRONT - PLATE - 8) - rod(STANDOFF - 2, 0, FRONT)
-    return named(body - waist - rod(M5_CLEARANCE, 0, FRONT), "GBX-103 Standoff", BLACK_ALUMINUM)
+    return named(body - waist - rod(M5_CLEARANCE, 0, FRONT), "GBX-103 Standoff", BLACK_ALUMINUM, "turn")
 
 
 def frame():
@@ -149,7 +150,8 @@ def ball_bearing(catalog, label):
     outer, inner, *balls = catalog.children
     groove = Torus(catalog.race_center_radius, 1.02 * catalog.roller_diameter / 2)
     pieces = [solid for shape in (outer - groove, inner - groove, *balls) for solid in shape.solids()]
-    return named(Pos(Z=catalog.thickness / 2) * Compound(pieces), label, "alloysteel.g52100_hardened_low_tempered")
+    return named(Pos(Z=catalog.thickness / 2) * Compound(pieces), label, "alloysteel.g52100_hardened_low_tempered",
+                 "bought")
 
 
 def retaining_rings(size, *grooves):
@@ -157,19 +159,19 @@ def retaining_rings(size, *grooves):
     ring = ExternalSnapRing(str(size))
     cutter = RetainingRingGroove(ring)
     thickness = ring.ring_dict["s"]
-    ring = named(ring - rod(cutter.groove_diameter, -1, 9), f"{size} mm Retaining Ring", "spring_steel")
+    ring = named(ring - rod(cutter.groove_diameter, -1, 9), f"{size} mm Retaining Ring", "spring_steel", "bought")
     return ([Pos(Z=z if up > 0 else z - thickness) * ring for z, up in grooves],
             [Pos(Z=z if up > 0 else z - cutter.groove_width) * cutter for z, up in grooves])
 
 
 def spacer(label, diameter, bore, length):
-    return named(turned(diameter, 0, length) - prism(bore, 0, length), label, "brass_c360_half_hard")
+    return named(turned(diameter, 0, length) - prism(bore, 0, length), label, "brass_c360_half_hard", "millturn")
 
 
 def shaft(label, diameter, flats, bearing, end, cuts):
     """A hexagon shaft with round ends. Its shoulders and two retaining rings hold both bearings."""
     body = turned(diameter, -3, end) + prism(hexagon(flats), bearing.thickness, FRONT - bearing.thickness)
-    return named(body - cuts, label, "alloy_steel")
+    return named(body - cuts, label, "alloy_steel", "millturn")
 
 
 ON_MOTOR = Pos(MOTOR)
@@ -179,51 +181,54 @@ ON_OUTPUT = Pos(OUTPUT) * Rot(Z=driven(TURN, ANGLE_2, PINION_2, GEAR_2))
 MOTOR_BOLT_CIRCLE, HUB_BOLT_CIRCLE = PolarLocations(MOTOR_BOLTS / 2, 4, 45), PolarLocations(HUB_BOLTS / 2, 6)
 MOTOR_BORE = Circle(MOTOR_SHAFT / 2) - Pos(Y=MOTOR_FLAT) * Rectangle(MOTOR_SHAFT, 2, align=(Align.CENTER, Align.MIN))
 MOUNT_SCREW = SocketHeadCapScrew("M4-0.7", MOUNT_SCREW_LENGTH)
-named(MOUNT_SCREW, f"M4x{MOUNT_SCREW_LENGTH} Socket Head Screw", BLACK_STEEL)
+named(MOUNT_SCREW, f"M4x{MOUNT_SCREW_LENGTH} Socket Head Screw", BLACK_STEEL, "bought")
 
 
 def motor():
-    rings, grooves = retaining_rings(MOTOR_SHAFT, (PINION_1_Z, -1), (PINION_1_END, 1))
     can = turned(MOTOR_DIAMETER, -MOTOR_LENGTH, 0) + turned(24, -MOTOR_LENGTH - 3, 0) + turned(MOTOR_BOSS, -5, 2.5)
     can -= [*(place * Pos(Z=-MOTOR_LENGTH / 2) * Box(3, 4.5, 40) for place in PolarLocations(MOTOR_DIAMETER / 2, 24)),
             *(place * rod(6, -MOTOR_LENGTH, -MOTOR_LENGTH + 4) for place in PolarLocations(20, 10)),
             *(place * rod(M4, -MOUNT_SCREW_LENGTH, 0) for place in MOTOR_BOLT_CIRCLE), rod(MOTOR_SHAFT, -60, 5)]
+    return [ON_MOTOR * named(can, "GBX-201 Motor Housing", BLACK_ALUMINUM, "bought")]
+
+
+def input_shaft():
+    rings, grooves = retaining_rings(MOTOR_SHAFT, (PINION_1_Z, -1), (PINION_1_END, 1))
     end = PINION_1_END + 2.5
     rotor = turned(MOTOR_SHAFT, -60, end) - prism(Circle(MOTOR_SHAFT) - MOTOR_BORE, 5, end) - grooves
-    return [ON_MOTOR * part for part in (named(can, "GBX-201 Motor Housing", BLACK_ALUMINUM),
-                                         named(rotor, "GBX-202 Motor Shaft", "alloy_steel"), *rings)]
+    pinion = gear(f"GBX-302 Stage 1 Pinion {PINION_1}T", MODULE_1, PINION_1, WIDTH_1 + 2 * OVERHANG,
+                  [MOTOR_BORE], BLACK_STEEL)
+    rotor = named(rotor, "GBX-301 Motor Shaft", "alloy_steel", "bought")
+    return [ON_MOTOR * part for part in (rotor, Pos(Z=PINION_1_Z) * pinion, *rings)]
 
 
-def stage_1():
+def middle_shaft():
     rings, grooves = retaining_rings(MIDDLE_SHAFT, (0, -1), (FRONT, 1))
     bearing, far = ball_bearing(MIDDLE_BEARING, "608 Ball Bearing"), FRONT - MIDDLE_BEARING.thickness
     bore = hexagon(MIDDLE_HEX)
-    pinion = gear(f"GBX-301 Stage 1 Pinion {PINION_1}T", MODULE_1, PINION_1, WIDTH_1 + 2 * OVERHANG,
-                  [MOTOR_BORE], BLACK_STEEL)
-    large = gear(f"GBX-302 Stage 1 Gear {GEAR_1}T", MODULE_1, GEAR_1, WIDTH_1, [bore], HARD_ALUMINUM,
+    pinion = gear(f"GBX-403 Stage 2 Pinion {PINION_2}T", MODULE_2, PINION_2, WIDTH_2 + 2 * OVERHANG,
+                  [bore], BLACK_STEEL)
+    large = gear(f"GBX-402 Stage 1 Gear {GEAR_1}T", MODULE_1, GEAR_1, WIDTH_1, [bore], HARD_ALUMINUM,
                  spokes=5, window=22)
-    side = spacer("GBX-304 Intermediate Spacer", 15, bore, far - PINION_2_END)
+    side = spacer("GBX-404 Middle Spacer", 15, bore, far - PINION_2_END)
     on_shaft = [
-        Pos(Z=GEAR_1_Z) * large,
-        shaft("GBX-303 Intermediate Shaft", MIDDLE_SHAFT, MIDDLE_HEX, MIDDLE_BEARING, FRONT + 3, grooves),
+        Pos(Z=GEAR_1_Z) * large, Pos(Z=PINION_2_Z) * pinion,
+        shaft("GBX-401 Middle Shaft", MIDDLE_SHAFT, MIDDLE_HEX, MIDDLE_BEARING, FRONT + 3, grooves),
         Pos(Z=MIDDLE_BEARING.thickness) * side, Pos(Z=PINION_2_END) * side, bearing, Pos(Z=far) * bearing, *rings]
-    return [ON_MOTOR * Pos(Z=PINION_1_Z) * pinion, *(ON_MIDDLE * part for part in on_shaft)]
+    return [ON_MIDDLE * part for part in on_shaft]
 
 
-def stage_2():
-    pinion = gear(f"GBX-401 Stage 2 Pinion {PINION_2}T", MODULE_2, PINION_2, WIDTH_2 + 2 * OVERHANG,
-                  [hexagon(MIDDLE_HEX)], BLACK_STEEL)
+def output_gear():
     holes = [Circle(HUB / 2), *(place * Circle(M4_CLEARANCE / 2) for place in HUB_BOLT_CIRCLE)]
-    large = gear(f"GBX-402 Stage 2 Gear {GEAR_2}T", MODULE_2, GEAR_2, WIDTH_2, holes, HARD_ALUMINUM,
+    large = gear(f"GBX-504 Stage 2 Gear {GEAR_2}T", MODULE_2, GEAR_2, WIDTH_2, holes, HARD_ALUMINUM,
                  spokes=6, window=47, web=WEB)
     hub = turned(HUB_FLANGE, PINION_2_Z, FLANGE_Z) + turned(HUB, PINION_2_Z, GEAR_2_Z + WIDTH_2)
     hub -= [prism(hexagon(OUTPUT_HEX), 0, FRONT), *(place * rod(M4, 0, FRONT) for place in HUB_BOLT_CIRCLE)]
-    return [ON_MIDDLE * Pos(Z=PINION_2_Z) * pinion, ON_OUTPUT * Pos(Z=GEAR_2_Z) * large,
-            ON_OUTPUT * named(hub, "GBX-403 Output Hub", "alloy_steel"),
-            *(ON_OUTPUT * place * Pos(Z=FLANGE_Z + WEB) * MOUNT_SCREW for place in HUB_BOLT_CIRCLE)]
+    return [Pos(Z=GEAR_2_Z) * large, named(hub, "GBX-505 Output Hub", "alloy_steel", "millturn"),
+            *(place * Pos(Z=FLANGE_Z + WEB) * MOUNT_SCREW for place in HUB_BOLT_CIRCLE)]
 
 
-def output():
+def output_shaft():
     rings, grooves = retaining_rings(OUTPUT_SHAFT, (0, -1), (FRONT, 1))
     bearing, far = ball_bearing(OUTPUT_BEARING, "6000 Ball Bearing"), FRONT - OUTPUT_BEARING.thickness
     bore, end = hexagon(OUTPUT_HEX), FRONT + OUTPUT_LENGTH
@@ -235,13 +240,13 @@ def output():
               [*grooves, key, rod(M4, end - 10, end)]),
         Pos(Z=near) * spacer("GBX-502 Output Rear Spacer", 18, bore, PINION_2_Z - near),
         Pos(Z=hub_end) * spacer("GBX-503 Output Front Spacer", 18, bore, far - hub_end),
-        named(key, f"3x3x{KEY_LENGTH} Parallel Key", "alloy_steel"), bearing, Pos(Z=far) * bearing, *rings]
-    return [ON_OUTPUT * part for part in on_shaft]
+        named(key, f"3x3x{KEY_LENGTH} Parallel Key", "alloy_steel", "bought"), bearing, Pos(Z=far) * bearing, *rings]
+    return [ON_OUTPUT * part for part in (*on_shaft, *output_gear())]
 
 
 def hardware():
     screw = SocketHeadCapScrew("M5-0.8", SCREW_LENGTH)
-    named(screw, f"M5x{SCREW_LENGTH} Socket Head Screw", BLACK_STEEL)
+    named(screw, f"M5x{SCREW_LENGTH} Socket Head Screw", BLACK_STEEL, "bought")
     washer, nut = PlainWasher("M5", "iso7089"), HexNut("M5-0.8")
     washer.label, nut.label = "M5 Washer", "M5 Hex Nut"
     under = washer.washer_thickness
@@ -251,8 +256,14 @@ def hardware():
             *(Pos(p) * part for part in stack for p in STANDOFFS)]
 
 
-groups = {"GBX-100 Frame": frame(), "GBX-200 Motor": motor(), "GBX-300 Stage 1": stage_1(),
-          "GBX-400 Stage 2": stage_2(), "GBX-500 Output": output(), "GBX-600 Hardware": hardware()}
+def turning(label, parts, center, joint, follows=None):
+    return hinge(Compound(label=label, children=parts), Axis(center, (0, 0, 1)), joint, follows=follows)
+
+
 result = Compound(label="GBX-000 Gearbox", children=[
-    Compound(label=label, children=parts) for label, parts in groups.items()])
+    Compound(label="GBX-100 Frame", children=frame()), Compound(label="GBX-200 Motor", children=motor()),
+    turning("GBX-300 Input Shaft", input_shaft(), MOTOR, "Motor"),
+    turning("GBX-400 Middle Shaft", middle_shaft(), MIDDLE, "Middle Shaft", ("Motor", -PINION_1 / GEAR_1)),
+    turning("GBX-500 Output Shaft", output_shaft(), OUTPUT, "Output", ("Middle Shaft", -PINION_2 / GEAR_2)),
+    Compound(label="GBX-600 Hardware", children=hardware())])
 result.location = Pos(Z=50) * Rot(X=90)

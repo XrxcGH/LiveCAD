@@ -36,7 +36,7 @@ class Case(unittest.TestCase):
         self.number += 1
         out = os.path.join(self.folder.name, f"b{self.number}")
         os.makedirs(out)
-        worker.save([(ref, ref, None, (None, None), shape.wrapped, extra.get(ref, {})) for ref, shape in shapes.items()],
+        worker.save([(ref, ref, None, (None, None), shape.wrapped, extra.get(ref, {})) for ref, shape in shapes.items()], [],
                     self.folder.name, out, self.number)
         return Build(self.folder.name, self.number)
 
@@ -91,8 +91,21 @@ class Found(Case):
 
     def test_screw_in_tap_drill_is_a_fit(self):
         plate = box(-10, -10, -12, 20, 20, 12) - rod(2.1, -12, 0)
-        cut = self.cuts(kind="fit", plate=plate, screw=rod(2.5, -10, 0) + rod(4.25, 0, 5))
-        self.assertAlmostEqual(cut["depth"], 0.4, delta=0.01)
+        screw = rod(2.5, -10, 0) + rod(4.25, 0, 5)
+        found = fit(self.make({"screw": {"process": "bought"}}, plate=plate, screw=screw), {}, 60)["overlaps"]
+        self.assertEqual([o["kind"] for o in found], ["fit"])
+        self.assertAlmostEqual(found[0]["depth"], 0.4, delta=0.01)
+        self.cuts(plate=plate, screw=screw)    # a plain shaft that much too thick is no thread
+
+    def test_modeled_thread_in_a_tap_drill_hole(self):
+        plate = box(-10, -10, -12, 20, 20, 12) - rod(2.5, -12, 0)
+        screw = SocketHeadCapScrew("M6-1", 10, simple=False)
+        found = fit(self.make({"screw": {"process": "bought"}}, plate=plate, screw=screw), {}, 60)["overlaps"]
+        self.assertEqual([o["kind"] for o in found], ["fit"])
+
+    def test_long_shaft_in_a_hole_too_small(self):
+        block = box(-20, -20, 0, 40, 40, 200) - rod(10, 0, 200)
+        self.cuts(block=block, shaft=rod(10.3, 0, 200))
 
     def test_screw_that_bottoms_out_is_not_a_fit(self):
         plate = box(-10, -10, -12, 20, 20, 12) - rod(2.1, -7, 0)
@@ -100,7 +113,8 @@ class Found(Case):
 
     def test_press_fit_and_too_tight(self):
         ring = rod(10, 0, 8) - rod(5, 0, 8)
-        self.cuts(kind="fit", ring=ring, pin=rod(5.1, 0, 20))
+        self.cuts(kind="fit", ring=ring, pin=rod(5.015, 0, 20))
+        self.cuts(ring=ring, pin=rod(5.1, 0, 20))
         self.cuts(ring=ring, pin=rod(7, 0, 20))
 
 
@@ -157,6 +171,9 @@ class Kept(Case):
         wires = {name: {"wire": {"name": name}} for name in ("red", "black")}
         found = fit(self.make(wires, red=rod(1, 0, 50), black=rod(1, 0, 50, x=1.5)), {}, 60)
         self.assertEqual([o["kind"] for o in found["overlaps"]], ["fit"])
+        across = b.Pos(0, 0, 25) * b.Rot(90) * b.Pos(0, 0, -25) * rod(1, 0, 50)
+        found = fit(self.make(wires, red=rod(1, 0, 50), black=across), {}, 60)
+        self.assertEqual([o["kind"] for o in found["overlaps"]], ["overlap"])
 
     def test_goes_on_from_what_was_kept(self):
         build = self.make(**{f"c{i}": box(i * 9 - i * i * 0.01, 0, 0, 10, 10, 10) for i in range(6)})

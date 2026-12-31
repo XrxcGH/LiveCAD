@@ -11,7 +11,7 @@ import numpy as np
 
 sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "library"))
 import worker
-from cad_motion import Joints, sweep
+from cad_motion import Joints, harmless, pairs_of, sweep
 from cad_query import Build, run
 from cad_script import parts_of
 from motion import hinge, slide
@@ -124,6 +124,29 @@ pose({"Turn": 91})"""
         root = b.Compound(label="M", children=[hinge(part(b.Box(100, 10, 10, align=LOW), "Bar"), b.Axis.Z, "Turn", limits=(-20, 20)),
                                               part(b.Pos(80) * b.Cylinder(3, 40), "Pin")])
         self.assertEqual(self.swept(root), [])
+
+    def test_what_a_turn_cannot_change(self):
+        """`harmless` may say yes only where no angle makes the two collide."""
+        rod, bore = b.Cylinder(10, 60), b.Box(40, 40, 10) - b.Cylinder(10.2, 10)
+        flat = b.Pos(18) * b.Box(20, 40, 80)  # what it cuts off leaves a flat 8 from the axis
+        key = b.Pos(10) * b.Box(4, 3, 10)
+        for what, turning, still, yes in (
+                ("a shaft with a flat in a round bore", rod - flat, bore, True),
+                ("the same in a bore with a flat", rod - flat, bore + b.Pos(14.5) * b.Box(12.6, 20, 10), False),
+                ("a key that overlaps a round bore as built, and at every other angle too", rod + key, bore, True),
+                ("a ring with a cross hole in a bore", rod - b.Rot(90) * b.Cylinder(2, 60), bore, True),
+                ("a wheel over a plate with a post", b.Pos(0, 0, 8) * b.Box(40, 40, 4), bore + b.Pos(18, 18, 5) * b.Cylinder(2, 1) + b.Pos(35) * b.Cylinder(2, 20), True),
+                ("the same with a higher post", b.Pos(0, 0, 8) * b.Box(40, 40, 4), bore + b.Pos(18, 18, 5) * b.Cylinder(2, 10), False),
+                ("a post outside the corners' circle", b.Box(20, 20, 10), b.Pos(18) * b.Cylinder(3, 10) + b.Pos(0, 0, 9) * b.Box(4, 4, 6), True),
+                ("and inside it", b.Box(20, 20, 10), b.Pos(16) * b.Cylinder(3, 10), False),
+                ("half a ring that turns about the middle of its surface", b.Pos(0, -31.99) * b.revolve(b.Plane.XZ * b.Pos(50) * b.Circle(5), b.Axis.Z, 180), b.Pos(0, -18) * b.Cylinder(3, 10), False)):
+            build = self.machine(b.Compound(label="M", children=[hinge(part(turning, "Turning"), b.Axis.Z, "Turn"), part(still, "Still")]))
+            self.assertEqual([harmless(build, p) for p in pairs_of(build, build.joints)] or [True], [yes], what)
+        for z, radius, yes in ((0, 12, False), (0, 17.8, False), (11, 25, True), (0, 11.8, True)):
+            pieces = [hinge(part(b.Box(2 * radius / 2 ** 0.5, 2 * radius / 2 ** 0.5, 10), "One"), b.Axis.Z, "One"),
+                      hinge(part(b.Pos(30, 0, z) * b.Cylinder(18, 10), "Two"), b.Axis((30, 0, 0), (0, 0, -1)), "Two", follows=("One", 2))]
+            build = self.machine(b.Compound(label="M", children=pieces))
+            self.assertEqual([harmless(build, p) for p in pairs_of(build, build.joints)] or [True], [yes], (z, radius))
 
     def test_a_large_machine(self):
         """An arm with 200 screws in a cage of 1,000 posts."""

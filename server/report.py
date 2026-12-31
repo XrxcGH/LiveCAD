@@ -804,8 +804,9 @@ def record_section(data, width):
 
 
 class Total(IndexingFlowable):
-    """Asks for passes until the page count that the footer prints is the real one."""
+    """Asks for passes until the page count that the footer prints is the real one, then for the last one."""
     pages = shown = 0
+    last = False  # only this pass draws the engineering drawings, they take the most time
 
     def wrap(self, width, available):
         return 0, 0
@@ -814,7 +815,8 @@ class Total(IndexingFlowable):
         pass
 
     def isSatisfied(self):
-        return self.shown == self.pages
+        done, self.last = self.last, self.last or self.shown == self.pages
+        return done and self.shown == self.pages
 
 
 def one_line(text, look, width):
@@ -826,6 +828,31 @@ def one_line(text, look, width):
         keep = int(keep * 0.9)
     line.wrap(width, 100)
     return line
+
+
+def drawings_section(data, doc, count):
+    """The engineering drawings, each on a page of its own size. The answer is what goes into the story."""
+    from drawing import check, draw_sheet  # it takes its fonts from here
+
+    sheets = json.loads(Path(data["drawings"]).read_bytes()) if data.get("drawings") else []
+    if not sheets:
+        return []
+    story = [PageBreak(), heading("Engineering drawings", H1, 0),
+             P(f"{len(sheets)} {'sheet follows' if len(sheets) == 1 else 'sheets follow'}, each at its own paper size. "
+               "Where a sheet says that something is not stated, nobody has decided it yet.")]
+    for n, sheet in enumerate(sheets):
+        check(sheet)
+        size = sheet["width"] * mm, sheet["height"] * mm
+
+        def put(canvas, doc, sheet=sheet):
+            if count.last:
+                draw_sheet(canvas, sheet)
+
+        doc.addPageTemplates(PageTemplate(f"sheet {n}", [Frame(0, 0, *size, 0, 0, 0, 0)], onPage=put, pagesize=size))
+        title = Spacer(1, 1)
+        title.sheet = f"{sheet.get('title') or 'Drawing'}, sheet {n + 1}"
+        story += [NextPageTemplate(f"sheet {n}"), PageBreak(), title]
+    return story
 
 
 def report(data, path):
@@ -862,6 +889,10 @@ def report(data, path):
     doc.addPageTemplates([PageTemplate("cover", [frame]), PageTemplate("body", [frame], onPage=furniture)])
 
     def mark(flowable):
+        if name := getattr(flowable, "sheet", None):
+            key = f"sheet-{doc.page}"
+            doc.canv.bookmarkPage(key)
+            doc.canv.addOutlineEntry(clean(name), key, 1)
         entry = getattr(flowable, "entry", None)
         if entry:
             level, text = entry
@@ -896,6 +927,7 @@ def report(data, path):
     for name, lines, place in summary_lists(data):
         if place == "the appendix" and limit and len(lines) > limit:
             story += block(heading(f"{name} in full", H2), bullets(lines), width)
+    story += drawings_section(data, doc, count)
     try:
         doc.multiBuild(keep_headings(story, width, tall))
         os.replace(temporary, path)

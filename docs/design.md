@@ -85,7 +85,7 @@ Plain rows of 24 px, hairlines between groups, an icon only where it helps. Item
 4. Add a note for Claude
 5. Zoom to selection, Select copies
 
-Nothing is listed that does not work yet. Drawings join when they exist.
+Nothing is listed that does not work yet.
 
 ### Material dialog
 
@@ -116,5 +116,6 @@ A menu offers millimeters and grams, or inches and pounds. It changes what the w
 - The "Studio" look at still quality: soft gradient behind, shadow on the ground, perspective with a narrow field of view, always with the whole model in frame.
 - New parts glide in along the direction they would explode, about half a second each and slightly staggered, and settle. A changed part gets a brief accent edge. A removed part leaves the way it came.
 - The camera never jumps. It eases, turns slowly, and widens before the model outgrows the frame.
+- At the end the machine can run through its joints. Each move starts and stops softly, and the camera has made room for all of it before the first one.
 - **Text:** no boxes. A soft shade at the bottom carries one line on what is being done. Below it runs a hairline with a mark per build. The model's name stands at the top left.
 - **Specs table** at the top right, like the title block of a drawing: a hairline frame, hairlines between rows, quiet labels at the left, and tabular values at the right, over a faint wash of the background. Rows: number (when there is one), size, mass, parts, builds, and time. Its width and rows are fixed, so nothing jumps while values count up, and the camera keeps the model clear of it. An option leaves it out.

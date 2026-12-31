@@ -1,5 +1,6 @@
 """The stress study against hand calculations. Needs build123d here and uv for server/strength.py."""
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,13 +19,28 @@ ALU = dict(E=E, nu=NU, yield_=270, density=RHO)
 
 
 def field(part, points):
-    """The answer, and von Mises, dx, dy, dz at each point."""
+    """The answer, and von Mises, dx, dy, dz at each point of the surface, or the point of it that is closest."""
     with tempfile.TemporaryDirectory() as folder:
-        brep, asked, out = (os.path.join(folder, n) for n in ("part.brep", "points", "field"))
+        brep, out = (os.path.join(folder, n) for n in ("part.brep", "field"))
         export_brep(part.located(Location()), brep)
-        np.asarray(points, "<f4").tofile(asked)
-        answer = strength.solver().ask({"brep": brep, "study": part.study, "points": asked, "field": out})
-        return answer, np.fromfile(out, "<f4").reshape(-1, 4)
+        answer = strength.solver().ask({"brep": brep, "study": part.study, "field": out})
+        raw = Path(out).read_bytes()
+    count, sides = np.frombuffer(raw, "<u4", 2)
+    vertices = np.frombuffer(raw, "<f4", 7 * count, 8).reshape(-1, 7).astype(float)
+    triangles = np.frombuffer(raw, "<u4", 3 * sides, 8 + 28 * count).reshape(-1, 3)
+    at = []
+    for point in points:
+        a, b, c = (vertices[triangles[:, k]] for k in range(3))
+        u, v, w = b[:, :3] - a[:, :3], c[:, :3] - a[:, :3], np.asarray(point, float) - a[:, :3]
+        uu, vv, uv, wu, wv = (np.einsum("ij,ij->i", p, q) for p, q in ((u, u), (v, v), (u, v), (w, u), (w, v)))
+        s = (vv * wu - uv * wv) / (uu * vv - uv * uv)
+        t = (uu * wv - uv * wu) / (uu * vv - uv * uv)
+        s, t = np.clip(s, 0, 1), np.clip(t, 0, 1)
+        over = np.maximum(1, s + t)
+        s, t = (s / over)[:, None], (t / over)[:, None]
+        there = a + s * (b - a) + t * (c - a)
+        at.append(there[np.linalg.norm(there[:, :3] - point, axis=1).argmin(), 3:])
+    return answer, np.array(at)
 
 
 def ends(part, axis):
@@ -100,7 +116,9 @@ class Strength(unittest.TestCase):
         study(block, [], [force(block.faces()[0], (1, 0, 0))], material=ALU)
         with self.assertRaisesRegex(ValueError, "Nothing holds the part"):
             solve(block)
-        two = Compound(children=[Box(5, 5, 5), Pos(20, 0, 0) * Box(5, 5, 5)])
+        with self.assertRaisesRegex(ValueError, "assembly"):
+            study(Compound(children=[Box(5, 5, 5)]), [], [], material=ALU)
+        two = Compound([Box(5, 5, 5), Pos(20, 0, 0) * Box(5, 5, 5)])
         study(two, two.faces()[0], [], material=ALU)
         with self.assertRaisesRegex(ValueError, "2 solids"):
             solve(two)
@@ -108,7 +126,11 @@ class Strength(unittest.TestCase):
         block.study["loads"] = [{"faces": [7], "pressure": 1}]
         with self.assertRaisesRegex(ValueError, "no face 7"):
             solve(block)
-        self.assertEqual(study(block, block.faces()[0], [], material=ALU) and solve(block).stress, 0)
+        wall, tip = ends(block, Axis.X)
+        for loads, message in (([], "No loads"), ([force(wall, (0, 0, -1e5)), force(tip, (0, 0, -1))], "fixed face"),
+                               ([force(tip, (0, 0, 0))], "without stress")):
+            with self.assertRaisesRegex(ValueError, message):
+                solve(study(block, wall, loads, material=ALU))
 
     def test_face_numbers_on_40_faces(self):
         # a staircase of unequal steps: every face has its own area times normal
@@ -122,10 +144,10 @@ class Strength(unittest.TestCase):
         stairs = extrude(make_face(Polyline(*points, close=True)), 8)
         faces = stairs.faces()
         self.assertEqual(len(faces), 40)
-        loads = [pressure(face, 0.01 * (i + 1) ** 1.5) for i, face in enumerate(faces)]
+        loads = [pressure(face, 0.01 * (i + 1) ** 1.5) for i, face in enumerate(faces)][1:]    # not the fixed one
         study(stairs, faces[0], loads, material=ALU)
         expected = sum(np.array(tuple(face.normal_at())) * face.area * load["pressure"]
-                       for face, load in zip(faces, loads))
+                       for face, load in zip(faces[1:], loads))
         np.testing.assert_allclose(solve(stairs).reactions, expected, rtol=1e-6)
 
     def test_moved_part(self):
@@ -160,8 +182,34 @@ class Strength(unittest.TestCase):
         self.assertAlmostEqual(one.deflection, two.deflection, places=6)
         self.assertAlmostEqual(one.deflection, solve(there).deflection, delta=0.01 * one.deflection)
 
+    def test_clamped_disc(self):
+        disc = Cylinder(50, 8)
+        _, top = ends(disc, Axis.Z)
+        study(disc, disc.faces().filter_by(GeomType.CYLINDER), [pressure(top, 1)], material=ALU)
+        rim = 3 / 4 * (50 / 8) ** 2 * sqrt(1 - NU + NU * NU)    # plate theory: radial, NU times it around
+        self.assertAlmostEqual(solve(disc).stress, rim, delta=0.1 * rim)
+
+    def test_too_detailed(self):
+        server = str(Path(__file__).parent)
+        code = (f"import sys; sys.path.insert(0, {server!r}); import strength as s; s.LIMIT = 30\n"
+                "from netgen.occ import Box\n"
+                "Box((0, 0, 0), (10, 10, 10)).WriteBrep('a.brep')\n"
+                "try: s.analyze({'brep': 'a.brep', 'study': {'fixed': [1], 'loads': [{'faces': [2], 'pressure': 1}], "
+                "'E': 1, 'nu': 0.3, 'yield': 1, 'density': 1}})\n"
+                "except ValueError as e: sys.exit('too detailed' not in str(e))\n"
+                "sys.exit(1)")
+        with tempfile.TemporaryDirectory() as folder:
+            done = subprocess.run(["uv", "run", "--quiet", "--no-project", "--with", "ngsolve==6.2.2608", "--with",
+                                   "numpy", "python", "-c", code], cwd=folder, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+
     def test_materials(self):
         self.assertEqual(strength.properties("PETG")["yield"], 42.8)
+        part = Box(1, 1, 1)
+        part.material = "ASA"
+        self.assertEqual(strength.properties(part.material)["yield"], 32)
+        with self.assertRaisesRegex(ValueError, "no yield_strength"):
+            strength.properties("tpu")
         made = strength.properties("alu_g6061_t6")
         for key, value in {"E": 68000, "nu": 0.335, "yield": 240, "density": 2.7}.items():
             self.assertAlmostEqual(made[key], value)

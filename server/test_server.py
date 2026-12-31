@@ -392,7 +392,7 @@ class Tests(unittest.TestCase):
 
     def test_0h_workers_and_the_folder_lock(self):
         import pool
-        from cad_memory import memory
+        from cad_memory import left, memory
         from checks import Bad
         from history import lock
 
@@ -413,6 +413,9 @@ class Tests(unittest.TestCase):
         worker.process.poll.return_value = 0  # or kill would end this process
         with mock.patch.object(pool, "MEMORY_LIMIT", 1000):
             self.assertRaisesRegex(Bad, "too much memory", worker.ask, {}, 30)
+        self.assertGreater(left(), 1_000_000)
+        with mock.patch.object(pool, "LARGE", 1000), mock.patch.object(pool, "left", return_value=1):
+            self.assertRaisesRegex(Bad, "the computer ran out of memory", worker.ask, {}, 30)
         self.assertRaises(queue.Empty, worker.ask, {}, 1.2)
 
         # a lock that an old server lets go of in a moment is waited for
@@ -538,6 +541,8 @@ class Tests(unittest.TestCase):
         state = self.open("again.step")
         self.assertEqual(state["build"]["status"], "ok", state["build"])
         self.assertIn("frame/side/leg~2", " ".join(self.parts(state)))
+        # The library, not the server's module of the same name, for a model without a script too.
+        self.assertIn("library", self.server.ok("/api/run", {"code": "import strength\nstrength.__file__", "timeout": 120})["output"])
 
     def test_4_errors_keep_the_last_good_model(self):
         self.write("helper.py", "def size():\n    return 2\n")
@@ -1016,6 +1021,20 @@ result = Box(1, 1, 1)
         red, _, blue = map(float, re.search(r"COLOUR_RGB\('',([^)]+)\)", data)[1].split(","))
         self.assertGreater(red, blue + 0.1)
 
+        # a printed part leaves with its best side up, on the bed, in the middle
+        state = self.open("tee.py", "from build123d import *\nresult = Pos(50, 0, 0) * (Pos(0, 0, 10) * Box(6, 6, 20) + "
+                          "Pos(0, 0, 21) * Box(40, 30, 2))\nresult.label, result.process = 'Tee', 'print'\n")
+        self.assertEqual(state["build"]["status"], "ok", state["build"])
+        for folder, each in (("tee", True), ("tee.stl", False)):
+            status, answer = export(self.folder / folder, **({"each": True, "format": "stl"} if each else {}))
+            self.assertEqual(status, 200, answer)
+            data = Path(answer["files"][0]["path"]).read_bytes()
+            corners = [struct.unpack_from("<3f", data, 84 + 50 * i + 12 + 12 * j)
+                       for i in range(struct.unpack_from("<I", data, 80)[0]) for j in range(3)]
+            wide = max(x for x, _, z in corners if z < 1) - min(x for x, _, z in corners if z < 1)
+            middle = sum(f(x for x, *_ in corners) for f in (min, max)) / 2
+            self.assertEqual((round(wide), round(middle)), (40, 0) if each else (6, 50), folder)
+
     def test_6f_many_parts(self):
         state = self.open("scale.py", scale_script(120))
         self.assertEqual(state["build"]["summary"]["parts"], 120, state["build"])
@@ -1043,10 +1062,47 @@ result = Compound(label="M", children=[bar, post, drum])
         self.assertTrue(80 < found["from"] < 85 and 95 < found["to"] < 100, found)
         ran = self.server.ok("/api/run", {"code": "pose({'Turn': 90})\nview(pose={'Turn': 45})\nround(parts['M/Bar'].bounding_box().max.Y, 3), list(joints)", "timeout": 120})
         self.assertEqual((ran["output"].strip(), ran["error"]), ("(100.0, ['Turn', 'Drum'])", None))
+        film = {"path": str(self.folder / "joints.mp4"), "wait": 0}
+        for motion in ([{"Turn": 121}], [{"Drum": 5}], [{"Other": 5}], [5], [], "x", 1):
+            self.assertEqual(self.server.request("/api/film", {**film, "motion": motion})[0], 400, motion)
+        self.assertEqual(self.server.request("/api/film", {**film, "motion": [{"Turn": 90}, {}]})[0], 409)  # fine, but no page
         self.write("joints.py", script.replace("LIMIT", "30"))
         self.assertEqual(self.server.ok("/api/state?wait=60")["view"]["pose"], {})  # 45 is past its limit now
         self.write("joints.py", script.replace("LIMIT", "30").replace('"Turn", 2', '"Turning", 2'))
         self.assertIn("no joint of that name", self.server.ok("/api/state?wait=60")["build"]["error"]["message"])
+
+    def test_6i_simulation(self):
+        self.open("swing.py", '''from build123d import *
+from motion import hinge
+post, bar = Pos(-20, 0) * Box(10, 10, 40), Box(100, 10, 10, align=(Align.MIN, Align.CENTER, Align.CENTER))
+post.label, bar.label = "Post", "Bar"
+post.material = bar.material = "alu_g6061_t6"
+hinge(bar, Axis.Y, "Swing", limits=(-90, 90))
+result = Compound(label="M", children=[post, bar])
+''')
+        for body in ({}, {"code": 1}, {"code": "", "seconds": 0}, {"code": "", "seconds": 121}, {"code": "", "wait": -1}):
+            self.assertEqual(self.server.request("/api/simulate", body)[0], 400, body)
+        film = {"path": str(self.folder / "swing.mp4"), "wait": 0, "motion": "simulation"}
+        self.assertEqual(self.server.request("/api/film", film)[0], 400)  # nothing was simulated yet
+        code = "motor('Swing', torque=0.2, speed=300)\ngoal('Swing', TO)\nprint('ready')"
+        wrong = self.server.ok("/api/simulate", {"code": code.replace("TO", "200"), "seconds": 1, "wait": 600})["simulation"]
+        self.assertEqual((wrong["running"], wrong["summary"]), (False, None), wrong)
+        self.assertRegex(wrong["error"], r"^Line 2: Swing goes from -90 to 90")
+        self.server.ok("/api/simulate", {"code": code.replace("TO", "-45"), "seconds": 1, "wait": 0})
+        loop = self.server.ok("/api/simulate", {"code": "while True: pass", "seconds": 1, "wait": 3})["simulation"]
+        self.assertTrue(loop["running"], loop)
+        run = self.server.ok("/api/simulate", {"code": code.replace("TO", "-45"), "seconds": 1, "wait": 600})["simulation"]
+        self.assertNotEqual(run["id"], loop["id"])  # the endless one gave way
+        self.assertEqual((run["error"], run["output"]), (None, "ready\n"), run)
+        self.assertAlmostEqual(run["summary"]["joints"]["Swing"]["end"], -45, delta=1)
+        # 27 g at 50 mm, held at 45 degrees, is the least that the motor gives
+        self.assertGreater(run["summary"]["joints"]["Swing"]["torque"][0], 0.027 * 9.81 * 0.05 * 0.7)
+        played = self.server.ok(f"/api/simulation?id={run['id']}")
+        self.assertEqual((played["fps"], len(played["joints"]["Swing"]), played["joints"]["Swing"][0]), (60, 61, 0))
+        self.assertEqual(self.server.request("/api/simulation?id=../x")[0], 400)
+        self.assertEqual(self.server.request("/api/simulation?id=" + "0" * 16)[0], 404)
+        self.assertEqual(self.server.request("/api/film", film)[0], 409)  # fine, but no page
+        self.assertEqual(self.server.request("/api/film", {**film, "to": self.server.ok("/api/state")["build"]["shown"] - 1})[0], 400)
 
     def test_7_picture(self):
         self.assertEqual(self.server.request("/api/shot", {})[0], 409)
@@ -1085,7 +1141,7 @@ result = Compound(label="M", children=[bar, post, drum])
         for change in ({"path": "report.pdf"}, {"path": str(self.folder / "report.txt")}, {"path": str(self.folder / "no" / "a.pdf")},
                        {"purpose": 1}, {"open": "x"}, {"plan": "free"}, {"paper": "a3"}, {"more": 1}):
             self.assertEqual(self.server.request("/api/report", {**good, **change})[0], 400, change)
-        for scene in ({"view": "side"}, {"refs": "x"}, {"explode": 2}, {"more": 1}, []):
+        for scene in ({"view": "side"}, {"refs": "x"}, {"refs": ["no/such"]}, {"explode": 2}, {"more": 1}, []):
             self.assertEqual(self.server.request("/api/shot", {"scene": scene})[0], 400, scene)
 
     def test_7b_film(self):
@@ -1353,6 +1409,24 @@ class Units(unittest.TestCase):
         build.join(2)
         self.assertFalse(build.is_alive())
 
+    def test_what_counts_as_the_same_part(self):
+        def at(z, turned=False):
+            return ([0, 1, 0, 0, -1, 0, 0, 0] if turned else [1, 0, 0, 0, 0, 1, 0, 0]) + [0, 0, 1, 0, 5 * turned, 0, z, 1]
+
+        plain = {"material": None, "density": None, "process": "laser", "mesh": "a", "label": "Block"}
+        app = self.app
+        app.parts = {"M/Block": {**plain, "matrix": None}, "M/Block~2": {**plain, "matrix": at(9), "drawing": {}, "k": None},
+                     "M/Block~3": {**plain, "matrix": None, "drawing": {"notes": ["Tap"]}}, "M/Block~4": {**plain, "matrix": None, "k": 0.4}}
+        for n, (low, high, turned) in enumerate(((0, 10.0625, False), (20, 30.0625, True), (0, 45, False)), 1):
+            for name, mesh, z in (("Body", "b", low), ("Rod", "r", high)):
+                app.parts[f"M/Cylinder~{n}/{name}"] = {**plain, "process": "bought", "unit": f"M/Cylinder~{n}", "mesh": mesh, "matrix": at(z, turned)}
+        with mock.patch.object(app, "mesh", return_value={"volume": 1, "bbox": [[0] * 3, [1] * 3]}):
+            make, buy, _, _ = app.parts_list()
+            self.assertEqual(sorted(r["quantity"] for r in make), [1, 1, 2])
+            self.assertEqual(sorted(r["quantity"] for r in buy), [1, 2])  # the third is run out
+            files = app.per_part("out", [r for r in app.parts if "Block" in r], "dxf")
+        self.assertEqual(sorted(len(refs) for _, _, refs in files), [1, 3])
+
     def test_report_gathers_one_build_and_every_export(self):
         import binder
         app, path = self.app, str(self.folder / "a.py")
@@ -1370,7 +1444,8 @@ class Units(unittest.TestCase):
             given.update(json.loads(Path(command[-2]).read_text("utf-8")))
             return mock.Mock(communicate=lambda timeout=None: ('{"pages": 1}', ""))
 
-        with mock.patch.object(app, "parts_list", return_value=([], [], [], [])), \
+        with mock.patch.object(app, "parts_list", return_value=([], [], [], [])), mock.patch.object(app, "materials"), \
+                mock.patch.object(app, "sheets", return_value=[]), \
                 mock.patch.object(binder, "built_text", return_value=("", "")):
             with mock.patch.object(binder.subprocess, "Popen", process):
                 app.report(str(self.folder / "a.pdf"), {}, "claude")
@@ -1385,6 +1460,7 @@ class Units(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 5)
         self.assertEqual(tables("| A |\n|---|\n| 1 |"), [(["a"], [{"a": "1"}])])
         self.assertFalse(valid_entry({"kind": "request", "text": "x", "t": "noon"}))
+        self.assertTrue(valid_entry({"kind": "request", "text": "x", "t": time.time() * 1000}))
 
     def test_a_report_process_ends_with_its_children(self):
         from binder import end_tree

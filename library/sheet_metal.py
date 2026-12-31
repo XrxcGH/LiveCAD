@@ -175,7 +175,7 @@ class Panel:
                       self.in_flat * frame * Pos(0, sheet.allowance(angle)))
         sheet.bends.append({"x0": x0, "x1": x1, "angle": angle, "up": up, "center": center,
                             "space": self.in_space * frame, "flat": self.in_flat * frame})
-        self._relieve(frame, x0, x1, along)
+        self._relieve(frame, x0, x1, along, child)
         return child
 
     def _edge(self, edge):
@@ -203,9 +203,10 @@ class Panel:
             out = -out
         return middle, out, edge.length
 
-    def _relieve(self, frame, x0, x1, along):
+    def _relieve(self, frame, x0, x1, along, child):
         sheet, w = self.sheet, self.sheet.relief
         depth = max(sheet.r + sheet.t, w / 2)
+        bend = sheet.bends[-1]
         for x, away in ((x0, -1), (x1, 1)):
             point = (frame * Pos(x, 0)).position
             if touches(self.face, (frame * Pos(x + away * 1e-4, -1e-4)).position):
@@ -213,6 +214,13 @@ class Panel:
                 if depth > w / 2 + TOL:
                     self.cuts.append(rect(middle - w / 2, middle + w / 2, w / 2 - depth, 0).moved(frame))
                 self.cuts.append(disc(w / 2, middle, w / 2 - depth).moved(frame))
-            if any((point - p).length < TOL and along.cross(d).length > TOL for p, d in self.ends):
+            found = [o for p, d, *o in self.ends if (point - p).length < TOL and along.cross(d).length > TOL]
+            end = (bend, "x0" if away < 0 else "x1", child, x)
+            if found:
                 self.cuts.append(disc(w, point.X, point.Y))
-            self.ends.append((point, along))
+                # open the relief to the outside: both bends stop short of the corner, and both flanges are notched
+                for other, side, panel, at in [end, *found]:
+                    if other["x1"] - other["x0"] > 2 * w:
+                        other[side] = at + (w if side == "x0" else -w)
+                        panel.cuts.append(disc(w, at, 0))
+            self.ends.append((point, along, *end))

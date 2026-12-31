@@ -76,6 +76,7 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
   "measure": null,                 // or the last answer of /api/measure
   "notes": [ { "id": 3, "ref": "bracket/post#face2", "point": [x,y,z], "text": "too thin", "by": "person", "done": false } ],
   "film": null,                    // or { "id", "path", "done": 0.4, "error": null } while one is made and until the next
+  "simulation": null,              // or the last one, see Simulation
   "activity": [                    // what happened, oldest first, the last 200
     { "id": 12, "time": 1790000000.0, "kind": "build", "by": "server", "text": "Changed Post", "detail": "Changed: BRK-102 Post\nVolume: -120 mm³", "refs": ["bracket/post"], "ok": true, "build": 7 } ]
 }
@@ -100,7 +101,9 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `POST /api/rebuild` | `{ "wait": 60 }` | Builds again in a new process, then answers the state. |
 | `POST /api/check` | `{ "wait": 60 }` | Waits up to `wait` seconds for the checks of the newest build, then answers the state. |
 | `POST /api/run` | `{ "code": "...", "timeout": 30 }` | Runs Python on the shown shapes, see Asking by code. |
-| `POST /api/export` | `{ "path", "refs"?, "each"?, "overwrite"? }` | Writes a file, see Exporting. |
+| `POST /api/simulate` | `{ "code": "...", "seconds": 3, "wait": 60 }` | Runs the shown build by real physics, then answers the state, see Simulation. It takes the place of one that still runs. |
+| `GET /api/simulation?id=ID` | | How everything moved, see Simulation. |
+| `POST /api/export` | `{ "path", "refs"?, "each"?, "format"?, "sheets"?, "overwrite"? }` | Writes a file, see Exporting. |
 | `GET /api/export?format=step&ref=..` | | The same as a download. `ref` may repeat; none means everything. With `each=1`, one `.zip` with a file per different part, named as `each` names them. |
 | `POST /api/activity` | `{ "text", "kind"?, "refs"?, "ok"?, "by"? }` | Adds a line to the activity, answers it. |
 | `GET /api/history` | | What playback and films need, see History. |
@@ -126,7 +129,7 @@ The server keeps every build, so that the page can play back how the model came 
 ### Speed
 
 - One warm worker always waits. A build, a measurement, a question, or an export takes an idle worker, the last used first. When none is left idle, the server starts another in the background, once the first one is ready. At most two measurements, questions, or exports run at a time; the rest wait their turn, and a build never waits.
-- A worker goes back to idle after its job. It first forgets the modules it loaded from the person's folders and undoes what a script commonly leaves behind. It is replaced after a crash, a timeout, a thread left running, 100 builds, or 1.5 GB. A worker that passes 4 GB during a job is stopped, and the job fails.
+- A worker goes back to idle after its job. It first forgets the modules it loaded from the person's folders and undoes what a script commonly leaves behind. It is replaced after a crash, a timeout, a thread left running, 100 builds, or 1.5 GB. A worker that passes 4 GB during a job is stopped, and the job fails with a message that says so. The variable `LIVE_CAD_MEMORY` sets another number of GB. One over 1 GB is also stopped when the whole computer has less than 0.5 GB left.
 - A worker runs with the versions in `server/worker.py.lock`, and no other.
 - A save during a build stops that build and starts the new one.
 - A mesh is named by a hash of its exact shape, without its place. A shape that was meshed before, in this build or an earlier one, is not meshed again. Copies of a screw are one mesh.
@@ -171,7 +174,8 @@ After every build the server checks it in the background, in slices of about 3 s
   "build": 7, "running": false, "seconds": 8.2, "error": null,
   "progress": null,                // or { "done": 40, "total": 200, "label": "Fit and making" }
   "overlaps": [ { "a": ref, "b": ref, "pairs": [[ref, ref]], "count": 4, "volume": 35.2, "depth": 0.8, "center": [x,y,z],
-                  "kind": "overlap" } ],   // or "fit": a thread or a press fit, which overlaps on purpose
+                  "kind": "overlap" } ],   // or "fit": it overlaps on purpose, as a thread of a screw or nut, a press fit
+                                           // of at most 0.1% of the diameter plus 0.03 mm, or wires in one bundle
   "motion": [ { "joint": "Shoulder", "kind": "hinge", "a": ref, "b": ref, "from": 62, "to": 80, "worst": 80, "volume": 410 } ],
   "loose": [[ref, ref]],           // parts, or groups of parts, that touch nothing else
   "making": [ { "refs": [ref], "process": "laser", "name": "Laser cut",
@@ -185,18 +189,34 @@ A script says on the part itself how it is made and loaded. Set these last: a bo
 
 | Attribute | Value |
 | --- | --- |
-| `part.process` | `laser`, `waterjet`, `router`, `bend`, `tube`, `mill`, `mill5`, `turn`, `print`, `bought`, or `wire`. Without it a part is not checked for making, and the last two never are. |
+| `part.process` | `laser`, `waterjet`, `router`, `bend`, `tube`, `mill`, `mill5`, `turn`, `millturn`, `print`, `bought`, or `wire`. Without it a part is not checked for making, and the last two never are. |
 | `part.k` | The K-factor of a bent part, for its flat pattern, 0.44 when it sets none. `library/sheet_metal.py` sets it. |
 | `part.wire` | From `library/wiring.py`: name, gauge, color, ends, and cut length, for the cut list. |
 | `part.study` | From `strength.study(...)` in `library/`. Solved by `server/strength.py`, in a process of its own. |
+| `part.drawing` | What its drawing says that no shape shows, see Drawings. |
 
 They stand in `model.json` as `process` and `study`. An assembly that is `bought`, such as a bearing, comes in one piece: its parts carry `unit`, the ref of that assembly, and count as one in lists and checks. Screws, nuts, washers, and bearings of `bd_warehouse` are `bought` by themselves. Your own shop's limits go into `shop.json` beside the model, by process: `{ "laser": { "max_thickness": 10 } }`.
 
-`GET /api/field?key=KEY` answers little-endian float32: for each vertex of the part's mesh, in its order, the stress in MPa and the displacement x, y, z in mm, in the mesh's own coordinates.
+`GET /api/field?key=KEY` answers the surface as it was solved, in the part's own coordinates, little-endian: two uint32, how many vertices and triangles; for each vertex seven float32, its x, y, z, the stress in MPa, and the displacement x, y, z in mm; for each triangle three uint32, its vertices.
 
 ### Exporting
 
-`path` is absolute, and its ending gives the format: `.step`, `.stl`, `.3mf`, `.glb`, `.brep`, `.dxf`, or `.csv`. A `.dxf` is the flat pattern of one part whose process starts from a sheet, in mm, with the layers `CUT`, `BEND`, and `MARK`. A `.csv` is the cut list: what to make, buy, and wire. With `each`, `path` is a folder, `format` is needed, and every different part becomes one file. The answer is `{ "files": [ { "path", "refs", "count", "size" } ] }`. A file that exists answers 400 without `overwrite`.
+`path` is absolute, and its ending gives the format: `.step`, `.stl`, `.3mf`, `.glb`, `.brep`, `.dxf`, `.csv`, or `.pdf`. A `.dxf` is the flat pattern of one part whose process starts from a sheet, in mm, with the layers `CUT`, `BEND`, and `MARK`. A `.csv` is the cut list: what to make, buy, and wire. A `.pdf` holds the drawings, see Drawings. With `each`, `path` is a folder, `format` is needed, and every different part becomes one file. Printed parts go into those `.stl` and `.3mf` files as they lie on the printer: on the side that leaves the least hanging, on z = 0, in the middle. With `sheets` as well, and the format `dxf`, all flat parts are laid out on stock sheets, for each process, material, and thickness, and every sheet becomes one file, with its outline on the layer `SHEET`. The size of a sheet is the `sheet` of the process, which `shop.json` can set. Parts keep 5 mm, their thickness, or two cutters between them, whichever is most, and 10 mm to the border. Each of those files also says how much of the sheet is `used`, and `left` names what does not fit on one. The answer is `{ "files": [ { "path", "refs", "count", "size" } ], "left": [text] }`, where `left` names what a drawing lacks and why. A file that exists answers 400 without `overwrite`.
+
+### Drawings
+
+`server/cad_drawing.py` lays out the sheets in the worker, and `server/drawing.py` prints them as a PDF, in a process of its own. Of several parts comes first the assembly, with balloons and a parts list, then a sheet for each different part that is made: views, sizes, holes, bends, notes, and a title block. Every number is measured from the shape. What the shape cannot tell, the script says with `part.drawing`, a dictionary of any of these:
+
+| Key | Value |
+| --- | --- |
+| `tolerance` | General tolerance, such as `"±0.1 mm unless stated"`. |
+| `finish` | Surface finish, such as `"Ra 1.6"`. |
+| `fits` | `[ { "diameter": 22, "text": "H7" } ]`: added to every hole or shaft of that diameter. |
+| `threads` | `[ { "diameter": 8.5, "text": "M10×1.5 - 6H" } ]`: a hole of that diameter is tapped. |
+| `datum` | `[x, y, z]`: where the sizes start, in the part's own coordinates. |
+| `notes` | `[text]`. |
+
+`shop.json` beside the model holds what is the same on all sheets: `{ "drawing": { "paper": "mm" or "inch", "projection": "third" or "first", "tolerance", "finish", "drawn_by" } }`. Without them a sheet is in mm, on the smallest paper that fits, in third angle projection, and its tolerance says "Not stated".
 
 ### Moving the camera
 
@@ -223,6 +243,32 @@ The server keeps its data in `--data`: every build, the activity, and how the vi
 }
 ```
 
+### Simulation
+
+`POST /api/simulate` runs the shown build with MuJoCo in a process of its own, `server/physics.py`. Each joint carries one rigid body, with the mass, center, and inertia of its parts from their exact shapes and the densities that the window shows. What no joint moves is fixed, unless the code says `stand()`. The code says what drives the machine; the start of `server/physics.py` lists its names. A material or density is needed for every part.
+
+```jsonc
+"simulation": {
+  "id": "9f2c…", "build": 7, "seconds": 3, "running": false, "done": 1,
+  "error": null,                   // or why it stopped, with the line of the code
+  "output": "",                    // what the code printed, the last 4,000 characters
+  "summary": {
+    "joints": { "Shoulder": {      // degrees or mm, N, N·m, seconds
+      "end": 35, "speed": 327,     // where it ends, and its highest speed
+      "force": [[x,y,z], t], "moment": [[x,y,z], t],   // the largest through the joint, in the axes of the model as built, and when;
+                                   // the moment is about the joint's point, which goes along on a slide
+      "drive": [0.5, 1.8],         // of a joint that follows another: the most that it gets from it, N·m or N
+      "torque": [1.67, 1.8], "power": 3.5, "stall": 0.93,   // with a motor: the largest at the joint, in W, and its share of the stall torque
+      "goals": [ { "target": 35, "settled": 0.47, "overshoot": 0.66 } ] } },   // settled: seconds to within 2%, or "never"
+    "energy_J": 0.49,
+    "contacts": [ { "a": ref, "b": "floor", "force": 20, "t": 1 } ],   // the five hardest
+    "loose": { "line/box": { "at": [x,y,z], "moving": false } },       // center of mass at the end; "base" is the machine after stand()
+    "notes": [ "…" ] }             // what to know about these numbers, when there is something
+}
+```
+
+`GET /api/simulation?id=ID` answers `{ "seconds", "fps": 60, "joints": { "Shoulder": [0, …] }, "free": { ref: [[16 numbers], …] }, "base": [[16 numbers], …] or null, "torque": { "Shoulder": [0, …] } }`, one value per frame. The matrices are column-major and multiply the place as built from the left. The page plays a new run once, and the **Motion** panel plays it again. It never changes `view.pose`. The last 20 runs are kept.
+
 ### Films
 
 A film is playback saved as an MP4 file (H.264). The page draws every frame at its exact time, so a film looks the same on a slow computer, and making one is not tied to its length.
@@ -240,6 +286,7 @@ A film is playback saved as an MP4 file (H.264). The page draws every frame at i
   "captions": true,                // one line on what is being done, with the timeline
   "specs": true,                   // the table at the top right: number, size, mass, parts, builds, and time
   "background": "light",           // light | dark
+  "motion": false,                 // after the last build, the machine runs: true, the poses to go through, like [{ "Lift": 300 }, {}], or "simulation"
   "wait": 120                      // answer when it is done, or after this many seconds
 }
 ```
@@ -254,6 +301,8 @@ A film is playback saved as an MP4 file (H.264). The page draws every frame at i
 
 The server sends event `film` with this and an `id` to the newest page. The page sends its progress to `POST /api/film/ID/progress` as `{ "done": 0.4 }` and the finished file to `POST /api/film/ID`, or `{ "error": "..." }` to `POST /api/film/ID/error`. The server writes the file as it arrives, up to 4 GB, to a temporary name beside `path`, and then renames it. Progress shows in `film`. The person's own film from the page is a download and does not pass through the server.
 
+With `motion`, the film is longer than `seconds` by 2 seconds for each pose, 60 at most, and one at the end. `true` moves each joint through its limits in turn, and a hinge without limits half a turn each way. It starts and ends as built. The camera makes room for the whole way, and the caption names the joint that moves and its value. `"simulation"` plays the last simulation of the shown build in real time instead.
+
 A new part glides into place with a short fade, a changed part changes with a short glow, and a removed part fades out. In a film faster than that, these get shorter, never longer than the time to the next build.
 
 ### Pictures
@@ -262,17 +311,17 @@ The server sends event `shot` with `{ "id": "...", "width": 1200, "height": 800 
 
 With a `scene`, the picture does not come from the window but from a second view, which the person does not see change:
 
-`{ "view": "front", "refs": [ref], "explode": 0.6, "section": { "axis": "x", "offset": 0, "flip": false }, "background": "#ffffff" }`
+`{ "view": "front", "refs": [ref], "explode": 0.6, "section": { "axis": "x", "offset": 0, "flip": false }, "background": "white" }`
 
 Everything is optional. `refs` shows only those parts or assemblies. The model fills the picture, on white.
 
 ### Report
 
-The report is a PDF: a summary of one or two pages, then a binder with the request, the questions and answers, the requirements, the sources, pictures, parts, checks, files, builds, time, tokens, and the share of the plan. `server/binder.py` gathers it and `server/report.py` lays it out, in a process of its own.
+The report is a PDF: a summary of one or two pages, then a binder with the request, the questions and answers, the requirements, the sources, pictures, parts, checks, files, builds, time, tokens, the share of the plan, and the engineering drawings, each at its own paper size. `server/binder.py` gathers it and `server/report.py` lays it out, in a process of its own.
 
 `POST /api/report` takes what nothing else knows:
 
-`{ "path": "...pdf", "purpose": "...", "result": "...", "open": [], "risks": [], "next": [], "plan": "pro" | "max" | "ultra", "prepared_for": "...", "prepared_by": "...", "paper": "a4" | "letter", "overwrite": false }`
+`{ "path": "...pdf", "purpose": "...", "result": "...", "open": [], "risks": [], "next": [], "plan": "pro" | "max" | "ultra", "prepared_for": "...", "prepared_by": "...", "paper": "a4" | "letter", "drawings": true, "overwrite": false }`
 
 The rest comes from three places. What is not there is left out or named as missing, and never filled in.
 

@@ -165,6 +165,10 @@ class Handler(Routes, BaseHTTPRequestHandler):
                 return self.send(200, (app.data / "fields" / key).read_bytes(), "application/octet-stream")
             except OSError:
                 raise Bad("that field is gone", 404)
+        if path == "/api/simulation":
+            name = query.get("id", [""])[0]
+            need(re.fullmatch(r"[0-9a-f]{16}", name), "not a simulation")
+            return self.send(200, app.run_file(name))
         if path == "/api/export":
             return self.download(query)
         raise Bad("not found", 404)

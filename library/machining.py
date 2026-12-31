@@ -27,6 +27,8 @@ def positive(**values):
 
 def full_size(size):
     """'M3' to the coarse thread 'M3-0.5'; a size with a pitch stays as it is."""
+    if not size.startswith("M"):
+        raise ValueError(f"{size} is not a metric thread size: use one such as M3 or M8-1.")
     if "-" in size:
         return size
     for full in SocketHeadCapScrew.sizes("iso4762"):
@@ -130,8 +132,11 @@ def tapped(size, depth, blind=True):
     size = full_size(size)
     if size not in Screw.tap_hole_data:
         raise ValueError(f"There is no tap drill for {size}: use a size such as M3 or M8-1.")
-    r = Screw.tap_hole_data[size]["Soft"] / 2
-    drill = depth + TAP_LEAD * float(size.split("-")[1]) if blind else depth
+    diameter, pitch = map(float, size[1:].split("-")[:2])
+    table = Screw.tap_hole_data[size]["Soft"]
+    # the table is wrong for a few sizes, such as M22-2.5: diameter less pitch is the shop rule
+    r = (table if abs(table - (diameter - pitch)) <= 0.2 else diameter - pitch) / 2
+    drill = depth + TAP_LEAD * pitch if blind else depth
     cutter = Solid.make_cylinder(r, drill, Plane((0, 0, -drill)))
     if blind:
         point = r / math.tan(math.radians(DRILL_POINT / 2))

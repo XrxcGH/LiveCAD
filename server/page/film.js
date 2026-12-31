@@ -7,6 +7,8 @@ import { makeTimeline, beginning, elapsed } from './timeline.js';
 import { between, basis, look } from './camera.js';
 import { SHAPES, kindOf } from './marks.js';
 import { faceColors, resolve } from './looks.js';
+import { isPosed, limitsOf, placer, valueOf, within } from './joints.js';
+import { loadRun } from './simulation.js';
 import { api } from './net.js';
 import { app } from './store.js';
 import * as refs from './refs.js';
@@ -16,6 +18,7 @@ const TALL = Math.tan(FOV * Math.PI / 360);
 // How much of the frame the model fills at most.
 const WIDE = 0.86, HIGH = 0.73;
 const ORBIT_SPEED = 6; // degrees a second
+const LEG = 2; // seconds from one pose to the next
 const NEAREST = 0.4; // how close the camera goes to new parts, as a share of its distance from the whole model
 export const AHEAD = 2; // seconds the camera sees a build coming
 
@@ -54,8 +57,68 @@ function recordedAt(views, t) {
 
 const nameOf = label => refs.nameOf?.(label) ?? { number: null, name: label };
 const stem = build => build.name.replace(/\.[^.]*$/, '');
-// The name in the model itself, or else that of its file.
-const ownName = async build => refs.modelName((await (await api(`model.json?b=${build.id}`)).json()).parts) ?? nameOf(stem(build));
+
+// How the finished machine runs: through these poses, or with `true` each joint through its range, and back to as
+// built. Null when nothing can move.
+export function runOf({ joints = [], parts }, poses) {
+  if (poses === true) poses = joints.filter(j => !j.follows && (j.limits || j.kind === 'hinge'))
+    .flatMap(j => [...[...limitsOf(j)].reverse().filter(Boolean).map(value => ({ [j.name]: value })), {}]);
+  if (!joints.length || !poses.length) return null;
+  const named = new Map(joints.map(j => [j.name, j])), stops = [{}, ...poses, {}], legs = stops.length - (isPosed(poses.at(-1)) ? 1 : 2);
+  const each = Math.min(LEG, 60 / legs), seconds = legs * each;
+  const names = joints.filter(j => !j.follows).map(j => j.name), value = (n, name) => stops[n][name] ?? 0;
+  const legAt = t => Math.min(legs - 1, Math.max(0, Math.floor(t / each)));
+  const at = t => {
+    const n = legAt(t), k = ease(t / each - n);
+    return { pose: Object.fromEntries(names.map(name => [name, value(n, name) + (value(n + 1, name) - value(n, name)) * k])) };
+  };
+  const told = t => {
+    const n = legAt(t), { pose } = at(t);
+    return names.filter(name => value(n, name) !== value(n + 1, name))
+      .map(name => `${nameOf(name).name} ${Math.round(valueOf(named, name, pose))}${named.get(name).kind === 'hinge' ? '°' : ' mm'}`).join(', ');
+  };
+  return { seconds, at, told, boxes: roomOf({ joints, parts }, { seconds, at }, legs * 12) };
+}
+
+// The room a run needs: a box round all that moves as one, at every step of the way. What flies off is let go.
+function roomOf({ joints = [], parts }, { seconds, at }, steps) {
+  const named = new Map(joints.map(j => [j.name, j])), loose = (at(0).free ?? []).map(([ref]) => ref);
+  const bodies = new Map(), all = new THREE.Box3();
+  for (const { ref, joint, bbox } of parts) {
+    const n = loose.findIndex(above => within(ref, above)), key = n < 0 ? joint : n;
+    if (!bodies.has(key)) bodies.set(key, { ref, joint, box: new THREE.Box3() });
+    bodies.get(key).box.union(new THREE.Box3(...bbox.map(corner => new THREE.Vector3(...corner))));
+  }
+  for (const { box } of bodies.values()) all.union(box);
+  const near = all.clone().expandByScalar(all.getSize(new THREE.Vector3()).length()), boxes = [];
+  for (let k = 0; k <= steps; k++) {
+    const place = placer(named, at(k / steps * seconds));
+    for (const { ref, joint, box } of bodies.values()) {
+      const moved = place(ref, joint), now = moved ? box.clone().applyMatrix4(moved) : box;
+      if ((moved || !k) && near.intersectsBox(now)) boxes.push(now);
+    }
+  }
+  return boxes;
+}
+
+// The last simulation, as a film shows it.
+async function simulated(model, { id }) {
+  const run = await loadRun(id);
+  return { ...run, told: t => `Simulation, ${Math.min(run.seconds, t).toFixed(1)} s`, boxes: roomOf(model, run, 120) };
+}
+
+// The timeline of a film, with the model's own name, and after the last build the machine that runs.
+export async function layOut(history, options) {
+  const timeline = makeTimeline(history, options);
+  if (!timeline) return null;
+  const build = timeline.builds.at(-1), model = await (await api(`model.json?b=${build.id}`)).json();
+  timeline.own = refs.modelName(model.parts) ?? nameOf(stem(build));
+  const { simulation } = app.state;
+  if (options.motion === 'simulation' && !(simulation?.build === build.id && simulation.summary)) throw new Error('the simulation is of another build');
+  return withRun(timeline, options.motion === 'simulation' ? await simulated(model, simulation)
+    : options.motion ? runOf(model, options.motion) : null);
+}
+export const withRun = (timeline, run) => run ? Object.assign(timeline, { run, built: timeline.seconds, seconds: timeline.seconds + run.seconds + 1, hold: 1 }) : timeline;
 
 // Where the specs table goes, at the top right. Its rows are fixed, so that nothing moves as values change.
 function table(timeline, [w, h]) {
@@ -86,17 +149,20 @@ export function viewAt(timeline, t, options, size, current, boxesOf) {
   const aimAt = own ? () => current : follows ? t => recordedAt(timeline.views, t) : t => turned(t, timeline.seconds);
   // Cuts and hidden parts came and went while the work was done: only the recorded camera shows them.
   const { camera: _, build, time, at, ...kept } = follows ? timeline.views.findLast(v => v.time <= timeline.realAt(t)) ?? {} : {};
-  const base = own ? { ...(timeline.view ??= structuredClone(app.view)), selection: [], moves: {}, compare: 0 } : { ...plain, ...kept };
+  // still and grow take only their angle from the window (`current`), not its explode, colors, or see-through parts.
+  const base = { ...plain, ...kept };
   const area = safeArea(timeline, size, options.specs !== false);
   // Each build has one place for the camera, good for all the time it shows. The camera glides from one
   // to the next, ahead of the build, so that the frame is wide enough before a part appears.
-  const target = new THREE.Vector3(), { seconds, places = timeline.places = new Map() } = timeline;
-  // After the last new parts, the whole model.
-  const count = timeline.starts.length, starts = closer ? [...timeline.starts, seconds - 0.5] : timeline.starts;
+  const target = new THREE.Vector3(), { seconds, run, built = seconds, places = timeline.places = new Map() } = timeline;
+  // After the last new parts, the whole model, and then room for it to run.
+  const count = timeline.starts.length, still = how === 'still';
+  const starts = [...timeline.starts, ...closer ? [built - 0.5] : [], ...run && !still ? [built] : []];
   let distance = 0, sum = 0;
   for (let i = timeline.indexAt(t); i < starts.length && (starts[i] < t + AHEAD || !sum); i++) {
     const share = glide((starts[i + 1] ?? Infinity) - t) - (i ? glide(starts[i] - t) : 0);
-    const boxes = places.has(i) ? null : how === 'still' ? largest(timeline.builds) : boxesOf(Math.min(i, count - 1));
+    const boxes = places.has(i) ? null : still ? [...largest(timeline.builds), ...run?.boxes ?? []]
+      : run && i === starts.length - 1 ? run.boxes : boxesOf(Math.min(i, count - 1));
     if (boxes) {
       // An orbit fits the whole turn, so that it moves back only when the model grows.
       const part = follows || closer, from = part ? Math.max(0, starts[i] - AHEAD) : 0, to = part ? starts[i + 1] ?? seconds : seconds;
@@ -117,7 +183,7 @@ export function viewAt(timeline, t, options, size, current, boxesOf) {
   target.addScaledVector(u, -(area.top + area.bottom) / 2 * TALL * distance);
   const camera = { target: target.toArray(), position: target.clone().addScaledVector(f, -distance).toArray(), up: u.toArray(),
     height: 2 * distance * TALL, projection: 'perspective', fov: FOV };
-  return { ...base, camera };
+  return { ...base, ...run && t >= built ? run.at(t - built) : {}, camera };
 }
 
 // One box round every build of the film.
@@ -126,7 +192,10 @@ const largest = builds => [builds.reduce((box, { summary }) =>
 
 // How much of the glide is done `left` seconds before its end: 0 to 1, without a start or a stop to notice.
 function glide(left) {
-  const k = Math.min(1, Math.max(0, left / AHEAD));
+  return ease(left / AHEAD);
+}
+function ease(share) {
+  const k = Math.min(1, Math.max(0, share));
   return k * k * k * (k * (6 * k - 15) + 10);
 }
 
@@ -223,7 +292,7 @@ function captions(ctx, timeline, t, [w, h], dark) {
   marks(ctx, timeline, t, i, { x: edge, y: rule, width: w - edge * 2, unit, ink, quiet, ground });
 
   // What Claude said it was doing; else what this build changed.
-  const said = timeline.said.findLast(s => s.at <= t + 1e-9 && t - s.at < 6)?.text ?? changed(build.change);
+  const said = t >= timeline.built ? timeline.run.told(t - timeline.built) : timeline.said.findLast(s => s.at <= t + 1e-9 && t - s.at < 6)?.text ?? changed(build.change);
   if (t >= timeline.seconds - timeline.hold || !said) return;
   ctx.fillStyle = ink;
   ctx.font = font(500, size);
@@ -324,7 +393,6 @@ const font = (weight, px) => `${weight} ${px}px system-ui, "Segoe UI", sans-seri
 
 // Draws film time t onto ctx at `size`.
 export async function drawFrame(studio, replay, t, options, size, current, ctx) {
-  replay.timeline.own ??= await ownName(replay.timeline.builds.at(-1));
   await replay.prepare(t);
   const view = viewAt(replay.timeline, t, options, size, current, replay.boxes);
   studio.viewer.cam = view.camera;
@@ -345,7 +413,7 @@ export function disposeStudio(studio) {
 export async function makeFilm(history, options, { progress, signal } = {}) {
   const size = (options.size ?? [1920, 1080]).map(v => v - v % 2), fps = options.fps ?? 30;
   if (!await canEncode(size, fps)) throw new Error('This browser cannot encode H.264 video, so it cannot make a film.');
-  const timeline = makeTimeline(history, { ...options, from: options.from ?? history.builds[beginning(history.builds)]?.id });
+  const timeline = await layOut(history, { ...options, from: options.from ?? history.builds[beginning(history.builds)]?.id });
   if (!timeline) throw new Error('There is no build to film yet.');
   const studio = makeStudio(options.background);
   const replay = createReplay(studio.viewer, timeline, AHEAD);

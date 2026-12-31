@@ -1,4 +1,5 @@
 """Exact shapes to triangles, shared between builds by the hash of the shape."""
+import functools
 import hashlib
 import io
 import itertools
@@ -65,16 +66,17 @@ def triangles(face):
     mesh = BRep_Tool.Triangulation_s(face, location)
     if mesh is None:
         return None
-    trsf = location.Transformation()
-    matrix = np.array([[trsf.Value(r, c) for c in range(1, 5)] for r in range(1, 4)])
-    turn, shift = matrix[:, :3], matrix[:, 3]
     count = range(1, mesh.NbNodes() + 1)
-    points = np.array([xyz(mesh.Node(i)) for i in count]) @ turn.T + shift
+    points = np.array([p.Coord() for p in map(mesh.Node, count)])
     BRepLib_ToolTriangulatedShape.ComputeNormals_s(face, mesh)
-    normals = np.array([xyz(mesh.Normal(i)) for i in count]) @ turn.T
-    normals /= np.maximum(np.linalg.norm(normals, axis=1), 1e-12)[:, None]
+    normals = np.array([n.Coord() for n in map(mesh.Normal, count)])
+    if not location.IsIdentity():
+        trsf = location.Transformation()
+        matrix = np.array([[trsf.Value(r, c) for c in range(1, 5)] for r in range(1, 4)])
+        points, normals = points @ matrix[:, :3].T + matrix[:, 3], normals @ matrix[:, :3].T
+    normals /= np.maximum(np.sqrt((normals * normals).sum(1)), 1e-12)[:, None]
     # by number: a loop over mesh.Triangles() takes 26 times as long
-    index = np.array([mesh.Triangle(i).Get() for i in range(1, mesh.NbTriangles() + 1)], dtype=np.uint32) - 1
+    index = np.array([t.Get() for t in map(mesh.Triangle, range(1, mesh.NbTriangles() + 1))], dtype=np.uint32) - 1
     if face.Orientation() == TopAbs_Orientation.TopAbs_REVERSED:
         normals = -normals
         index = index[:, [0, 2, 1]]
@@ -211,6 +213,7 @@ def read_header(path):
         return json.loads(f.read(int.from_bytes(f.read(4), "little")))
 
 
+@functools.lru_cache(200)
 def vertices(data, name):
     """Every point of a mesh: of its faces and of its lines, which is all a wire has."""
     faces, normals, lines = (HEADERS[name][k] for k in ("positions", "normals", "lines"))

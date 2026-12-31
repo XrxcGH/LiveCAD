@@ -218,5 +218,7 @@ summary { cursor: pointer; }
 .joint input[type=range], .joint-ends { grid-column: 1 / -1; }
 .joint-ends { display: flex; justify-content: space-between; gap: 8px; font-size: var(--small); line-height: 16px; font-variant-numeric: tabular-nums; }
 .joint-ends span { overflow-wrap: anywhere; }
+.joint .clock { grid-column: 2 / 4; font-variant-numeric: tabular-nums; text-align: right; }
+.run-facts { grid-column: 1 / -1; }
 .joints + .buttons, .joints-none { padding: 10px 12px; }
 .joints-none { color: var(--quiet); }
