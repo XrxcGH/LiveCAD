@@ -971,7 +971,7 @@ result = Box(1, 1, 1)
 
     def test_6da_the_persons_modules_win(self):
         names = ("history", "look", "app", "checks", "pool", "films", "queries", "builder", "routes", "server", "worker",
-                 "binder", "checker", "report", "stock", "strength")
+                 "binder", "checker", "report", "stock", "strength", "orders")
         folder = self.folder / "mine"
         folder.mkdir()
         for name in names:
