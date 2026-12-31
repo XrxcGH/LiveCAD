@@ -5,6 +5,7 @@ import { initGrip, setPanel } from './tree.js';
 import { propertiesPanel } from './props.js';
 import { looksPanel, partsTable } from './lists.js';
 import { checksPanel } from './checksui.js';
+import { motionPanel } from './motionui.js';
 import { activityPanel, notesPanel } from './log.js';
 
 // Each panel builds its content once it opens, and answers a function that brings it up to date.
@@ -12,6 +13,7 @@ export const PANELS = {
   properties: { icon: 'properties', label: 'Properties', make: propertiesPanel },
   looks: { icon: 'appearance', label: 'Appearance and material', make: looksPanel },
   table: { icon: 'table', label: 'Parts table', make: partsTable },
+  motion: { icon: 'motion', label: 'Motion', make: motionPanel },
   checks: { icon: 'checks', label: 'Checks', make: checksPanel },
   activity: { icon: 'activity', label: 'Activity', make: activityPanel },
   notes: { icon: 'note', label: 'Notes', make: notesPanel },
@@ -59,4 +61,6 @@ export function badge(name, count) {
   b.dataset.count = count || '';
   b.setAttribute('aria-label', count ? `${PANELS[name].label}, ${count}` : PANELS[name].label);
 }
+// The button of a panel that has nothing for this model is left out, unless that panel is open.
+export function showButton(name, useful) { PANELS[name].button.hidden = !useful && shown !== name; }
 app.openDock = openDock;

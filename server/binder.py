@@ -1,8 +1,10 @@
 """The project report: gathers what this model, its record, and requirements.md know. report.py lays it out."""
+import contextlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -11,7 +13,7 @@ from pathlib import Path
 
 from cad_processes import PROCESSES
 from checks import Bad, need, number, strings
-from history import NUMBERED, add_line, built_text
+from history import NUMBERED, add_line, built_text, read_lines
 from pool import HERE
 
 TEXTS = ("purpose", "result")  # what only the writer of the design can say
@@ -34,21 +36,21 @@ METHOD = [
 def valid_entry(e):
     """Is this a line of the record, as record.ts sends it?"""
     fields = KINDS.get(e.get("kind")) if type(e) is dict else None
-    return bool(fields) and all(k in e and (number(e[k]) and e[k] >= 0 if k in (*COUNTS, "seconds", "used")
+    return bool(fields) and number(e.get("t", 0)) and all(k in e and (number(e[k]) and e[k] >= 0 if k in (*COUNTS, "seconds", "used")
                                             else type(e[k]) is str or k == "answer" and e[k] is None) for k in fields)
 
 
 def tables(text):
     """The Markdown tables of a text, each as (heads, rows)."""
     cells = lambda line: [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
-    found, lines = [], text.splitlines()
+    found, lines, end = [], text.splitlines(), 0
     for i, line in enumerate(lines[1:], 1):
-        if re.fullmatch(r"\s*\|?[\s:|-]*-[\s:|-]*\|[\s:|-]*", line) and "|" in lines[i - 1]:
-            heads, rows = [h.lower() for h in cells(lines[i - 1])], []
-            for row in lines[i + 1:]:
-                if "|" not in row:
-                    break
-                rows.append(dict(zip(heads, cells(row))))
+        # Simple tests, and no row read twice: one pattern for it all takes cubic time, with the interpreter locked.
+        if i >= end and "-" in line and "|" in line and re.fullmatch(r"[\s:|-]+", line) and "|" in lines[i - 1]:
+            heads, rows, end = [h.lower() for h in cells(lines[i - 1])], [], i + 1
+            while end < len(lines) and "|" in lines[end]:
+                rows.append(dict(zip(heads, cells(lines[end]))))
+                end += 1
             found.append((heads, rows))
     return found
 
@@ -65,6 +67,15 @@ def noted(file):
         if kind:
             out[kind] += [{k: v for k, v in row.items() if v} for row in rows if row.get(kind)]
     return out
+
+
+def end_tree(process):
+    """End a process with its children: on Windows killing `uv` leaves its Python running."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+    else:
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)  # it was started as a session of its own
 
 
 def parted(label):
@@ -188,6 +199,7 @@ class Binder:
         return {"build": c["build"], "seconds": c["seconds"], "error": c["error"],
                 "fits": sum(o["kind"] == "fit" for o in c["overlaps"]),
                 "overlaps": list(cuts.values()),
+                "motion": [{**m, "a": name(m["a"]), "b": name(m["b"])} for m in c["motion"]],
                 "loose": [[name(r) for r in group] for group in c["loose"]],
                 "making": [{"name": name(m["refs"][0]), "quantity": len(m["refs"]), "process": m["name"],
                             "findings": [f["text"] for f in m["findings"]]} for m in c["making"]],
@@ -210,10 +222,12 @@ class Binder:
                                           "size": [b - a for a, b in zip(low, high)], "missing_mass": len(self.weighed["missing"])},
                      "builds": [{"id": e["id"], "time": e["time"], "seconds": e["seconds"], "parts": e["summary"]["parts"],
                                  "mass": (e.get("mass") or {}).get("total"), "change": built_text(e["summary"], e["change"])[0]}
-                                for e in self.history.values() if e["path"] == self.shown_path],
+                                for e in self.history.values()
+                                if os.path.normcase(e["path"]) == os.path.normcase(self.shown_path)],
                      "files": [{"file": os.path.basename(a["detail"].splitlines()[0]) if a["text"].startswith("Saved") else a["text"].split(" ", 1)[1],
                                 "what": "Video of the design" if a["text"].endswith(".mp4") else ""}
-                               for a in self.activity if a["kind"] == "export" and a["ok"] and " " in a["text"]]}
+                               for a in read_lines(self.data / "activity.jsonl", "id")
+                               if a["kind"] == "export" and a["ok"] and " " in a["text"]]}
             beside = Path(self.shown_path).parent
         notes, told = noted(beside / "requirements.md"), self.recorded()
         facts |= {k: v for k, v in told.items() if k != "windows"}
@@ -225,18 +239,34 @@ class Binder:
                             "decisions": [{"what": d["decision"], "why": d.get("why")} for d in notes["decision"]]}
         with tempfile.TemporaryDirectory(dir=self.data, ignore_cleanup_errors=True) as folder:
             facts["pictures"] = self.pictured(folder, label)
+            with self.cond:
+                need(self.current_build(facts["build"]), "the model changed while the report was made, make it again")
             facts["cover"] = facts["pictures"][0]["file"] if facts["pictures"] else None
             source = Path(folder, "report.json")
             source.write_text(json.dumps(facts), "utf-8")
             uv = os.environ.get("UV") or shutil.which("uv") or "uv"
             try:
-                done = subprocess.run([uv, "run", "--frozen", "--script", str(HERE / "report.py"), str(source), path],
-                                      capture_output=True, text=True, encoding="utf-8", timeout=300, stdin=subprocess.DEVNULL)
-                answer = json.loads(done.stdout.strip().splitlines()[-1])
+                process = subprocess.Popen(
+                    [uv, "run", "--frozen", "--script", str(HERE / "report.py"), str(source), path],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    encoding="utf-8", start_new_session=True)
+            except OSError as e:
+                raise Bad(f"the report could not be made: {e}")
+            with self.cond:
+                self.reports.add(process)
+            err = ""
+            try:
+                out, err = process.communicate(timeout=300)
+                answer = json.loads(out.strip().splitlines()[-1])
             except subprocess.TimeoutExpired:
+                end_tree(process)
+                process.communicate()
                 raise Bad("the report took longer than 300 s", 504)
-            except (OSError, ValueError, IndexError) as e:
-                raise Bad(f"the report could not be made: {done.stderr[-500:] if 'done' in locals() else e}")
+            except (ValueError, IndexError):
+                raise Bad(f"the report could not be made: {err[-500:]}")
+            finally:
+                with self.cond:
+                    self.reports.discard(process)
         need("error" not in answer, answer.get("error"))
         with self.cond:
             self.say("export", f"Saved {os.path.basename(path)}", by, detail=path)

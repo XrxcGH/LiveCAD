@@ -64,13 +64,14 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
     "stress": null,                // or the ref of a part to draw in the colors of its stress study
     "by": "claude",                // who sent the last change: claude, person, or a page's own id
     "compare": 0,                  // 0: only the new model, 1: only the previous one
-    "moves": {}                    // part ref -> { "position": [dx,dy,dz], "rotation": [rx,ry,rz] }
+    "moves": {},                   // part ref -> { "position": [dx,dy,dz], "rotation": [rx,ry,rz] }
+    "pose": { "Shoulder": 35 }     // joint -> degrees or mm, see Joints; one that is left out is at 0
   },
   "look": {                        // set in the window; wins over the script
     "bracket/post": { "material": "petg", "density": null, "color": "#e8a33d", "opacity": 1 },
     "bracket/post#face2": { "color": "#d33" }
   },
-  "mass": { "total": 58.2, "center": [x,y,z], "missing": ["bracket/screw"] },   // grams, moves ignored; null without a model
+  "mass": { "total": 58.2, "center": [x,y,z], "missing": ["bracket/screw"] },   // grams, moves and pose ignored; null without a model
   "checks": null,                  // or what was found in the shown build, see Checks
   "measure": null,                 // or the last answer of /api/measure
   "notes": [ { "id": 3, "ref": "bracket/post#face2", "point": [x,y,z], "text": "too thin", "by": "person", "done": false } ],
@@ -95,7 +96,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `GET /api/state?wait=60` | | The state, after waiting up to `wait` seconds for a running build to end. With a wait above 0, the watched files are looked at first, so that a save just made is built before the answer. |
 | `POST /api/open` | `{ "path": "...", "wait": 60 }` | Opens a `.py`, `.step`, `.stp` or `.brep` file, builds it and watches it. Waits up to `wait` seconds for the build to end, then answers the state. |
 | `POST /api/saved` | `{ "path": "...", "wait": 20 }` | Says that a file was just saved. When it is watched, builds at once instead of waiting for the watcher, then answers the state. Otherwise answers `null`. |
-| `POST /api/rest` | `{}` | Stops the idle workers, because the work went on in another model. The next job starts one again. |
+| `POST /api/rest` | `{}` | Stops the idle workers, because the work went on in another model. A check under way finishes and then lets its worker go too. The next job starts one again. |
 | `POST /api/rebuild` | `{ "wait": 60 }` | Builds again in a new process, then answers the state. |
 | `POST /api/check` | `{ "wait": 60 }` | Waits up to `wait` seconds for the checks of the newest build, then answers the state. |
 | `POST /api/run` | `{ "code": "...", "timeout": 30 }` | Runs Python on the shown shapes, see Asking by code. |
@@ -139,11 +140,27 @@ The server keeps every build, so that the page can play back how the model came 
 | --- | --- |
 | `parts` | ref to build123d shape, in its place. Loaded when used. |
 | `info` | ref to the entry of `model.json` joined with that of its mesh |
+| `pose({joint: value})`, `joints` | How the model stands from there on, for all of the above and below; and what joints there are |
 | `measure(a, b=None)` | The answer of Measuring, without the lists of faces and edges, which are in `info` |
 | `view(**keys)`, `look(refs, **keys)` | What `/api/view` and `/api/look` do, applied when the code ends without an error |
 | everything in `build123d` | |
 
 It answers `{ "output": "what it printed, last 20,000 characters", "error": null, "seconds": 0.1 }`. `error` is null or a string. When another build is shown by the time the code ends, changes that name a face or edge are not applied, because it may be numbered differently, and `error` says to run it again. A last line that is an expression is printed. Changing a shape there changes nothing in the model.
+
+### Joints
+
+A script gives a part or a labeled Compound a joint with `library/motion.py`; everything in it moves along. How the model is built is 0 on every joint. `model.json` lists them, and names the one that moves each part:
+
+```jsonc
+"joints": [ { "name": "Elbow", "kind": "hinge", "ref": "lamp/lower/upper", "point": [0,0,198], "direction": [0,1,0],   // in place
+              "limits": [-150, 150],       // degrees, or mm for a "slide"; null without
+              "on": "Shoulder",            // the joint that carries it, or null
+              "follows": null } ]          // or [joint, ratio]: its value is the ratio times the value of that one
+```
+
+A part of joint J goes to M(J) times its place as built, where M(J) is M of the joint that carries J, times the turn about its axis or the slide along it, both as built. `server/cad_motion.py` and `server/page/joints.js` hold this. `view.pose` moves the joints that follow none, within their limits; anything else is refused. After a rebuild it keeps the values that still fit. Measuring, exports, and the mass are of the model as built.
+
+After the other checks, each joint goes through its limits while the others stay at 0, a hinge without limits once around, and a slide without limits not at all. `motion` tells where two parts then cut into each other that do not as built. Steps are as small as the parts are close: at least one for each millimeter of motion where they touch, up to 120 for a pair.
 
 ### Checks
 
@@ -155,6 +172,7 @@ After every build the server checks it in the background, in slices of about 3 s
   "progress": null,                // or { "done": 40, "total": 200, "label": "Fit and making" }
   "overlaps": [ { "a": ref, "b": ref, "pairs": [[ref, ref]], "count": 4, "volume": 35.2, "depth": 0.8, "center": [x,y,z],
                   "kind": "overlap" } ],   // or "fit": a thread or a press fit, which overlaps on purpose
+  "motion": [ { "joint": "Shoulder", "kind": "hinge", "a": ref, "b": ref, "from": 62, "to": 80, "worst": 80, "volume": 410 } ],
   "loose": [[ref, ref]],           // parts, or groups of parts, that touch nothing else
   "making": [ { "refs": [ref], "process": "laser", "name": "Laser cut",
                 "findings": [ { "rule": "hole-size", "text": "...", "faces": [3, 5] } ] } ],   // only parts with findings
@@ -319,9 +337,11 @@ The server keeps `look` in `NAME.look.json` beside the model, written when someo
       "matrix": [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,6,1],   // where it is: 16 numbers, column by column; null when it does not move
       "color": "#e8a33d",          // null when neither the script nor its material sets one
       "material": "petg", "density": 1.27,       // from the script, g/cm³; null when it sets none
-      "bbox": [[..],[..]], "center": [0,0,24]    // in place
+      "bbox": [[..],[..]], "center": [0,0,24],   // in place
+      "joint": "Shoulder"          // the joint that moves it; left out when none does
     }
-  ]
+  ],
+  "joints": []                     // see Joints
 }
 ```
 

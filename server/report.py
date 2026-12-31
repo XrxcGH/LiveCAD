@@ -38,6 +38,7 @@ HEAD = colors.HexColor("#eef1f4")
 GRAY = colors.HexColor("#555555")
 MARGIN = 20 * mm
 NONE = "Not recorded"
+PIECE = 450  # points: the most one table cell holds; a page's frame has over 670
 
 WINDOWS, MAC, LINUX = "C:/Windows/Fonts/", "/System/Library/Fonts/Supplemental/", "/usr/share/fonts/"
 TEXT_FONTS = [  # regular, bold
@@ -231,6 +232,45 @@ def cell_of(text, width, right):
     return P(text, CELL_R if right else CELL)
 
 
+def pieces(cell, width):
+    """A cell as one or more, none taller than PIECE."""
+    if isinstance(cell, (str, Drawing)):
+        return [cell]
+    out, used, queue = [[]], 0, list(cell) if isinstance(cell, list) else [cell]
+    while queue:
+        flowable = queue.pop(0)
+        tall = flowable.wrap(width, 1e6)[1]
+        if used + tall <= PIECE:
+            out[-1].append(flowable)
+            used += tall
+            continue
+        parts = flowable.split(width, PIECE - used)
+        if len(parts) == 2:
+            out[-1].append(parts[0])
+            queue.insert(0, parts[1])
+        elif out[-1]:
+            queue.insert(0, flowable)
+        else:
+            out[-1].append(flowable)  # nothing to split it by
+            continue
+        out.append([])
+        used = 0
+    return out
+
+
+def cut_rows(rows, widths):
+    """Rows none of which is taller than a page, and which of them come from a tall row. A tall row is cut here into
+    several: reportlab's own splitting inside a row draws below the page with some fonts."""
+    out, cut = [], []
+    for row in rows:
+        columns = [pieces(cell, width - 8) for cell, width in zip(row, widths)]
+        most = max(map(len, columns))
+        if most > 1:
+            cut += range(len(out), len(out) + most)
+        out += [[column[n] if n < len(column) else "" for column in columns] for n in range(most)]
+    return out, cut
+
+
 def table(width, columns, rows):
     """columns are (heading, weight, is a number); a cell is text or a flowable. The head repeats on each page."""
     whole = sum(weight for _, weight, _ in columns)
@@ -239,13 +279,11 @@ def table(width, columns, rows):
     for row in rows:
         cells.append([cell_of(cell, widths[n] - 8, columns[n][2]) if isinstance(cell, str) else cell
                       for n, cell in enumerate(row)])
+    cells, cut = cut_rows(cells, widths)
     # Given once, or reportlab measures every row left at every page break: minutes for 2,000 parts.
     heights = [max(CELL.leading if isinstance(cell, str) else height(cell if isinstance(cell, list) else [cell], w - 8)
                    for cell, w in zip(row, widths)) + 8 for row in cells]
-    # A row that could be taller than a page is left unmeasured, so that it can be split. Only then are rows split:
-    # reportlab otherwise leaves a table head with nothing under it at the foot of a page.
-    out = LongTable(cells, colWidths=widths, rowHeights=[h if h < 500 else None for h in heights], repeatRows=1,
-                    splitByRow=1, splitInRow=3 if max(heights) >= 500 else 0, spaceAfter=10)
+    out = LongTable(cells, colWidths=widths, rowHeights=heights, repeatRows=1, spaceAfter=10)
     out.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("FONT", (0, 1), (-1, -1), "R", CELL.fontSize, CELL.leading),
@@ -254,8 +292,7 @@ def table(width, columns, rows):
         ("LINEBELOW", (0, 0), (-1, -1), 0.5, RULE),
         ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
         ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-        # reportlab splits a row rightly only from the top.
-        *(("VALIGN", (0, n), (-1, n), "TOP") for n, h in enumerate(heights) if h >= 500),
+        *(("VALIGN", (0, n), (-1, n), "TOP") for n in cut),
     ]))
     return out
 
@@ -356,7 +393,7 @@ def requirement_counts(requirements):
 def findings(checks):
     if not checks or checks.get("error"):
         return NONE
-    count = len(items(checks, "overlaps")) + len(items(checks, "loose"))
+    count = len(items(checks, "overlaps")) + len(items(checks, "motion")) + len(items(checks, "loose"))
     count += sum(len(items(m, "findings")) for m in items(checks, "making"))
     count += sum(s.get("ok") is False for s in items(checks, "strength"))
     return f"{count:,}"
@@ -498,7 +535,8 @@ def picture_grid(pictures, width, tall):
         cells.append([image, Spacer(0, 3), under] if image else [under])
     if len(cells) % 2:
         cells.append("")
-    out = Table([cells[n:n + 2] for n in range(0, len(cells), 2)], colWidths=[width / 2] * 2, spaceAfter=6)
+    rows, _ = cut_rows([cells[n:n + 2] for n in range(0, len(cells), 2)], [width / 2] * 2)  # a caption can be long
+    out = Table(rows, colWidths=[width / 2] * 2, spaceAfter=6)
     out.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
         ("LEFTPADDING", (0, 0), (-1, -1), 4), ("RIGHTPADDING", (0, 0), (-1, -1), 4),
@@ -641,6 +679,12 @@ def checks_section(data, width):
     fit.append(table(width, [("Part", 55, False), ("Overlaps with", 55, False), ("Count", 16, True),
                              ("Volume (mm³)", 25, True), ("Depth (mm)", 19, True)], rows)
                if rows else P("No overlaps were reported."))
+    if items(checks, "motion"):
+        unit = lambda m: "°" if m.get("kind") == "hinge" else " mm"
+        fit.append(P("These collide while a joint moves and the others stand as built:"))
+        fit.append(table(width, [("Part", 50, False), ("Collides with", 50, False), ("Joint", 35, False), ("From", 17, True), ("To", 18, True)], [
+            [said(m.get("a")), said(m.get("b")), said(m.get("joint")), num(m.get("from")) + unit(m), num(m.get("to")) + unit(m)]
+            for m in items(checks, "motion")]))
     loose = [markup(", ".join(map(str, g)) if isinstance(g, list) else str(g)) for g in items(checks, "loose")]
     fit += [P("Loose parts:" if loose else "No loose parts were reported."), *bullets(loose)]
     out += block(heading("Fit", H2), fit, width)
@@ -708,7 +752,8 @@ def plan_share(data, width):
                 row.append("Not known")
         rows.append(row)
     return [P(f"Plan: {name.capitalize() if isinstance(name, str) else NONE}. The points used are measured in the "
-              "person's own window while the project ran. Other sessions of the same account count in them."),
+              "person's own window, from the first to the last turn of the project, waiting time between turns "
+              "included. Other sessions of the same account count in them."),
             table(width, [("Window", 38, False), ("Measured", 30, True), ("On Pro", 32, True), ("On Max", 32, True),
                           ("On Ultra", 38, True)], rows),
             P("The other plans are figured from Anthropic's published multiples of Pro, read on 2026-12-31: Max is "

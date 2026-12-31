@@ -15,17 +15,19 @@ class Joints:
     Point and direction are in the coordinates of the whole model as it was built.
     """
 
-    def __init__(self, listed):
+    def __init__(self, listed, parts):
         self.all = {j["name"]: j for j in listed}
-        self.at = {j["ref"]: j["name"] for j in listed}
+        self.body = {ref: part.get("joint") for ref, part in parts.items()}  # the joint that moves each part, or None
 
-    def of(self, ref):
-        """The name of the joint that moves this part, or None."""
-        while ref:
-            if ref in self.at:
-                return self.at[ref]
-            ref = ref.rpartition("/")[0]
-        return None
+    def check(self, pose):
+        for name, value in pose.items():
+            joint = self.all.get(name)
+            if joint is None:
+                raise ValueError(f"There is no joint {name}. The joints: {', '.join(self.all) or 'none'}.")
+            if joint["follows"]:
+                raise ValueError(f"{name} follows {joint['follows'][0]}: move that one.")
+            if joint["limits"] and not joint["limits"][0] - 1e-9 <= value <= joint["limits"][1] + 1e-9:
+                raise ValueError(f"{name} goes from {joint['limits'][0]:g} to {joint['limits'][1]:g}, not to {value:g}.")
 
     def value(self, name, pose):
         j = self.all[name]
@@ -139,7 +141,7 @@ def pairs_of(build, joints):
     homes = np.array([np.reshape(build.parts[r]["matrix"] or np.eye(4).ravel(), (4, 4)).T for r in refs], float)
     boxes = np.array([build.parts[r]["bbox"] for r in refs], float)
     corners = np.array([[(b[i][0], b[j][1], b[k][2]) for i in (0, 1) for j in (0, 1) for k in (0, 1)] for b in boxes])
-    body = [joints.of(r) for r in refs]
+    body = [joints.body[r] for r in refs]
     units = [build.parts[r].get("unit") or r for r in refs]
     found = []
     for name, joint in joints.all.items():
@@ -187,7 +189,7 @@ def pairs_of(build, joints):
                 if b != a + 1:
                     spans.append((max(limits[0], values[first] - spread / 2), min(limits[1], values[a] + spread / 2)))
                     first = b
-            place = lambda n: lambda value: (joints.matrix(body[n], {name: value}) if body[n] else np.eye(4)) @ homes[n]
+            place = lambda n, name=name: lambda value: (joints.matrix(body[n], {name: value}) if body[n] else np.eye(4)) @ homes[n]
             found.append(Pair(name, refs[i], refs[j], speed, spans, (place(i), place(j))))
     return found
 
@@ -231,13 +233,15 @@ def collide(build, pair):
     return [hits[0][0], hits[-1][0], worst, volume]
 
 
-def sweep(build, joints, kept, seconds):
+def sweep(build, kept, seconds):
     """{"motion": [...], "left": n}: what collides while each joint goes through its range, the others as built."""
+    if not build.joints.all:
+        return {"motion": [], "left": 0}
     end = time.monotonic() + seconds
     where = build.data, build.number
     if where not in LAST:
         LAST.clear()
-        LAST[where] = [(p, p.key(build)) for p in pairs_of(build, joints)]
+        LAST[where] = [(p, p.key(build)) for p in pairs_of(build, build.joints)]
     found, left, done = [], 0, 0
     for pair, key in LAST[where]:
         if key not in kept:
@@ -248,5 +252,5 @@ def sweep(build, joints, kept, seconds):
             done += 1
         if kept[key]:
             low, high, worst, volume = kept[key]
-            found.append({"joint": pair.joint, "a": pair.x, "b": pair.y, "from": low, "to": high, "worst": worst, "volume": volume})
+            found.append({"joint": pair.joint, "kind": build.joints.all[pair.joint]["kind"], "a": pair.x, "b": pair.y, "from": low, "to": high, "worst": worst, "volume": volume})
     return {"motion": sorted(found, key=lambda f: -f["volume"]), "left": left}

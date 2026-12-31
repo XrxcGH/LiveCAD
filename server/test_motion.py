@@ -11,33 +11,23 @@ import numpy as np
 
 sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "library"))
 import worker
-from cad_motion import Joints, joints_of, sweep
-from cad_query import Build
+from cad_motion import Joints, sweep
+from cad_query import Build, run
+from cad_script import parts_of
 from motion import hinge, slide
 
 worker.send = lambda message: None  # its progress lines
 LOW = (b.Align.MIN, b.Align.CENTER, b.Align.CENTER)
 
 
-def nodes(shape, path=""):
-    path += shape.label
-    if hasattr(shape, "joint"):
-        yield path, shape.joint, np.array(b.Matrix(shape.global_location.wrapped.Transformation()).transposed_list()).reshape(4, 4).T
-    for child in shape.children:
-        yield from nodes(child, path + "/")
-
-
-def leaves(shape, path=""):
-    path += shape.label
-    if not shape.children:
-        yield path, shape.wrapped.Located(shape.global_location.wrapped)
-    for child in shape.children:
-        yield from leaves(child, path + "/")
-
-
 def part(shape, label):
     shape.label = label
     return shape
+
+
+def joints_in(root):
+    parts, joints = parts_of([(root, "Model", None)])
+    return Joints(joints, {ref: extra for ref, *_, extra in parts})
 
 
 class Motion(unittest.TestCase):
@@ -46,12 +36,11 @@ class Motion(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         os.makedirs(os.path.join(folder.name, "mesh"))
         os.makedirs(out := os.path.join(folder.name, "b1"))
-        worker.save([(ref, ref, None, (None, None), shape, {}) for ref, shape in leaves(root)], folder.name, out, 1)
-        return Build(folder.name, 1), Joints(joints_of(list(nodes(root))))
+        worker.save(*parts_of([(root, "Model", None)]), folder.name, out, 1)
+        return Build(folder.name, 1)
 
     def swept(self, root):
-        build, joints = self.machine(root)
-        found = sweep(build, joints, {}, 120)
+        found = sweep(self.machine(root), {}, 120)
         self.assertEqual(found["left"], 0)
         return found["motion"]
 
@@ -60,8 +49,8 @@ class Motion(unittest.TestCase):
                      b.Axis((100, 0, 0), (0, 0, 1)), "Elbow")
         upper = hinge(b.Compound(label="Upper", children=[part(b.Box(100, 10, 10, align=LOW), "Bar"), fore]), b.Axis.Z, "Shoulder", limits=(-90, 90))
         root = b.Pos(0, 0, 50) * b.Compound(label="Arm", children=[upper])
-        joints = Joints(joints_of(list(nodes(root))))
-        self.assertEqual(joints.of("Arm/Upper/Fore/Bar"), "Elbow")
+        joints = joints_in(root)
+        self.assertEqual(joints.body["Arm/Upper/Fore/Bar"], "Elbow")
         tip = joints.matrix("Elbow", {"Shoulder": 90, "Elbow": -90}) @ [200, 0, 50, 1]
         np.testing.assert_allclose(tip[:3], [100, 100, 50], atol=1e-9)
         self.assertAlmostEqual(joints.all["Elbow"]["point"][2], 50)  # the axis went along with the whole arm
@@ -71,17 +60,30 @@ class Motion(unittest.TestCase):
         hinge(parts[0], b.Axis.Z, "Motor")
         hinge(parts[1], b.Axis((30, 0, 0), (0, 0, 1)), "Gear", follows=("Motor", -0.5))
         slide(parts[2], b.Axis.X, "Rack", follows=("Gear", 0.2))
-        joints = Joints(joints_of(list(nodes(b.Compound(label="M", children=parts)))))
+        joints = joints_in(b.Compound(label="M", children=parts))
         self.assertAlmostEqual(joints.matrix("Rack", {"Motor": 100})[0, 3], -10)
 
     def test_equal_legs_keep_to_themselves(self):
         def leg(x):
             shin = hinge(part(b.Pos(x, 0, -20) * b.Box(5, 5, 20), "Shin"), b.Axis((x, 0, -10), (0, 1, 0)), "Knee", follows=("Hip", 2))
             return hinge(b.Compound(label="Leg", children=[part(b.Pos(x) * b.Box(5, 5, 20), "Thigh"), shin]), b.Axis((x, 0, 0), (0, 1, 0)), "Hip")
-        one, two = leg(0), leg(50)
-        two.label = "Leg~2"  # as parts_of numbers copies
-        listed = {j["name"]: j for j in joints_of(list(nodes(b.Compound(label="M", children=[one, two]))))}
+        listed = joints_in(b.Compound(label="M", children=[leg(0), leg(50)])).all
         self.assertEqual((listed["Knee"]["follows"][0], listed["Knee~2"]["follows"][0], listed["Knee~2"]["on"]), ("Hip", "Hip~2", "Hip~2"))
+
+    def test_a_run_in_another_pose(self):
+        arm = hinge(part(b.Box(100, 10, 10, align=LOW), "Bar"), b.Axis.Z, "Turn", limits=(0, 90))
+        build = self.machine(b.Compound(label="M", children=[arm, part(b.Pos(0, 150) * b.Box(10, 10, 10), "Stop")]))
+        code = """
+print(round(measure("M/Bar", "M/Stop")["distance"], 6))
+pose({"Turn": 90})
+print(round(measure("M/Bar", "M/Stop")["distance"], 6), [round(v, 6) for v in info["M/Bar"]["bbox"][1]])
+print(round(parts["M/Bar"].bounding_box().max.Y, 6))
+pose({"Turn": 91})"""
+        log = os.path.join(build.data, "log.txt")
+        ran = run({"data": build.data, "build": 1, "code": code, "log": log, "folder": os.getcwd(), "script": False})
+        self.assertIn("Turn goes from 0 to 90, not to 91", ran["ran"])
+        with open(log, encoding="utf-8") as f:
+            self.assertEqual(f.read().split("\n")[:3], ["140.0", "45.0 [5.0, 100.0, 5.0]", "100.0"])
 
     def test_what_cannot_be(self):
         box = lambda n: part(b.Box(1, 1, 1), n)
@@ -91,13 +93,15 @@ class Motion(unittest.TestCase):
         for follows, on in ((("Nothing", 1), None), (None, "Nothing"), (("B", 1), None)):
             pair = [hinge(box("A"), b.Axis.Z, "A", follows=follows, on=on), hinge(box("B"), b.Axis.Z, "B", follows=("A", 1))]
             with self.assertRaises(ValueError):
-                joints_of(list(nodes(b.Compound(label="M", children=pair))))
+                joints_in(b.Compound(label="M", children=pair))
 
     def test_a_bar_meets_a_post(self):
         """A bar 10 wide turns about Z; a post of radius 5 stands at 90 degrees, 80 out."""
         bar = hinge(part(b.Box(100, 10, 10, align=LOW), "Bar"), b.Axis.Z, "Turn", limits=(0, 180))
         post = part(b.Pos(0, 80) * b.Cylinder(5, 40), "Post")
-        hit, = self.swept(b.Compound(label="M", children=[bar, post]))
+        drum = hinge(part(b.Pos(0, 0, 20) * b.Cylinder(5, 5), "Drum"), b.Axis.Z, "Drum", follows=("Turn", 2))
+        lift = slide(part(b.Pos(0, -50) * b.Box(5, 5, 5), "Lift"), b.Axis.Z, "Lift", limits=(0, 20))
+        hit, = self.swept(b.Compound(label="M", children=[bar, post, drum, lift]))
         half = math.degrees(math.asin(10 / 80))  # the bar's side touches the post when its axis is 5 + 5 away
         self.assertAlmostEqual(hit["from"], 90 - half, delta=1.6)
         self.assertAlmostEqual(hit["to"], 90 + half, delta=1.6)
@@ -126,11 +130,11 @@ class Motion(unittest.TestCase):
         screws = [part(b.Pos(5 + i, (-1) ** i * 3, 6) * b.Cylinder(1, 4), f"Screw {i}") for i in range(200)]
         arm = hinge(b.Compound(label="Arm", children=[part(b.Box(210, 10, 8, align=LOW), "Bar"), *screws]), b.Axis.Z, "Turn")
         posts = [part(b.Rot(0, 0, i * 0.36) * b.Pos(214 + 20 * (i % 3), 0) * b.Cylinder(0.5, 60), f"Post {i}") for i in range(1000)]
-        build, joints = self.machine(b.Compound(label="M", children=[arm, *posts]))
+        build = self.machine(b.Compound(label="M", children=[arm, *posts]))
         start, kept = time.monotonic(), {}
-        self.assertEqual(sweep(build, joints, kept, 300), {"motion": [], "left": 0})
+        self.assertEqual(sweep(build, kept, 300), {"motion": [], "left": 0})
         first = time.monotonic() - start
-        self.assertEqual(sweep(build, joints, kept, 0)["left"], 0)  # all of it is kept
+        self.assertEqual(sweep(build, kept, 0)["left"], 0)  # all of it is kept
         print(f"\nsweep of 1,200 parts: {first:.1f} s, again {time.monotonic() - start - first:.2f} s", file=sys.stderr)
 
 

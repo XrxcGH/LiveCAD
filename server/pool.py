@@ -160,16 +160,19 @@ class Pool:
         """Keep one waiting, and after a rebuild one that is unused again."""
         first.started.wait()  # two that import at once would each take longer, and the first has work
         with self.cond:
-            if self.closing or first.dead or self.idle and not (fresh and all(w.used for w in self.idle)):
+            if self.closing or self.resting or first.dead or self.idle and not (fresh and all(w.used for w in self.idle)):
                 return
             worker = self.spawn()
             self.idle.append(worker)
             extra = self.surplus()
         for old in extra:
             self.drop(old)
+        self.announce(worker)
+
+    def announce(self, worker):
         worker.started.wait()
         with self.cond:
-            self.cond.notify_all()  # the checks wait for an idle one
+            self.cond.notify_all()  # the checks and a build wait for an idle one
 
     def give(self, worker):
         with self.cond:
@@ -182,6 +185,7 @@ class Pool:
     def rest(self):
         """Let the idle ones go: the work went on in another model. The next job starts one again."""
         with self.cond:
+            self.resting = True  # a check under way still finishes, and then lets its worker go too
             idle, self.idle = self.idle, []
         for worker in idle:
             self.drop(worker)
@@ -199,6 +203,7 @@ class Pool:
         worker.kill()
         with self.cond:
             self.workers.discard(worker)
+            self.cond.notify_all()  # the checks start one when none is left
 
     def done_with(self, worker, reply):
         if reply is None or reply.get("retire") or worker.dead:
@@ -208,6 +213,9 @@ class Pool:
 
     def query(self, job, timeout):
         """Run one job in a warm worker; a build never waits for it."""
+        if job.get("job") != "check":
+            with self.cond:
+                self.resting = False
         with self.asking:
             worker = self.take()
             worker.started.wait()

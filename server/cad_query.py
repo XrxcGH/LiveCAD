@@ -24,7 +24,8 @@ from OCP.TopAbs import TopAbs_ShapeEnum as Kind
 from OCP.TopoDS import TopoDS, TopoDS_Shape
 
 from cad_flat import cut_list, flat_of, second_operations, unfold, write_dxf
-from cad_mesh import HEADERS, Placer, bounds, keys, placement, properties, read_header, submap, write, xyz
+from cad_mesh import HEADERS, Placer, bounds, keys, placement, properties, read_header, submap, there, write, xyz
+from cad_motion import Joints
 from cad_script import LIBRARY, captured
 
 # build123d passes labels without the multi-byte flag, so STEP and GLB get accented names encoded twice.
@@ -63,11 +64,23 @@ class Build:
 
     def __init__(self, data, number):
         self.data, self.number = data, number
-        self.parts = {}
+        self.parts, self.joints = {}, Joints([], {})
         if number is None:  # a new project
             return
         with open(os.path.join(data, f"b{number}", "model.json"), "rb") as f:
-            self.parts = {p["ref"]: p for p in json.load(f)["parts"]}
+            model = json.load(f)
+        self.parts = {p["ref"]: p for p in model["parts"]}
+        self.joints = Joints(model.get("joints", []), self.parts)  # none in a build of an older version
+        self.home = {ref: part["matrix"] for ref, part in self.parts.items()}
+
+    def pose(self, values):
+        """Move the parts to where they are at these values of the joints."""
+        self.joints.check(values)
+        at = {name: self.joints.matrix(name, values) for name in self.joints.all}
+        for ref, part in self.parts.items():
+            if part.get("joint"):
+                home = np.array(self.home[ref] or np.eye(4).ravel()).reshape(4, 4).T
+                self.parts[ref] = {**part, **there(self.data, part["mesh"], self.header(ref), (at[part["joint"]] @ home).T.ravel().tolist())}
 
     def part(self, ref):
         if ref not in self.parts:
@@ -194,7 +207,14 @@ def run(job):
     actions = []
     names = {"__name__": "__run__"}
     exec("from build123d import *", names)
-    names.update(parts=Lazy(model.parts, model.shape), info=Lazy(model.parts, model.info), measure=model.measure,
+    parts, info = Lazy(model.parts, model.shape), Lazy(model.parts, model.info)
+
+    def pose(values):
+        model.pose(values)
+        parts.made.clear()
+        info.made.clear()
+
+    names.update(parts=parts, info=info, measure=model.measure, pose=pose, joints=model.joints.all,
                  say=lambda text: actions.append(["say", str(text)]),
                  view=lambda **keys: actions.append(["view", keys]),
                  look=lambda refs, **keys: actions.append(

@@ -13,6 +13,7 @@ export type CadState = {
   model: { path: string; name: string; files: string[] } | null
   build: {
     status: 'idle' | 'setup' | 'building' | 'ok' | 'error' | 'new'
+    id: number // of the newest build, whether it worked or not
     seconds: number | null
     progress: { done: number; total: number; label: string } | null
     log: string
@@ -26,6 +27,7 @@ export type CadState = {
     ghost: string[]
     selection: string[]
     moves: Record<string, { position: Point; rotation: Point }>
+    pose: Record<string, number>
   }
   mass: { total: number; center: Point; missing: string[] } | null
   checks: Checks | null
@@ -42,6 +44,7 @@ export type Checks = {
   error: string | null
   overlaps: { a: string; b: string; count: number; volume: number; depth: number; center: Point; kind: 'overlap' | 'fit' }[]
   loose: string[][]
+  motion: { joint: string; kind: 'hinge' | 'slide'; a: string; b: string; from: number; to: number; worst: number; volume: number }[]
   making: { refs: string[]; process: string; name: string; findings: { rule: string; text: string; faces: number[] }[] }[]
   strength: {
     refs: string[]

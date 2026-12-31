@@ -11,7 +11,7 @@ import { app } from './store.js';
 import { buildTree, updateTree, initTree } from './tree.js';
 import { drawDatums } from './datum.js';
 import { buildTabs, updateTabs, initTabs } from './tabs.js';
-import { badge, initDock, updateDock } from './dock.js';
+import { badge, initDock, showButton, updateDock } from './dock.js';
 import { badge as problems } from './checksui.js';
 import { showStress, clearStress } from './stress.js';
 import { initPlayback, historyChanged, forgetHistory, heldBuilds } from './playback.js';
@@ -350,6 +350,7 @@ function refresh() {
   updateTabs();
   updateDock();
   badge('checks', problems(app.state));
+  showButton('motion', viewer.model?.joints.size > 0);
 }
 
 app.themeChanged = () => { applyTheme(); viewer.theme(); drawDatums(); };

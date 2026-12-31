@@ -15,6 +15,7 @@ import { createRefiner } from './refine.js';
 import { cast } from './pick.js';
 import { faceGeometry, geometryOf } from './meshes.js';
 import { splitRef, moveOf } from './refs.js';
+import { placesOf } from './joints.js';
 
 const FOV = 30, DEG = Math.PI / 180;
 // Above this many triangles, frames are cheaper and there are fewer of them.
@@ -390,9 +391,10 @@ export function createViewer(canvas, onRender, onGizmo) {
 
   // ---- Place and style ----
 
-  // Where explode and a previewed move put a part.
-  function pose(part, view, center) {
-    const move = moveOf(view, part.ref);
+  // Where the joints, explode, and a previewed move put a part.
+  function pose(part, view, center, joint) {
+    const move = moveOf(view, part.ref), middle = part.center.clone();
+    if (joint) middle.applyMatrix4(joint);
     part.offset.copy(part.center).sub(center).multiplyScalar(view.explode * 1.5);
     const shift = part.offset.clone();
     if (move) shift.add(vec(move.position));
@@ -400,7 +402,8 @@ export function createViewer(canvas, onRender, onGizmo) {
     if (glide) shift.add(glide);
     const q = new THREE.Quaternion();
     if (move) q.setFromEuler(new THREE.Euler(...move.rotation.map(d => d * DEG), 'XYZ'));
-    part.pose.compose(part.center.clone().sub(part.center.clone().applyQuaternion(q)).add(shift), q, new THREE.Vector3(1, 1, 1));
+    part.pose.compose(middle.clone().sub(middle.applyQuaternion(q)).add(shift), q, new THREE.Vector3(1, 1, 1));
+    if (joint) part.pose.multiply(joint);
     part.world.multiplyMatrices(part.pose, part.base);
     part.inverse.copy(part.world).invert();
     part.worldBox.copy(part.bbox).applyMatrix4(part.pose);
@@ -437,10 +440,11 @@ export function createViewer(canvas, onRender, onGizmo) {
     const accent = new THREE.Color(css('--accent'));
     const hidden = new Set(view.hidden), ghosts = new Set(view.ghost);
     const looks = new Map();
+    const places = placesOf(v.model?.joints ?? new Map(), comparing ? {} : view.pose);  // two builds are compared as built
     for (const part of v.model?.parts ?? []) {
       part.visible = !hidden.has(part.ref);
       part.ghost = ghosts.has(part.ref);
-      pose(part, view, center);
+      pose(part, view, center, places.get(part.info.joint));
       // Playback and films outline what changed, and move and fade what comes and goes.
       const look = v.lookOf(part), effect = v.effects?.get(part.ref);
       if (effect) {

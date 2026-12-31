@@ -6,6 +6,7 @@ import time
 from cad_fit import fit
 from cad_making import check as made
 from cad_mesh import write
+from cad_motion import sweep
 from cad_processes import PROCESSES
 from cad_query import Build
 
@@ -35,8 +36,9 @@ def check(job):
             left += key not in kept
         making[key]["refs"].append(ref)
     found = fit(build, kept, max(0.0, end - time.monotonic()))
+    ways = sweep(build, kept, max(0.0, end - time.monotonic())) if not found["left"] else {"motion": [], "left": bool(build.joints.all)}
     while len(kept) > KEPT:
         del kept[next(iter(kept))]
     write(file, json.dumps(kept).encode())
     return {"making": [m for m in making.values() if m["findings"]], "overlaps": found["overlaps"],
-            "loose": found["loose"], "left": left + found["left"]}
+            "loose": found["loose"], "motion": ways["motion"], "left": left + found["left"] + ways["left"]}

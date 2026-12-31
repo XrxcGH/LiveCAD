@@ -3,8 +3,9 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, PromptSubmitInput, Register, ToolCallInput } from 'claude-code'
 
 import type { Entry, Limits } from '../types'
-import { call } from './server'
+import { call, running } from './server'
 
+const models = atom({ plugin: 'live-cad', key: 'models' } as const, {}, { shape: 'models-1' })
 const current = atom({ plugin: 'live-cad', key: 'current' } as const, '', { shape: 'current-1' }) // the last one opened or edited
 // What has happened since the person's last message. It goes to the project once something there touches the project.
 const entries = atom({ plugin: 'live-cad', key: 'entries' } as const, [], { shape: 'entries-1' })
@@ -17,8 +18,11 @@ const CATEGORIES: [RegExp, string][] = [
   [/^mcp__live-cad__(check|run)$/, 'Checks and measuring'],
   [/^mcp__live-cad__(export|film|report|screenshot)$/, 'Drawings, files, and report'],
   [/^mcp__live-cad__|^(Edit|Write)$/, 'Modeling'],
-  [/^Agent$|search|fetch|browser|firecrawl|perplexity/i, 'Research'],
+  // The web only, by name: a looser match takes in tool search and the person's mail and files.
+  [/^(Agent|WebSearch|WebFetch)$|^mcp__.*(firecrawl|perplexity|__(browser_)?navigate(_page)?$|__preview_start$)/i, 'Research'],
 ]
+// The CAD window's own address carries its access token.
+const LOCAL = /^(https?:\/\/)?(localhost|127\.0\.0\.1|\[::1\])([:/?#]|$)/i
 const DOCUMENT = /\.(pdf|docx?|xlsx?|pptx?|csv|step|stp)$/i
 const categoryOf = (tool?: string) => (tool && CATEGORIES.find(([names]) => names.test(tool))?.[1]) || OTHER
 
@@ -40,7 +44,12 @@ function log($: EngineInterface, entry: Entry) {
 
 let mark = 0 // until when the time of the main conversation is accounted for
 let isRunning = false // a turn of the main conversation
-let isTouched = false // something since the person's last message was for the project
+// The model that what is in `entries` was for: undefined for none, '' for CAD work before a model is open.
+let project: string | undefined
+let isWaiting = false // a prompt waits on the person
+let didAgentWork = false // since the last turn ended
+let usedShell = false // in this turn
+let builds: Record<string, number | undefined> = {} // the last build of each model when the turn began
 
 // Counts the time since the last call; the answer is what time it is now.
 async function spend($: EngineInterface, category: string): Promise<number> {
@@ -56,33 +65,55 @@ export async function flush($: EngineInterface, key: string) {
   if (all.length) await call($, key, 'record', { entries: all }).catch(() => update($, entries, now => now.reduce(add, all)))
 }
 
-// Another model opens: what the person asked for last is its request too.
-export async function begin($: EngineInterface, before: string, now: string) {
-  if (before === now) return
-  const all = await read($, entries)
-  const from = Math.max(0, all.findLastIndex(one => one.kind === 'request'))
-  if (before && isTouched) await flush($, before)
-  await update($, entries, () => (before && isTouched ? all.slice(from, from + 1) : all.slice(from)))
+// Work on a model: what the turn did before on another one goes there. What was asked is this one's request too.
+export async function touch($: EngineInterface, key: string) {
+  const before = project
+  project = key || (before ?? '')
+  if (!before || !key || before === key) return
+  const request = (await read($, entries)).find(one => one.kind === 'request')
+  await flush($, before)
+  await update($, entries, () => (request ? [request] : []))
 }
 
 export async function asked($: EngineInterface, e: PromptSubmitInput) {
-  if (e.command || e.isMeta || !['composer', 'bridge', 'sdk'].includes(e.origin.kind)) return
+  // A slash command that the person types is a request like any other.
+  if (e.isMeta || !['composer', 'bridge', 'sdk'].includes(e.origin.kind)) return
   if (!isRunning) {
-    // What had nothing to do with the project is not kept.
-    if (isTouched) await flush($, await read($, current))
-    else await update($, entries, () => [])
-    isTouched = false
+    if (project) await flush($, project)
     await spend($, WAITING)
+    // What had nothing to do with a project is not kept, nor the wait after it. CAD work with no model yet stays one turn.
+    if (project === undefined) await update($, entries, () => [])
+    project = undefined
   }
   await log($, { kind: 'request', t: await $.clock.now(), text: e.text.slice(0, 100_000) })
+}
+
+// The model that a file belongs to: one it is built from, or a note or setting beside it.
+async function touchFile($: EngineInterface, file: string) {
+  const plain = (path: string) => path.replaceAll('\\', '/').toLowerCase()
+  const wanted = plain(file)
+  const keys = Object.entries(await read($, models)).flatMap(([key, { state }]) => {
+    if (!state?.model) return []
+    const path = plain(state.model.path)
+    const folder = path.replace(/[^/]*$/, '')
+    const beside = [`${folder}requirements.md`, `${folder}shop.json`, `${path.replace(/\.[^./]*$/, '')}.look.json`]
+    return [...state.model.files.map(plain), ...beside].includes(wanted) ? [key] : []
+  })
+  if (!keys.length) return
+  const now = await read($, current)
+  await touch($, keys.includes(project!) ? project! : keys.includes(now) ? now : keys[0]!)
 }
 
 async function used($: EngineInterface, e: ToolCallInput, result: unknown, started: number) {
   const isMain = e.agentId === undefined
   const input = e as Record<string, unknown>
-  const folder = (await read($, current)).replace(/[^/]*$/, '')
+  if (!isMain) didAgentWork = true
+  // The plugin's own calls to show its window: their time belongs to the call around them.
+  if (/__tabs_(context|select)$/.test(e.tool) || (typeof input.url === 'string' && LOCAL.test(input.url))) return
   const file = String(input.file_path ?? '').replaceAll('\\', '/')
-  if (e.tool.startsWith('mcp__live-cad__') || (folder && file.toLowerCase().startsWith(folder.toLowerCase()))) isTouched = true
+  if (e.tool === 'Bash' || e.tool === 'PowerShell') usedShell = true
+  if (e.tool.startsWith('mcp__live-cad__')) project ??= ''
+  else if (file) await touchFile($, file)
   if (isMain) await spend($, e.tool === 'AskUserQuestion' ? WAITING : categoryOf(e.tool))
   if (e.tool === 'AskUserQuestion') {
     const { answers = {}, response = null } = (result ?? {}) as { answers?: Record<string, string>; response?: string | null }
@@ -99,7 +130,9 @@ export function record(on: Parameters<Register>[0]) {
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       isRunning = true
-      await spend($, 'Work in the background')
+      await spend($, didAgentWork ? 'Work in the background' : WAITING)
+      usedShell = false
+      builds = Object.fromEntries(Object.entries(await read($, models)).map(([key, { state }]) => [key, state?.build.id]))
     }
     return next(e)
   }).catch((_$, e, next) => next(e))
@@ -108,13 +141,39 @@ export function record(on: Parameters<Register>[0]) {
     if (e.agentId === undefined) {
       isRunning = false
       await spend($, OTHER)
-      if (isTouched) await flush($, await read($, current))
+      didAgentWork = false
+      // A shell command can change a model with no CAD tool: a new build of it tells.
+      if (!project && usedShell)
+        for (const key of running.keys()) {
+          const state = key ? await call($, key, 'state').catch(() => undefined) : undefined
+          if (state && state.build.id !== builds[key]) await touch($, key)
+        }
+      if (project) await flush($, project)
+    }
+    return next(e)
+  }).catch((_$, e, next) => next(e))
+
+  // Waiting at a permission prompt or another question is not working time.
+  on('session.state', async ($, e, next) => {
+    if ((e.status === 'waiting') !== isWaiting) {
+      await spend($, isWaiting ? WAITING : OTHER)
+      isWaiting = !isWaiting
+    }
+    return next(e)
+  }).catch((_$, e, next) => next(e))
+
+  // The app can close during a turn.
+  on('session.end', async ($, e, next) => {
+    if (project) {
+      if (isRunning) await spend($, OTHER)
+      await flush($, project)
     }
     return next(e)
   }).catch((_$, e, next) => next(e))
 
   on('turn.step', async function* ($, e, next) {
     const step = yield* next(e)
+    if (e.agentId !== undefined) didAgentWork = true
     if (step.usage) {
       const { model, input_tokens: input, output_tokens: output, cache_read_input_tokens: cache_read, cache_creation_input_tokens: cache_write } = step.usage
       await log($, { kind: 'tokens', model, category: categoryOf(step.toolUses[0]?.name), input, output, cache_read, cache_write }).catch(() => undefined)

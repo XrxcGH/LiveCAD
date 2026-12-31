@@ -193,9 +193,11 @@ class History:
     def part_mesh(self, ref):
         return self.mesh(self.parts[ref]["mesh"]) if ref in self.parts else None
 
+    def load_model(self, number_):
+        return json.loads((self.data / f"b{number_}" / "model.json").read_text("utf-8"))
+
     def load_parts(self, number_):
-        model = json.loads((self.data / f"b{number_}" / "model.json").read_text("utf-8"))
-        return {p["ref"]: p for p in model["parts"]}
+        return {p["ref"]: p for p in self.load_model(number_)["parts"]}
 
     def tidy(self, age=600):
         """Keep the builds under the disk limit and remove meshes that no build uses."""

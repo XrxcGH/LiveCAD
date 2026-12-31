@@ -6,10 +6,10 @@ import threading
 import time
 from collections import deque
 
-from binder import Binder
+from binder import Binder, end_tree
 from builder import Builder
 from checker import Checker
-from checks import CLIENT, RECORDED, VIEW_CHECKS, need, new_view
+from checks import CLIENT, RECORDED, VIEW_CHECKS, need, new_view, wrong_pose
 from films import Films
 from history import History, mesh_names, read_entry, read_lines
 from look import Looks
@@ -46,6 +46,7 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Binder):
         self.filming = None  # what the server alone knows of the film being made
         self.looked = None  # the last look change, so that trying a look and undoing it leaves no line
         self.parts = {}  # ref -> model.json entry of the shown build
+        self.joints = {}  # name -> joint of the shown build
         self.headers = {}  # mesh hash -> its JSON
         self.shown_path = None
         self.before = {}  # like parts, of the build before the shown one
@@ -55,6 +56,9 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Binder):
         self.catalog = None  # the materials, once a worker has listed them
         self.weighed = None
         self.checks = None  # of the shown build
+        self.slicing = False  # a check holds a worker just now
+        self.resting = False  # the work went on in another model, so no worker is kept waiting
+        self.reports = set()  # the processes that lay out a report
         self.wanted = 0  # bumped by open, rebuild and saves; the builder catches `done` up to it
         self.done = 0
         self.last_id = max((int(f.name[1:]) for f in folders), default=0)
@@ -109,6 +113,12 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Binder):
             need(key in VIEW_CHECKS, f"unknown view key: {key}")
             need(VIEW_CHECKS[key](value), f"bad value for {key}")
         with self.cond:
+            if "pose" in changes:
+                for name, value in changes["pose"].items():
+                    need(name in self.joints or by != "claude", f"no such joint: {name}. The joints: {', '.join(self.joints) or 'none'}")
+                    problem = name in self.joints and wrong_pose(self.joints[name], value)
+                    need(not problem, problem)
+                changes = {**changes, "pose": {n: v for n, v in changes["pose"].items() if n in self.joints}}
             if by == "claude":  # the page compares refs exactly: one that matches nothing would pass as a change
                 for key in ("hidden", "ghost"):
                     if changes.get(key):
@@ -149,6 +159,8 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Binder):
         self.record_view()
         with self.cond:
             self.closing = True
-            workers = list(self.workers)
+            workers, reports = list(self.workers), list(self.reports)
         for worker in workers:
             worker.kill(now=True)
+        for process in reports:
+            end_tree(process)

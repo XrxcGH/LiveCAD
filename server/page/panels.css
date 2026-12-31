@@ -209,3 +209,14 @@ summary { cursor: pointer; }
 .materials small::first-letter { text-transform: uppercase; }
 .materials button:hover { background: var(--hover); }
 .materials [aria-selected=true] { background: var(--row) !important; } .materials [aria-selected=true] small { color: var(--ink); }
+
+/* Motion */
+.joint { display: grid; grid-template-columns: minmax(0, 1fr) 72px auto auto; align-items: center; gap: 4px 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.joint b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.joint input[type=number] { width: 100%; text-align: right; }
+.joint .quiet, .joint-ends { color: var(--quiet); }
+.joint input[type=range], .joint-ends { grid-column: 1 / -1; }
+.joint-ends { display: flex; justify-content: space-between; gap: 8px; font-size: var(--small); line-height: 16px; font-variant-numeric: tabular-nums; }
+.joint-ends span { overflow-wrap: anywhere; }
+.joints + .buttons, .joints-none { padding: 10px 12px; }
+.joints-none { color: var(--quiet); }

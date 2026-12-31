@@ -1,6 +1,7 @@
 """Live CAD viewer server: HTTP and main. Standard library only. See docs/protocol.md."""
 import argparse
 import base64
+import contextlib
 import hashlib
 import io
 import json
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import zipfile
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -116,6 +118,10 @@ class Handler(Routes, BaseHTTPRequestHandler):
             self.send(e.status, {"error": str(e)})
         except (ConnectionError, TimeoutError):
             pass
+        except Exception as e:  # say why, rather than close the connection without a word
+            traceback.print_exc()
+            with contextlib.suppress(OSError):
+                self.send(500, {"error": f"{type(e).__name__}: {e}"})
 
     def get(self, path, query):
         app = self.app

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-from checks import Bad, failure, need, new_view, part_of
+from checks import Bad, failure, need, new_view, part_of, wrong_pose
 from history import built_text, compare
 from look import look_file, read_look
 from pool import Worker
@@ -52,6 +52,7 @@ class Builder:
                 self.model = {"path": path, "name": os.path.basename(path)}
             need(self.model, "no model is open")
             self.watched[self.model["path"]] = stat(self.model["path"])
+            self.resting = False
             self.wanted += 1
             self.by, self.fresh = by, fresh or self.fresh
             if self.current:
@@ -112,6 +113,7 @@ class Builder:
     def run_build(self, generation):
         with self.cond:
             fresh, self.fresh = self.fresh, False
+        self.after_slice(fresh)
         worker = self.take(fresh)
         worker.started.wait()
         with self.cond:  # one block: a save in between would find no build to stop
@@ -209,12 +211,14 @@ class Builder:
         self.watched = keep
 
     def accept(self, number_, path, summary, seconds):
-        parts = self.load_parts(number_)
+        model = self.load_model(number_)
+        parts, joints = {p["ref"]: p for p in model["parts"]}, {j["name"]: j for j in model["joints"]}
         old = self.parts
         if path != self.shown_path:
             old, self.view = {}, new_view()
         previous, change, before = None, None, {}
-        prior = next((e for e in reversed(self.history.values()) if e["path"] == path), None)
+        prior = next((e for e in reversed(self.history.values())
+                      if os.path.normcase(e["path"]) == os.path.normcase(path)), None)
         if prior:  # also the last one of an earlier session
             try:
                 before = old or self.load_parts(prior["id"])
@@ -231,9 +235,10 @@ class Builder:
         view["selection"] = [r for r in view["selection"] if keep(r)]
         view["highlight"] = {r: c for r, c in view["highlight"].items() if keep(r)}
         view["stress"] = None  # of the last build
+        view["pose"] = {n: v for n, v in view["pose"].items() if n in joints and not wrong_pose(joints[n], v)}
         view["moves"] = {r: m for r, m in view["moves"].items()
                          if r in parts and (r not in old or same_box(old[r], parts[r]))}
-        self.parts, self.measure, self.before = parts, None, before
+        self.parts, self.joints, self.measure, self.before = parts, joints, None, before
         if self.reload_look or path != self.shown_path:
             try:
                 self.part_looks, self.face_looks = read_look(look_file(path), self.catalog)

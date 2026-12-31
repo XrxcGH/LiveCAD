@@ -104,7 +104,7 @@ export async function loadBuild(kind, id) {
   const parts = json.parts.map(entry => makePart(entry, got.get(entry.mesh)));
   const box = new THREE.Box3();
   parts.forEach(p => box.union(p.bbox));
-  return { id: json.id, parts, box, byRef: new Map(parts.map(p => [p.ref, p])) };
+  return { id: json.id, parts, box, byRef: new Map(parts.map(p => [p.ref, p])), joints: new Map((json.joints ?? []).map(j => [j.name, j])) };
 }
 
 // Forget the meshes that none of these builds uses.

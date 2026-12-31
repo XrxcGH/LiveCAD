@@ -69,8 +69,8 @@ jobs:
           python3 - <<'PY'
           import collections, json
           found = json.load(open("../audit.json"))
-          issues = next(v for v in found.values() if isinstance(v, list) and (not v or isinstance(v[0], dict)))
-          print({k: v for k, v in found.items() if not isinstance(v, (list, dict))}, len(issues), "findings")
+          print({k: len(v) if isinstance(v, list) else v for k, v in found.items()})
+          issues = found.get("issues") or found.get("findings") or []
           print(collections.Counter(str(i.get("severity")) for i in issues))
           for i in issues:
               print("-", json.dumps(i)[:420])

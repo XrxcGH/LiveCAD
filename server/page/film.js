@@ -37,7 +37,7 @@ const breathe = () => new Promise(done => {
 
 // ---- Camera ----
 
-export const plain = { camera: null, hidden: [], ghost: [], highlight: {}, selection: [], section: null, explode: 0, mode: 'shaded', compare: 0, moves: {} };
+export const plain = { camera: null, hidden: [], ghost: [], highlight: {}, selection: [], section: null, explode: 0, mode: 'shaded', compare: 0, moves: {}, pose: {} };
 
 // The recorded camera, averaged over 0.8 s so that it glides.
 function recordedAt(views, t) {

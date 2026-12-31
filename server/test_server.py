@@ -281,6 +281,7 @@ class Tests(unittest.TestCase):
         b.cond, b.data, b.wanted, b.current, b.fresh = Saved(), self.folder, 1, None, False
         b.last_id, b.model, b.catalog, b.build = 700, {"path": "a.py"}, {}, {}
         b.take, b.touch, b.drop = lambda fresh: taken.append(fresh) or worker, lambda: None, lambda w: None
+        b.after_slice = lambda fresh: None
         b.run_build(1)
         worker.kill.assert_called()
 
@@ -834,11 +835,11 @@ result = Box(1, 1, 1)
         self.assertEqual(self.open("look.py")["look"], {})
 
     def test_6ba_a_look_that_is_put_back_leaves_no_line(self):
-        state = self.open("undo.py", "from build123d import *\na = Box(1, 1, 1)\nb = Pos(3) * Box(1, 1, 1)\n")
-        start = state["activity"][-1]["id"]
+        self.open("undo.py", "from build123d import *\na = Box(1, 1, 1)\nb = Pos(3) * Box(1, 1, 1)\n")
+        start = self.server.ok("/api/check", {"wait": 300})["activity"][-1]["id"]  # its line would come between
 
         def lines(where):
-            return [line["text"] for line in where["activity"] if line["id"] > start and line["kind"] != "check"]
+            return [line["text"] for line in where["activity"] if line["id"] > start]
 
         def look(refs, **values):
             return lines(self.server.ok("/api/look", {"refs": refs, **values}))
@@ -1020,6 +1021,32 @@ result = Box(1, 1, 1)
         self.assertEqual(state["build"]["summary"]["parts"], 120, state["build"])
         parts = self.server.ok(f"/api/model.json?b={state['build']['shown']}")["parts"]
         self.assertLessEqual(len({p["mesh"] for p in parts}), 55)
+
+    def test_6h_joints(self):
+        script = """from build123d import *
+from motion import hinge
+bar, post, drum = Box(100, 10, 10, align=(Align.MIN, Align.CENTER, Align.CENTER)), Pos(0, 80) * Cylinder(5, 40), Pos(0, 0, 20) * Cylinder(5, 5)
+bar.label, post.label, drum.label = "Bar", "Post", "Drum"
+hinge(bar, Axis.Z, "Turn", limits=(0, LIMIT))
+hinge(drum, Axis.Z, "Drum", follows=("Turn", 2))
+result = Compound(label="M", children=[bar, post, drum])
+"""
+        state = self.open("joints.py", script.replace("LIMIT", "120"))
+        self.assertEqual(state["build"]["status"], "ok", state["build"])
+        for pose in ({"Turn": 121}, {"Drum": 5}, {"Other": 5}, {"Turn": "5"}, [5]):
+            self.assertEqual(self.server.request("/api/view", {"pose": pose, "by": "claude"})[0], 400, pose)
+        self.assertEqual(self.server.ok("/api/view", {"pose": {"Turn": 90, "Gone": 1}, "by": "page"})["view"]["pose"], {"Turn": 90})  # a page may be a build behind
+        checks = self.server.ok("/api/check", {"wait": 300})["checks"]
+        self.assertEqual(len(checks["motion"]), 1, checks)
+        found = checks["motion"][0]
+        self.assertEqual((found["joint"], found["kind"], {found["a"], found["b"]}), ("Turn", "hinge", {"M/Bar", "M/Post"}))
+        self.assertTrue(80 < found["from"] < 85 and 95 < found["to"] < 100, found)
+        ran = self.server.ok("/api/run", {"code": "pose({'Turn': 90})\nview(pose={'Turn': 45})\nround(parts['M/Bar'].bounding_box().max.Y, 3), list(joints)", "timeout": 120})
+        self.assertEqual((ran["output"].strip(), ran["error"]), ("(100.0, ['Turn', 'Drum'])", None))
+        self.write("joints.py", script.replace("LIMIT", "30"))
+        self.assertEqual(self.server.ok("/api/state?wait=60")["view"]["pose"], {})  # 45 is past its limit now
+        self.write("joints.py", script.replace("LIMIT", "30").replace('"Turn", 2', '"Turning", 2'))
+        self.assertIn("no joint of that name", self.server.ok("/api/state?wait=60")["build"]["error"]["message"])
 
     def test_7_picture(self):
         self.assertEqual(self.server.request("/api/shot", {})[0], 409)
@@ -1222,6 +1249,154 @@ result = Box(1, 1, 1)
         self.assertIsNotNone(server.process.poll())
         time.sleep(1)
         self.assertFalse(alive(pid))
+
+
+class FakeWorker:
+    """Stands for a worker process: ready at once unless told otherwise."""
+
+    ever_ready = True
+
+    def __init__(self, data=None, script="worker.py"):
+        self.pid, self.dead, self.used, self.started = 1, False, False, threading.Event()
+        self.started.set()
+
+    def ask(self, job, timeout, progress=None):
+        return {"left": 0, "making": [], "overlaps": [], "loose": [], "motion": []}
+
+    def kill(self, now=False):
+        self.dead = True
+
+
+class Units(unittest.TestCase):
+    """Parts of the app with stand-ins for the workers: no server, no CAD kernel."""
+
+    def setUp(self):
+        import app
+        import pool
+        self.folder = Path(tempfile.mkdtemp(prefix="cad-unit-"))
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        patch = mock.patch.object(pool, "Worker", FakeWorker)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.app = app.App(self.folder)
+        self.addCleanup(self.stop)
+
+    def stop(self):
+        with self.app.cond:
+            self.app.closing = True
+            self.app.cond.notify_all()
+
+    def show(self, number_=1, path=None):
+        """As if build `number_` had just been accepted."""
+        with self.app.cond:
+            self.app.shown_path = path or str(self.folder / "a.py")
+            self.app.build.update(status="ok", shown=number_, summary={"bbox": [[0, 0, 0], [1, 1, 1]]})
+            self.app.touch()
+
+    def until(self, ready):
+        with self.app.cond:
+            self.assertTrue(self.app.cond.wait_for(ready, 10))
+
+    def checked(self, number_):
+        return lambda: self.app.checks and self.app.checks["build"] == number_ and not self.app.checks["running"]
+
+    def test_checker_outlives_anything_and_rests(self):
+        app = self.app
+        with mock.patch.object(app, "shop", side_effect=TypeError("odd")):
+            self.show(1)
+            self.until(self.checked(1))
+        self.assertEqual(app.checks["error"], "odd")
+        app.rest()  # no worker is left, and none is started for a check nobody asked for
+        self.show(2)
+        time.sleep(0.3)
+        self.assertEqual((app.idle, app.checks["build"]), ([], 1))
+        with app.cond:  # asked for: a worker is started for it
+            app.resting = False
+            app.cond.notify_all()
+        self.until(self.checked(2))
+
+        def resting(job, timeout):
+            app.rest()
+            return FakeWorker().ask(job, timeout)
+
+        with mock.patch.object(app, "query", resting):
+            self.show(3)
+            self.until(self.checked(3))
+        self.until(lambda: not app.idle)
+
+    def test_a_check_cut_short_starts_again(self):
+        app = self.app
+
+        def saved(job, timeout):
+            with app.cond:
+                app.wanted += 1
+            return FakeWorker().ask(job, timeout)
+
+        with mock.patch.object(app, "query", saved):
+            self.show(1)
+            self.until(lambda: app.wanted == 1 and app.checks is None)
+        with app.cond:
+            app.done = 1  # that save did not build
+            app.touch()
+        self.until(self.checked(1))
+
+    def test_a_build_waits_for_the_worker_a_check_holds(self):
+        app, cold = self.app, FakeWorker()
+        cold.pid = None
+        with app.cond:
+            app.slicing, app.idle = True, [cold]
+        build = threading.Thread(target=app.after_slice, args=(False,), daemon=True)
+        build.start()
+        build.join(0.3)
+        self.assertTrue(build.is_alive())
+        app.give(FakeWorker())
+        build.join(2)
+        self.assertFalse(build.is_alive())
+
+    def test_report_gathers_one_build_and_every_export(self):
+        import binder
+        app, path = self.app, str(self.folder / "a.py")
+        self.show(1, path)
+        with app.cond:
+            app.parts, app.weighed = {"a": {}}, {"total": 1, "missing": []}
+            entry = {"id": 1, "time": 0, "seconds": 0, "summary": {"parts": 1}, "change": None, "mass": None}
+            app.history[1] = {**entry, "path": path.upper() if os.name == "nt" else path}
+            app.say("export", "Exported a.step")
+            for n in range(220):
+                app.say("note", f"line {n}")
+        given = {}
+
+        def process(command, **options):
+            given.update(json.loads(Path(command[-2]).read_text("utf-8")))
+            return mock.Mock(communicate=lambda timeout=None: ('{"pages": 1}', ""))
+
+        with mock.patch.object(app, "parts_list", return_value=([], [], [], [])), \
+                mock.patch.object(binder, "built_text", return_value=("", "")):
+            with mock.patch.object(binder.subprocess, "Popen", process):
+                app.report(str(self.folder / "a.pdf"), {}, "claude")
+            self.assertEqual(([f["file"] for f in given["files"]], len(given["builds"])), (["a.step"], 1))
+            with mock.patch.object(app, "pictured", side_effect=lambda *a: self.show(2, path) or []):
+                self.assertRaisesRegex(Exception, "model changed", app.report, str(self.folder / "b.pdf"), {}, "claude")
+
+    def test_tables_in_linear_time_and_record_times(self):
+        from binder import tables, valid_entry
+        start = time.monotonic()
+        tables("a|b\n" + "-|" * 100_000 + "x\n" + "a|b\n" + "-|\n" * 20_000)
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(tables("| A |\n|---|\n| 1 |"), [(["a"], [{"a": "1"}])])
+        self.assertFalse(valid_entry({"kind": "request", "text": "x", "t": "noon"}))
+
+    def test_a_report_process_ends_with_its_children(self):
+        from binder import end_tree
+        sleep = "import time; time.sleep(60)"
+        parent = subprocess.Popen(
+            [sys.executable, "-c", f"import subprocess, sys; subprocess.run([sys.executable, '-c', {sleep!r}])"],
+            stdout=subprocess.PIPE, start_new_session=True)
+        time.sleep(1)
+        start = time.monotonic()
+        end_tree(parent)
+        parent.communicate(timeout=30)  # the child holds the pipe: this ends only once both have
+        self.assertLess(time.monotonic() - start, 30)
 
 
 def scale(count=1500):

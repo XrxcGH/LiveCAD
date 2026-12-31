@@ -14,7 +14,7 @@ const FIRST = '#d9352c', SECOND = '#1a6fd1', ROW = 36;
 
 // What there is to show, as groups of entries, the most serious first.
 function found(checks) {
-  const { overlaps = [], loose = [], making = [], strength = [] } = checks ?? {};
+  const { overlaps = [], loose = [], motion = [], making = [], strength = [] } = checks ?? {};
   const name = ref => shownName(ref), names = refs => `${name(refs[0])}${refs.length > 1 ? ` × ${num(refs.length)}` : ''}`;
   const paint = (refs, color) => Object.fromEntries(refs.map(r => [r, color]));
   const overlap = o => {
@@ -28,6 +28,12 @@ function found(checks) {
   };
   const byVolume = [...overlaps].sort((a, b) => b.volume - a.volume);
   const clashes = byVolume.filter(o => o.kind !== 'fit').map(overlap), fits = byVolume.filter(o => o.kind === 'fit').map(overlap);
+  // Whose joint is gone by now is of a build that is being replaced.
+  const moving = motion.filter(m => app.viewer?.model?.joints.has(m.joint)).map(m => {
+    const at = v => m.kind === 'hinge' ? `${num(v, 1)}°` : words(length(v));
+    return { key: `motion ${m.joint} ${m.a} ${m.b}`, title: `${name(m.a)} and ${name(m.b)}`, value: at(m.worst), text: `Collide as ${m.joint} goes from ${at(m.from)} to ${at(m.to)}`,
+      more: [`Shown where it is worst: ${words(volume(m.volume))}.`], refs: [m.a, m.b], highlight: { [m.a]: FIRST, [m.b]: SECOND }, pose: { [m.joint]: m.worst } };
+  });
   // One loose item is a part, or a group of parts that hang together.
   const lone = loose.map(item => [item].flat()).map(refs => ({ key: `loose ${refs.join()}`, title: names(refs), value: '',
     text: refs.length > 1 ? 'Together they touch nothing else.' : 'Touches nothing else.', refs, highlight: paint(refs, FIRST) }));
@@ -48,9 +54,10 @@ function found(checks) {
   });
   const weak = strong.filter(s => s.bad).length;
   return {
-    things: clashes.length + lone.length + made.length + weak,
+    things: clashes.length + moving.length + lone.length + made.length + weak,
     groups: [
       { title: 'Overlaps', count: num(clashes.length), entries: clashes, fits },
+      { title: 'In motion', count: num(moving.length), entries: moving },
       { title: 'Loose parts', count: num(lone.length), entries: lone },
       { title: 'Making', count: num(made.length), entries: made },
       { title: 'Strength', count: weak ? `${num(weak)} of ${num(strong.length)} failed` : `${num(strong.length)} passed`, entries: strong },
@@ -62,7 +69,7 @@ export const badge = state => found(state?.checks).things;
 
 // ---- One finding lit up in the view ----
 
-const KEYS = ['highlight', 'ghost', 'hidden', 'selection', 'stress'];
+const KEYS = ['highlight', 'ghost', 'hidden', 'selection', 'pose', 'stress'];
 let lit = null, redraw = null, unfolded = false;
 
 // Claude can show a part's stress too: that entry counts as lit.
@@ -94,6 +101,7 @@ function light(entry) {
     ghost: entry.stress ? [] : all.filter(ref => !mine.has(ref)),
     hidden: before.hidden.filter(ref => !mine.has(ref)),
     selection: [],
+    pose: entry.pose ?? {},  // the other checks are of the model as built
     stress: entry.stress ?? null,
   };
   lit = { key: entry.key, before, set };

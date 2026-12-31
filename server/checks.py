@@ -8,7 +8,7 @@ COLOR = re.compile(r"#[0-9a-fA-F]{3,8}|[a-zA-Z]{1,30}")
 CLIENT = re.compile(r"[A-Za-z0-9-]{1,40}")
 FACE = re.compile(r"(.*)#face([1-9][0-9]{0,8})", re.DOTALL)
 MESH = re.compile(r"[0-9a-f]{32}")
-RECORDED = ("camera", "hidden", "ghost", "highlight", "section", "explode", "mode")
+RECORDED = ("camera", "hidden", "ghost", "highlight", "section", "explode", "mode", "pose")
 
 
 class Bad(Exception):
@@ -58,6 +58,7 @@ VIEW_CHECKS = {
         and number(v["offset"]) and type(v["flip"]) is bool),
     "explode": lambda v: number(v) and 0 <= v <= 1,
     "mode": lambda v: v in ("shaded", "plain", "wireframe", "xray"),
+    "pose": lambda v: type(v) is dict and all(number(n) for n in v.values()),
     "stress": lambda v: v is None or type(v) is str,
     "compare": lambda v: number(v) and 0 <= v <= 1,
     "moves": lambda v: type(v) is dict and all(
@@ -104,11 +105,20 @@ SCENE_CHECKS = {
 
 def new_view():
     return {"camera": None, "goto": None, "hidden": [], "ghost": [], "highlight": {}, "selection": [],
-            "section": None, "explode": 0, "mode": "shaded", "by": "person", "compare": 0, "moves": {}, "stress": None}
+            "section": None, "explode": 0, "mode": "shaded", "by": "person", "compare": 0, "moves": {}, "pose": {}, "stress": None}
 
 
 def failure(message):
     return {"message": message, "file": None, "line": None, "traceback": ""}
+
+
+def wrong_pose(joint, value):
+    """Why a joint cannot stand at this value, or None."""
+    name, limits = joint["name"], joint["limits"]
+    if joint["follows"]:
+        return f"{name} follows {joint['follows'][0]}: move that one"
+    if limits and not limits[0] - 1e-6 <= value <= limits[1] + 1e-6:
+        return f"{name} goes from {limits[0]:g} to {limits[1]:g}, not to {value:g}"
 
 
 def part_of(ref):

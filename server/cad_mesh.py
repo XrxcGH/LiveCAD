@@ -281,17 +281,21 @@ class Placer:
         name = self.names[key]
         if name is None:
             return None
-        header = HEADERS[name]
-        box, center = header["bbox"], header["center"]
-        if matrix:
-            turn = np.array(matrix).reshape(4, 4).T
-            turn, shift = turn[:3, :3], turn[:3, 3]
-            # Corners are exact for quarter turns; otherwise the mesh points give the tight box.
-            square = all(min(abs(v), abs(abs(v) - 1)) < 1e-9 for row in turn.tolist() for v in row)
-            points = np.array(list(itertools.product(*zip(*box)))) if square else vertices(self.data, name)
-            if not len(points):
-                points = np.array(box)
-            points = points @ turn.T + shift
-            box = [points.min(0).tolist(), points.max(0).tolist()]
-            center = (turn @ center + shift).tolist()
-        return {"mesh": name, "matrix": matrix, "bbox": box, "center": center}
+        return {"mesh": name, **there(self.data, name, HEADERS[name], matrix)}
+
+
+def there(data, name, header, matrix):
+    """{matrix, bbox, center} of a mesh at that place."""
+    box, center = header["bbox"], header["center"]
+    if matrix:
+        turn = np.array(matrix).reshape(4, 4).T
+        turn, shift = turn[:3, :3], turn[:3, 3]
+        # Corners are exact for quarter turns; otherwise the mesh points give the tight box.
+        square = all(min(abs(v), abs(abs(v) - 1)) < 1e-9 for row in turn.tolist() for v in row)
+        points = np.array(list(itertools.product(*zip(*box)))) if square else vertices(data, name)
+        if not len(points):
+            points = np.array(box)
+        points = points @ turn.T + shift
+        box = [points.min(0).tolist(), points.max(0).tolist()]
+        center = (turn @ center + shift).tolist()
+    return {"matrix": matrix, "bbox": box, "center": center}

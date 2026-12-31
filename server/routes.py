@@ -53,6 +53,9 @@ class Routes:
         def ready():
             return app.done >= app.wanted and (app.build["status"] != "ok" or app.checks and not app.checks["running"]
                                                and app.checks["build"] == app.build["shown"])
+        with app.cond:  # asked for: checks start again where the workers were let go
+            app.resting = False
+            app.cond.notify_all()
         self.send(200, app.wait(ready, wait))
 
     def post_saved(self, body):

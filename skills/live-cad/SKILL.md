@@ -61,6 +61,7 @@ Build with the modules below. They come with the plugin, a script imports them b
 | Printed parts | `printing`: teardrop holes, insert bosses, clearances, bridged counterbores |
 | Less weight | `lighten`: plate, tube, and pocket patterns sized by their loads |
 | Loads | `strength`: a stress study on a part |
+| What moves | `motion`: hinges, slides, and joints that follow others, such as gears, belts, and racks |
 | Wires and cables | `wiring`: routes with real bends, harnesses, cut lengths |
 | Screws, bearings, gears, keys, rings, sprockets | `bd_warehouse`: `fastener`, `bearing`, `gear`, `shaft_key`, `retaining_ring`, `bushing`, `sprocket` |
 
@@ -131,6 +132,21 @@ The window is for the person. You have the exact shapes, which is faster and mor
 - Send calls that do not need each other's answers together.
 - Do not click, type, or take screenshots in the Browser pane. `view` moves the same camera at once.
 - Take a `screenshot` only for how something looks, or when the person asks for a picture.
+
+## Make it move
+
+Give everything that moves in the real machine a joint, with the limits it will have, as you build it:
+
+```python
+arm = Compound(label="ARM-200 Upper Arm", children=[plate, tube, motor])
+hinge(arm, Axis((0, 0, 400), (0, 1, 0)), "Shoulder", limits=(-30, 110))
+hinge(gear, Axis((36, 0, 0), (0, 0, 1)), "Second Gear", follows=("Motor", -18 / 54))
+```
+
+- Nest the tree as the machine moves: the forearm inside the upper arm, so that the shoulder carries the elbow. `on="Shoulder"` says it when the tree does not.
+- Build the model where every joint is at 0. The checks then move each joint through its limits, the others at 0, and name what collides and where.
+- Two joints that can collide with each other only in some poses need your own look: `pose({"Shoulder": 90, "Elbow": -120})` in `run`, then `measure`. Go through every pose the machine will really use.
+- `view(pose={...})` shows a pose to the person, who has a slider for each joint in the Motion panel.
 
 ## Large models
 

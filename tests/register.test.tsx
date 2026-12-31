@@ -333,3 +333,69 @@ test('the record of a project holds its request, answers, sources, time, and tok
   const seconds = Object.fromEntries(of('time').map((one: any) => [one.category, Math.round(one.seconds)]))
   expect(seconds['Waiting for the person']).toBe(30)
 })
+
+// Stands for the engine around the record, and runs turns.
+function recording(on: any) {
+  on('prompt.submit', (_: unknown, e: any) => ({ text: e.text }))
+  on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId }))
+  on('turn.complete', (_: unknown, e: any) => ({ text: e.answer }))
+  on('session.state', (_: unknown, e: any) => ({ status: e.status }))
+  on('session.end', (_: unknown, e: any) => ({ sessionId: e.sessionId }))
+  for (const tool of ['WebFetch', 'ToolSearch', 'Read', 'mcp__Claude_Browser__preview_start'])
+    on('tool.call', { tool }, () => ({ result: 'done' }))
+}
+const say = ($: any, text: string, more: object = {}) => $.prompt.submit({ text, origin: { kind: 'composer' }, wait: false, ...more } as any)
+const start = ($: any) => $.turn.start({ turnId: 't', text: '' } as any)
+const stop = ($: any) => $.turn.complete({ turnId: 't', answer: '', reason: 'answer' } as any)
+const written = (sent: any[]) => sent.filter(one => one.path === 'record').map(one => ({
+  port: one.port,
+  requests: one.body.entries.filter((e: any) => e.kind === 'request').map((e: any) => e.text),
+  opened: one.body.entries.filter((e: any) => e.kind === 'opened').map((e: any) => e.what),
+  seconds: Object.fromEntries(one.body.entries.filter((e: any) => e.kind === 'time').map((e: any) => [e.category, Math.round(e.seconds)])),
+}))
+
+test('a slash command is a request, a later message keeps the first, and only the web is research', async ($, on) => {
+  recording(on)
+  const clock: any = {}
+  const sent = await begin($, on, { clock, state: OK })
+  await say($, 'PRIVATE: my landlord')
+  await start($)
+  await stop($)
+  await clock.advance(20_000)
+  await say($, '/live-cad:live-cad a gearbox', { command: { name: 'live-cad:live-cad' } })
+  await start($)
+  await $.tool.call({ tool: 'ToolSearch', query: 'select:WebFetch' } as any)
+  await $.tool.call({ tool: 'Read', file_path: '/work/website/salary.pdf' } as any)
+  await $.tool.call({ tool: 'mcp__Claude_Browser__preview_start', url: 'http://127.0.0.1:5/?t=k' } as any)
+  await $.tool.call({ tool: 'WebFetch', url: 'https://bearings.example', prompt: '' } as any)
+  await say($, 'and in aluminum')
+  await $.session.state({ status: 'waiting', waitingFor: 'permission prompt' } as any)
+  await clock.advance(30_000)
+  await $.session.state({ status: 'busy' } as any)
+  await show($, 'bracket.py')
+  await stop($)
+  await clock.advance(40_000)
+  await start($) // no message from the person, and no agent at work
+  await $.session.end({ reason: 'other', sessionId: 's', resume: {} } as any)
+  const [record, later] = written(sent)
+  expect(later!.seconds).toMatchObject({ 'Waiting for the person': 40 })
+  expect(record!.requests).toEqual(['/live-cad:live-cad a gearbox', 'and in aluminum'])
+  expect(record!.opened).toEqual(['/work/website/salary.pdf', 'https://bearings.example'])
+  expect(record!.seconds['Waiting for the person']).toBe(30) // at the permission prompt
+})
+
+test('each project gets its own work, and other files are not its work', async ($, on) => {
+  recording(on)
+  const sent = await begin($, on, { state: OK })
+  const turn = async (text: string, act: () => Promise<unknown>) => (await say($, text), await start($), await act(), await stop($))
+  const view = (model: string) => $.tool.call({ tool: 'mcp__live-cad__view', model, explode: 0 } as any)
+  await turn('two models', async () => (await show($, 'bracket.py'), await show($, 'arm.py')))
+  const before = written(sent).length
+  await turn('SECRET: the salary page', () => $.tool.call({ tool: 'Read', file_path: '/work/website/salary.html' } as any))
+  expect(written(sent)).toHaveLength(before)
+  await turn('is the BRACKET strong enough?', () => view('bracket.py'))
+  expect(written(sent).at(-1)).toMatchObject({ port: 5, requests: ['is the BRACKET strong enough?'] })
+  await turn('edit the arm', () => $.tool.call({ tool: 'Read', file_path: '/work/arm.py' } as any))
+  expect(written(sent).at(-1)).toMatchObject({ port: 6, requests: ['edit the arm'] })
+})
+

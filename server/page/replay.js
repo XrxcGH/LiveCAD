@@ -97,7 +97,7 @@ export function createReplay(viewer, timeline, ahead = 0) {
     if (key !== shownKey || viewer.model?.of !== now) {
       shownKey = key;
       const byRef = new Map(parts.map(p => [p.ref, p]));
-      viewer.setModel({ of: now, id: now.id, parts, box: now.box, byRef });
+      viewer.setModel({ of: now, id: now.id, parts, box: now.box, byRef, joints: now.joints });
     }
     viewer.effects = effects;
     viewer.apply(view);

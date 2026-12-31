@@ -2,7 +2,7 @@
 
 Watch Claude design a part or a whole machine, live, in a 3D window beside the chat. You see each part being made and what changed. You can turn it, measure it, and point at what is wrong.
 
-> **Early version.** Of the [roadmap](docs/roadmap.md), the live view, the checks, and lightening are here. Drawings, joints, and simulation are planned.
+> **Early version.** Of the [roadmap](docs/roadmap.md), the live view, joints, the checks, and lightening are here. Drawings and simulation are planned.
 
 ## What it does
 
@@ -16,6 +16,7 @@ Watch Claude design a part or a whole machine, live, in a 3D window beside the c
 - **Asks first, and never guesses.** Claude puts all its questions to you at the start, looks up the rest in official sources, and writes down where each number comes from. Then it can work to the end without you.
 - **Builds parts that can be made.** Bent sheet metal with its flat pattern, plates, tubes, milled, turned, and printed parts, wires with real bends, and standard hardware.
 - **Checks each build by itself**: parts that cut into each other or hang loose, holes and walls that a shop cannot make, and the stress in the parts that carry the load, in colors on the model.
+- **Moves.** Hinges, slides, and gears that follow each other, with a slider for each joint. Claude sees what collides on the way.
 - **Takes weight out.** Ribs and pockets sized by their loads, for plates, tubes, and machined or printed parts.
 - **Writes the project report.** One PDF with a business summary and a technical binder: what you asked for, each requirement and its source, the parts to make and buy, the checks, and the time and tokens it took.
 - **Takes notes.** Pin a note to a face, and Claude reads it and marks it done.

@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Activity, CadState, Checks, Material, Measured, Model, Part, Placed, Point, Server, Shape } from '../types'
-import { asked, begin, flush, record } from './record'
+import { asked, flush, record, touch } from './record'
 import { call, connect, keep, patch, running } from './server'
 
 const PANE = 'cad'
@@ -37,6 +37,7 @@ const VIEW = {
   explode: { type: 'number', description: '0 to 1' },
   mode: { enum: ['shaded', 'plain', 'wireframe', 'xray'] },
   compare: { type: 'number', description: '0 shows the new model, 1 the one before it, 0.5 both' },
+  pose: { type: 'object', description: 'Move the joints: joint name to degrees or mm, every joint that is not at 0. Replaces the whole pose; {} is as built.', additionalProperties: { type: 'number' } },
   stress: { type: ['string', 'null'], description: 'Draw this part in the colors of its stress study. null ends it.' },
   moves: {
     type: 'object',
@@ -45,7 +46,7 @@ const VIEW = {
   },
 }
 // What `reset` puts back. The camera stays.
-const PLAIN = { hidden: [], ghost: [], highlight: {}, selection: [], section: null, explode: 0, mode: 'shaded', compare: 0, moves: {}, stress: null }
+const PLAIN = { hidden: [], ghost: [], highlight: {}, selection: [], section: null, explode: 0, mode: 'shaded', compare: 0, moves: {}, pose: {}, stress: null }
 
 const round = (n: number) => +n.toFixed(2)
 const at = (p: Point) => `(${p.map(round).join(', ')})`
@@ -108,7 +109,7 @@ function describe(s: CadState): string {
 }
 
 // What the checks after a build found. Mistakes first; what is as it should be, in short.
-function describeChecks({ build, seconds, running, error, overlaps, loose, making, strength }: Checks): string {
+function describeChecks({ build, seconds, running, error, overlaps, loose, motion, making, strength }: Checks): string {
   const list = (title: string, lines: string[], most = 30) =>
     lines.length ? [`${title} (${lines.length}):`, ...lines.slice(0, most).map(line => `- ${line}`), ...(lines.length > most ? [`and ${lines.length - most} more`] : [])] : []
   const many = (n: number) => (n > 1 ? ` (${n} of these)` : '')
@@ -123,6 +124,10 @@ function describeChecks({ build, seconds, running, error, overlaps, loose, makin
   const lines = [
     ...(error ? [`THE CHECK STOPPED: ${error}`] : []),
     ...list('Parts that cut into each other', cuts.map(one => `${short(one.a)} and ${short(one.b)}${many(one.count)}: ${round(one.volume)} mm³, ${round(one.depth)} mm deep, at ${at(one.center)}`)),
+    ...list('Collide when a joint moves, the others at 0', motion.map(one => {
+      const unit = one.kind === 'hinge' ? '°' : ' mm'
+      return `${short(one.a)} and ${short(one.b)}: ${short(one.joint)} from ${round(one.from)}${unit} to ${round(one.to)}${unit}, worst at ${round(one.worst)}${unit}, ${round(one.volume)} mm³`
+    })),
     ...list('Loose: these touch nothing else', loose.map(([first, ...rest]) => short(first!) + (rest.length ? `, with ${rest.length} more that hold only to it` : ''))),
     ...list('Cannot be made as they are', [...wrong].map(([what, where]) => `${what} On: ${some(where)}`)),
     ...list('Strength', strength.map(one => `${short(one.refs[0]!)}${many(one.refs.length)}: ${one.ok ? 'passes' : 'FAILS'}` +
@@ -130,7 +135,7 @@ function describeChecks({ build, seconds, running, error, overlaps, loose, makin
       one.notes.map(note => `. ${note}`).join(''))),
   ]
   const fits = overlaps.length - cuts.length
-  const missing = [making.length ? '' : 'nothing that cannot be made', cuts.length ? '' : 'no overlaps', loose.length ? '' : 'no loose parts', strength.length ? '' : 'no stress studies'].filter(Boolean)
+  const missing = [making.length ? '' : 'nothing that cannot be made', cuts.length ? '' : 'no overlaps', motion.length ? '' : 'nothing that collides in motion', loose.length ? '' : 'no loose parts', strength.length ? '' : 'no stress studies'].filter(Boolean)
   return [`Build ${build}, checked${running ? ' so far, still running' : ` in ${seconds} s`}: ${lines.length ? '' : 'nothing wrong. '}${missing.join(', ')}.`, ...lines,
     ...(fits ? [`${fits} threads and press fits overlap on purpose.`] : [])].join('\n')
 }
@@ -143,6 +148,8 @@ function marks({ view, notes }: CadState): string[] {
   for (const [part, move] of moves.slice(0, 20))
     lines.push(`Moved in the window, not in the script: ${short(part)} by ${at(move.position)} mm, turned ${at(move.rotation)}°`)
   if (moves.length > 20) lines.push(`and ${moves.length - 20} more parts moved`)
+  const pose = Object.entries(view.pose ?? {}).filter(([, value]) => value)
+  if (pose.length) lines.push(`Joints moved in the window: ${some(pose.map(([joint, value]) => `${joint} ${round(value)}`))}`)
   for (const note of notes)
     if (!note.done && note.by === 'person') lines.push(`Open note ${note.id}${note.ref ? ` on ${short(note.ref)}` : ''}: ${note.text}`)
   return lines
@@ -188,8 +195,15 @@ function keyOf(path: string): string {
   return /^[a-z]:/i.test(key) ? key.toLowerCase() : key
 }
 
-// The model a tool means. '' when none is open: materials can be asked for before there is a model.
+// The model a tool means, which the record counts the work for.
 async function pick($: EngineInterface, name?: unknown): Promise<string> {
+  const key = await find($, name)
+  await touch($, key)
+  return key
+}
+
+// '' when none is open: materials can be asked for before there is a model.
+async function find($: EngineInterface, name?: unknown): Promise<string> {
   if (name === undefined) return read($, current)
   const open = Object.entries(await read($, models)).filter(([key]) => key)
   const end = `/${String(name).replaceAll('\\', '/').toLowerCase()}`
@@ -225,7 +239,6 @@ async function open($: EngineInterface, path: string, wait: number): Promise<str
   const [key, file] = [keyOf(path), absolute(path)]
   if (!(await $.fs.exists(file))) throw new Error(`There is no file ${file}`)
   await patch($, key, { path: file })
-  await begin($, await read($, current), key)
   await update($, current, () => key)
   // shortcut: a server lives until the session ends, close it when dozens of open models take too much memory
   for (const other of running.keys()) if (other !== key) void call($, other, 'rest', {}).catch(() => undefined)
@@ -332,7 +345,7 @@ export const register: Register = on => {
       title: 'Ask the CAD model by code',
       description:
         'Run Python on the exact shapes of the live model, without a rebuild. The fastest way to check geometry, search it, or do many things at once. ' +
-        'Names: `parts` (ref to build123d shape, in place), `info` (ref to volume, center, bbox, faces, edges, material), `measure(a, b)`, all of build123d, and ' +
+        'Names: `parts` (ref to build123d shape, in place), `info` (ref to volume, center, bbox, faces, edges, material), `measure(a, b)`, `pose({joint: value})` (how the model stands for the rest of the code), `joints`, all of build123d, and ' +
         '`say(text)`, `view(...)`, and `look(refs, ...)`, which take what those tools take, except `reset`. What scripts can import works here too, also before the first part is built. Answers with what the code prints and the value of its last line. ' +
         'Nothing it does to a shape changes the model: edit the script for that.',
       inputSchema: {
@@ -504,7 +517,9 @@ export const register: Register = on => {
   }).catch((_$, e, next) => next(e))
 
   on('tool.run', { tool: 'mcp__live-cad__open' }, async ($, e) => {
-    return { result: await open($, String(e.path), Number(e.wait ?? 60)) }
+    const result = await open($, String(e.path), Number(e.wait ?? 60))
+    await touch($, keyOf(String(e.path))) // here, not in open: the panel and /cad are not work of a turn
+    return { result }
   }).catch(refuse)
 
   on('tool.run', { tool: 'mcp__live-cad__view' }, async ($, e) => {

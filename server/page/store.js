@@ -1,7 +1,7 @@
 // What the modules share. app.js fills in the functions.
 export const app = {
   // The parts of `view` in docs/protocol.md that this page keeps.
-  view: { camera: null, hidden: [], ghost: [], highlight: {}, selection: [], section: null, explode: 0, mode: 'shaded', compare: 0, moves: {}, stress: null },
+  view: { camera: null, hidden: [], ghost: [], highlight: {}, selection: [], section: null, explode: 0, mode: 'shaded', compare: 0, moves: {}, pose: {}, stress: null },
   state: null,
   viewer: null,
   materials: new Map(),

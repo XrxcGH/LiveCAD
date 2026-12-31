@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import queue
+import threading
 import time
 
 from checks import Bad
@@ -24,57 +25,83 @@ class Checker:
     def checker(self):
         while True:
             with self.cond:
-                self.cond.wait_for(lambda: self.checkable() and not self.closing)
+                self.cond.wait_for(lambda: not self.closing and self.checkable())
                 number_ = self.build["shown"]
                 self.checks = {"build": number_, "running": True, "progress": None, "seconds": 0, "error": None,
-                               "overlaps": [], "loose": [], "making": [], "strength": []}
+                               "overlaps": [], "loose": [], "motion": [], "making": [], "strength": []}
                 self.touch()
             start = time.monotonic()
             try:
                 self.fit_and_making(number_, start)
                 self.studies(number_)
                 error = None
-            except (Bad, OSError, ValueError, KeyError, queue.Empty) as e:
-                error = str(e) or "the check took too long"
+            except Exception as e:  # the checker thread must outlive anything
+                error = str(e) or ("the check took too long" if isinstance(e, queue.Empty) else type(e).__name__)
             with self.cond:
                 if self.checks["build"] != number_ or not self.current_build(number_):
-                    continue
-                self.checks.update(running=False, progress=None, error=error, seconds=round(time.monotonic() - start, 1))
-                bad = self.troubles()
-                self.say("check", "Checks failed" if error else f"Checks found {bad} thing{'s' * (bad != 1)} to look at" if bad
-                         else "All checks passed", ok=not bad and not error, build=number_, detail=error or "")
-                self.touch()
+                    if self.checks["build"] == number_:  # cut short: it starts again once builds have settled
+                        self.checks = None
+                        self.touch()
+                else:
+                    self.checks.update(running=False, progress=None, error=error,
+                                       seconds=round(time.monotonic() - start, 1))
+                    bad = self.troubles()
+                    self.say("check", "Checks failed" if error else f"Checks found {bad} thing{'s' * (bad != 1)} to look at"
+                             if bad else "All checks passed", ok=not bad and not error, build=number_, detail=error or "")
+                    self.touch()
+                resting = self.resting
+            if resting:
+                self.rest()
 
     def checkable(self):
         """Is there a build to check, and a warm worker that no build needs? Call with the lock held."""
         number_ = self.build["shown"]
         return (number_ is not None and self.current_build(number_) and (not self.checks or self.checks["build"] != number_)
-                and any(w.pid and not w.dead for w in self.idle))
+                and self.warmed(start=not self.resting))
+
+    def warmed(self, start=True):
+        """Is a warm worker idle? With `start`, one is started when none is there or coming. Call with the lock held."""
+        if start and not self.idle:
+            worker = self.spawn()
+            self.idle.append(worker)
+            threading.Thread(target=self.announce, args=(worker,), daemon=True).start()
+        return any(w.pid and not w.dead for w in self.idle)
+
+    def after_slice(self, fresh):
+        """A build waits for the warm worker that a check holds: its slice ends sooner than a cold one starts."""
+        with self.cond:
+            self.cond.wait_for(lambda: fresh or not self.slicing or any(w.pid and not w.dead for w in self.idle),
+                               SLICE + 2)
 
     def current_build(self, number_):
         return self.build["shown"] == number_ and self.wanted == self.done
 
     def troubles(self):
         c = self.checks
-        return (sum(o["kind"] == "overlap" for o in c["overlaps"]) + len(c["loose"]) + len(c["making"])
+        return (sum(o["kind"] == "overlap" for o in c["overlaps"]) + len(c["loose"]) + len(c["motion"]) + len(c["making"])
                 + sum(not s["ok"] for s in c["strength"]))
 
     def fit_and_making(self, number_, start):
         limits, most = self.shop(), 0
         while True:
             with self.cond:
-                self.cond.wait_for(lambda: self.closing or not self.current_build(number_)
-                                   or any(w.pid and not w.dead for w in self.idle))
+                self.cond.wait_for(lambda: self.closing or not self.current_build(number_) or self.warmed())
                 if self.closing or not self.current_build(number_):
                     return
-            reply = self.query({"job": "check", "data": str(self.data), "build": number_, "limits": limits,
-                                "seconds": SLICE}, 300)
+                self.slicing = True
+            try:
+                reply = self.query({"job": "check", "data": str(self.data), "build": number_, "limits": limits,
+                                    "seconds": SLICE}, 300)
+            finally:
+                with self.cond:
+                    self.slicing = False
+                    self.cond.notify_all()
             left = reply["left"]
             most = max(most, left)
             with self.cond:
                 if not self.current_build(number_):
                     return
-                self.checks.update({k: reply[k] for k in ("making", "overlaps", "loose")},
+                self.checks.update({k: reply[k] for k in ("making", "overlaps", "loose", "motion")},
                                    seconds=round(time.monotonic() - start, 1),
                                    progress={"done": most - left, "total": most, "label": "Fit and making"} if left else None)
                 self.touch()
