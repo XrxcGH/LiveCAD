@@ -28,6 +28,7 @@ from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf
 from cad_flat import _tube, _unfold
 from cad_making import Part
 from cad_mesh import bounds, keys, placement, submap
+from cad_processes import PROCESSES
 
 H, SMALL, GAP = 3.5, 2.5, 0.9  # ISO 3098 text heights and the least space between texts
 ROW = H + 2 * GAP
@@ -936,6 +937,13 @@ class Dimensions:
         self.datum = model.low.copy() if datum is None else datum
         if kind == "turned" and datum is None:
             self.datum[1] = (model.low[1] + model.high[1]) / 2
+        # an outline that is one full circle: its diameter says the size, and positions are from its center
+        disc = next((f for f in model.part.faces if kind == "block" and rung < 4 and f.cylinder and not f.concave
+                     and f.turn > 2 * math.pi - 0.05 and _k(f.axis) == 2
+                     and np.abs(model.size[:2] - 2 * f.radius).max() < 1e-3), None)
+        self.round = disc is not None
+        if self.round and datum is None:
+            self.datum[:2] = disc.origin[:2]
         self.notes, self.rows = [], []  # rows of the hole table: (tag, x, y)
         self.groups = []  # (letter, lines) of the hole table
         self.section = None  # position along X of the cutting plane
@@ -951,6 +959,7 @@ class Dimensions:
         self.records = []
         self._flats()
         self._slots()
+        self._keyways()
         self._holes()
         if rung < 3:
             self._walls()
@@ -958,11 +967,13 @@ class Dimensions:
         if kind == "block":
             self._bosses()
         self._floors()
+        self.chamfered = self._edge_chamfers()
+        self.used |= self.chamfered
         if rung < 3:
             self._slopes()
         else:
             self.notes.append("PROFILE NOT DIMENSIONED: SEE CAD MODEL")
-        free = [f for f in model.part.faces if f.n not in model.in_holes and f.kind.name not in
+        free = [f for f in model.part.faces if f.n not in model.in_holes | self.chamfered and f.kind.name not in
                 ("GeomAbs_Plane", "GeomAbs_Cylinder", "GeomAbs_Torus")] if kind == "block" else []
         if free:
             self.notes.append("CONICAL AND FREE-FORM SURFACES ARE NOT DIMENSIONED: SEE CAD MODEL")
@@ -1165,6 +1176,72 @@ class Dimensions:
                 lines.append(f"{{cb}} SLOT {fmt(cb[0])} × {fmt(cb[1])} {{dp}}{fmt(cb[2])}" + (" FAR SIDE" if cb[3] else ""))
             plan.callouts.append((point, lines, {"kind": "slot", "value": width, "length": length,
                                                  "count": len(found), "depth": depth, "far": bool(far)}))
+
+    def _keyways(self):
+        """Keyways in bores: width, floor to the far side of the bore, and length, else a note that they are left."""
+        part = self.model.part
+        bores = {}
+        for f in part.faces:
+            if f.cylinder and f.concave and f.turn > math.pi + 0.1 and _k(f.axis) is not None:
+                k = _k(f.axis)
+                bores.setdefault((k, tuple(np.round(np.delete(f.origin, k), 3)), round(f.radius, 3)), []).append(f)
+        for (k, _, r), found in bores.items():
+            axis = found[0].origin
+            lo, hi = min(f.points[:, k].min() for f in found), max(f.points[:, k].max() for f in found)
+            side = [f for f in self._flat_faces() if abs(_normal(f)[k]) < 1e-6]
+
+            def out(f):  # from the axis to the plane of a face that looks at it
+                away = axis - f.samples[0][0]
+                away[k] = 0
+                return float(_normal(f) @ away)
+
+            floors = {}
+            for floor in side:
+                if r + 0.02 < out(floor) < 1.6 * r:
+                    floors.setdefault(tuple(np.round([*_normal(floor), out(floor)], 3)), []).append(floor)
+            for faces in floors.values():
+                n, depth = _normal(faces[0]), out(faces[0])
+                across = np.cross(AXES[k], n)
+                walls = [w for w in side if abs(abs(float(_normal(w) @ across)) - 1) < 1e-6 and 0.05 < out(w) < r
+                         and math.sqrt(r * r - out(w) ** 2) + 0.05 < float(((axis - w.points) @ n).max()) < depth + 0.01]
+                pair = next(((a, c) for a in walls for c in walls
+                             if float(_normal(a) @ _normal(c)) < -0.999 and abs(out(a) - out(c)) < 0.01), None)
+                if not pair:
+                    continue
+                start, end = min(f.points[:, k].min() for f in faces), max(f.points[:, k].max() for f in faces)
+                width = out(pair[0]) + out(pair[1])
+                used = {f.n for f in (*faces, *pair)}
+                for f in self._flat_faces():  # the closed end of a blind one: its length says where it is
+                    if abs(_normal(f)[k]) > 0.999 and min(abs(f.points[0][k] - start), abs(f.points[0][k] - end)) < 1e-3 \
+                            and float(((axis - f.points) @ n).max()) < depth + 0.01 \
+                            and np.abs((f.points - axis) @ across).max() < width / 2 + 0.01:
+                        used.add(f.n)
+                self.slot_faces |= used
+                through = start <= lo + 0.01 and end >= hi - 0.01
+                lines = [f"KEYWAY {fmt(width)} WIDE, {fmt(depth + r)} OVER BORE",
+                         "THRU" if through else f"{fmt(end - start)} LONG" + (" FAR SIDE" if end < hi - 0.01 else "")]
+                if self.rung == 4:
+                    self.notes.append(", ".join(lines))
+                    continue
+                view = FACE_ON[k]
+                self.plans[view].callouts.append(
+                    (_screen(view, faces[0].samples[len(faces[0].samples) // 2][0]), lines,
+                     {"kind": "keyway", "value": round(width, 3), "over": round(depth + r, 3), "count": 1}))
+            # a bore that is cut open along its length by something that was not read
+            open_ = {f.n for f in found if f.turn < 2 * math.pi - 0.05}
+            for e in part.edges:
+                for a, o in ((e.a, e.b), (e.b, e.a)):
+                    if a.n not in open_ or o.n in self.slot_faces or abs(e.tangent[k]) < 0.99 \
+                            or o.cylinder and np.allclose(np.delete(o.origin, k), np.delete(axis, k), atol=1e-3):
+                        continue
+                    if o.plane and o.samples:  # a flat across the bore, as of a D bore, is no notch
+                        away = o.points.mean(0) - axis
+                        away[k] = 0
+                        if np.linalg.norm(np.cross(away, _normal(o))) < 0.1 * r:
+                            continue
+                    note = "KEYWAY OR NOTCH IN A BORE IS NOT DIMENSIONED: SEE CAD MODEL"
+                    if note not in self.notes:
+                        self.notes.append(note)
 
     def _holes(self):
         groups = {}
@@ -1391,8 +1468,12 @@ class Dimensions:
                     plan.level(1, c[1], c[0])
             threads, fits = _extra(self.drawing, d)
             text = (f"{len(faces)}× " if len(faces) > 1 else "") + f"{{d}}{fmt(d)}" + (f" {fits[0]}" if fits else "")
-            plan.callouts.append((centers[-1] + np.array([0, d / 2]), [text, *threads],
-                                  {"kind": "diameter", "value": d, "count": len(faces)}))
+            point = centers[-1] + np.array([0, d / 2])
+            if self.kind == "gear" and k == 2 and all(f.box[1][2] <= self.gear["band"][0] + 1e-3 for f in faces):
+                # a hub behind the teeth is not drawn in the front view: point at it in the section
+                plan = self.plans["right"]
+                point = np.array([-(faces[0].box[0][2] + faces[0].box[1][2]) / 2, d / 2])
+            plan.callouts.append((point, [text, *threads], {"kind": "diameter", "value": d, "count": len(faces)}))
 
     def _floors(self):
         """Depths of pockets, called out where they are seen; every other level goes to the right view."""
@@ -1469,6 +1550,41 @@ class Dimensions:
                     return True
         return False
 
+    def _edge_chamfers(self):
+        """45 degree chamfers around the faces seen in the main view, said in one note."""
+        if self.kind != "block":
+            return set()
+        touching = {}
+        for e in self.model.part.edges:
+            for a, c in ((e.a, e.b), (e.b, e.a)):
+                touching.setdefault(a.n, []).append(c)
+        lean = lambda o: abs(float(_normal(o)[2])) if o.plane and o.samples else None
+        sizes, faces, cones = {}, set(), False
+        for f in self.model.part.faces:
+            cone = f.kind.name == "GeomAbs_Cone" and abs(abs(f.surface.Cone().SemiAngle()) - math.pi / 4) < 1e-3 \
+                and abs(f.surface.Cone().Axis().Direction().Z()) > 0.999
+            if f.n in self.model.in_holes or f.n in self.slot_faces \
+                    or not (cone or abs((lean(f) or 0) - math.sqrt(0.5)) < 1e-3):
+                continue
+            leg = round(float(f.box[1][2] - f.box[0][2]), 2)
+            near = touching.get(f.n, [])
+            top = next((o for o in near if (lean(o) or 0) > 0.999), None)
+            wall = any(o.cylinder and _k(o.axis) == 2 or lean(o) is not None and lean(o) < 1e-6 for o in near)
+            if top is None or not wall or leg > 0.2 * min(self.model.size[:2]):
+                continue
+            sizes.setdefault(leg, []).append("NEAR" if _normal(top)[2] > 0 else "FAR")
+            faces.add(f.n)
+            cones = cones or cone
+        if not (cones or faces and self.rung >= 3):  # straight ones get callouts of their own
+            return set()
+        said = {leg: set(found) for leg, found in sorted(sizes.items())}
+        words = [f"{fmt(leg)} × 45° {'BOTH SIDES' if len(on) > 1 else min(on) + ' SIDE'}" for leg, on in said.items()]
+        shared = sum(len(on) for on in said.values()) > len(set().union(*said.values()))
+        self.notes.append("CHAMFERS " + ", ".join(words) + ", WHERE MODELED"
+                          + (": SEE CAD MODEL FOR WHICH EDGE" if shared else ""))
+        self.records += [{"kind": "chamfer", "value": leg, "count": len(found)} for leg, found in sorted(sizes.items())]
+        return faces
+
     def _slopes(self):
         """Faces at an angle: small 45 degree chamfers as such, others by their ends and their angle."""
         chamfers, angles = {}, {}
@@ -1476,7 +1592,7 @@ class Dimensions:
         for f in self._flat_faces():
             n = _normal(f)
             zero = [k for k in range(3) if abs(n[k]) < 1e-6]
-            if _k(n) is not None:
+            if _k(n) is not None or f.n in self.chamfered:
                 continue
             if self.kind != "tube":
                 self.used.add(f.n)
@@ -1635,6 +1751,8 @@ class Dimensions:
             self.plans["right"].overall = {0, 1} if len(_tube(self.model.shape.solids()[0])["section"]) == 3 else set()
         elif self.kind != "turned":
             self.plans["right"].overall = {0}
+        if self.round:
+            main.overall = set()
 
     def _section(self):
         """A section through the holes that hidden lines would not make clear."""
@@ -1796,7 +1914,7 @@ def _view(name, lines, dims, scale, section=None, cut_mark=False, extra=None):
     ends = [p for item in canvas.items if item["layer"] == "visible" for piece in segments(item) for p in piece]
     bottom = _ordinates(canvas, name, plan, dims, scale, box, 0)
     left = _ordinates(canvas, name, plan, dims, scale, box, 1)
-    if name == "main" and (plan.x or plan.y):
+    if name == "main" and (bottom < box[1] or left < box[0]):
         _datum(canvas, (dims.datum[0] * scale, dims.datum[1] * scale))
     if 0 in plan.overall:
         value = _size(dims.model, name, 0, (box[2] - box[0]) / scale)
@@ -1897,8 +2015,97 @@ def _teeth(angles, radii):
     return n if np.sqrt(np.mean((radius(at + 2 * math.pi / n) - profile) ** 2)) < 0.2 * (high - low) else 0
 
 
-def _toothed(solid):
-    """A gear or sprocket, turned so that its axis is Z through the origin and its back is at 0; else None."""
+MODULES = (0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.5, 4, 4.5, 5, 5.5, 6, 7, 8, 9, 10,
+           11, 12)
+
+
+def _module(found):
+    """The standard module a measured one is, else None."""
+    return next((m for m in MODULES if abs(found - m) < 0.005 * m), None)
+
+
+def _twist(model, gear):
+    """Radians that the teeth turn for each millimeter along the axis, right hand positive; None if not found."""
+    z0, z1 = gear["band"]
+    step = min((z1 - z0) / 2, (gear["outside"] - gear["root"]) / 4.5)  # under half a tooth at 45 degrees
+    tip, teeth = gear["root" if gear.get("inside") else "outside"] / 2, gear["teeth"]
+    phases = []
+    for z in ((z0 + z1 - step) / 2, (z0 + z1 + step) / 2):
+        cut = BRepAlgoAPI_Section(model.shape.wrapped, gp_Pln(gp_Pnt(0, 0, z), gp_Dir(0, 0, 1)))
+        total = 0
+        for edge in b.Shape.cast(cut.Shape()).edges():
+            points = [edge.position_at(t) for t in (0, 0.5, 1)]
+            if all(abs(math.hypot(p.X, p.Y) - tip) < 2e-3 * tip for p in points):
+                total += np.exp(1j * teeth * math.atan2(points[1].Y, points[1].X))
+        if abs(total) < 1:
+            return None
+        phases.append(total)
+    return float(np.angle(phases[1] / phases[0])) / teeth / step
+
+
+def _gear_notes(model, gear):
+    """What a gear drawing states, as far as the shape says it for certain."""
+    teeth = gear["teeth"]
+    module = _module((gear["outside"] - gear["root"]) / 4.5)  # the basic rack of ISO 53, with any profile shift
+    notes = [f"{teeth} TEETH" + (f", MODULE {fmt(module)}" if module else "")]
+    rate = _twist(model, gear)
+    if rate is None:
+        notes.append("HELIX: SEE CAD MODEL")
+    elif abs(rate) * (gear["band"][1] - gear["band"][0]) < 1e-3:
+        notes.append("STRAIGHT TEETH")
+    else:
+        hand = "RIGHT HAND" if rate > 0 else "LEFT HAND"
+        sine = module * teeth * abs(rate) / 2 if module else 2
+        notes.append(f"HELIX ANGLE {fmt(round(math.degrees(math.asin(sine)), 1))}° {hand}" if sine < 1
+                     else f"HELICAL, {hand}: HELIX ANGLE SEE CAD MODEL")
+    return [*notes, "PRESSURE ANGLE, PROFILE SHIFT, TOOTH FORM: SEE CAD MODEL"]
+
+
+def _rack(solid):
+    """(the rack turned to show its teeth, its notes), else None."""
+    for face in solid.faces().filter_by(b.GeomType.PLANE):
+        edges = face.outer_wire().edges()
+        if len(edges) < 8 or any(e.geom_type != b.GeomType.LINE for e in edges):
+            continue
+        n = np.array(tuple(face.normal_at()))
+        back = max(edges, key=lambda e: e.length)
+        u = np.array(tuple(back.tangent_at(0)))
+        y = np.cross(n, u)
+        ends = [np.array([tuple(e.position_at(0)), tuple(e.position_at(1))]) for e in edges]
+        heights = np.concatenate([p @ y for p in ends])
+        if float(np.mean(ends[edges.index(back)] @ y)) > heights.mean():
+            y, heights = -y, -heights
+        levels = np.unique(np.round(heights, 3))
+        other = next((f for f in solid.faces().filter_by(b.GeomType.PLANE)
+                      if float(np.dot(tuple(f.normal_at()), n)) < -0.999999), None)
+        if len(levels) != 3 or other is None:
+            continue
+        u = np.cross(y, n)
+        tips = sorted(float(p.mean(0) @ u) for p in ends if np.abs(p @ y - levels[2]).max() < 1e-3)
+        steps = np.diff(tips)
+        if len(tips) < 2 or np.ptp(steps) > 1e-3:
+            continue
+        pitch = float(steps[0])
+        offset = np.array(tuple(other.center())) - np.array(tuple(face.center()))
+        width, shift = abs(float(offset @ n)), float(offset @ np.cross(y, -n))
+        helix = math.degrees(math.atan2(abs(shift), width))
+        module = _module((levels[2] - levels[1]) / 2.25)
+        if module and abs(pitch * math.cos(math.radians(helix)) / math.pi - module) > 0.005 * module:
+            module = None
+        notes = [f"RACK, {len(tips)} TEETH, PITCH {fmt(pitch)}" + (f", MODULE {fmt(module)}" if module else ""),
+                 f"HEIGHT {fmt(levels[2] - levels[0])}, FACE WIDTH {fmt(width)}",
+                 "STRAIGHT TEETH" if helix < 0.05 else
+                 f"HELIX ANGLE {fmt(round(helix, 1))}° {'RIGHT' if shift > 0 else 'LEFT'} HAND",
+                 "PRESSURE ANGLE, TOOTH FORM: SEE CAD MODEL"]
+        return _turn(solid, *_square(n, u)), notes
+    return None
+
+
+def _toothed(solid, inside=False):
+    """A gear or sprocket, turned so that its axis is Z through the origin and its back is at 0; else None.
+
+    With `inside`, a ring: the teeth are on an inner outline.
+    """
     tried = []
     for face in sorted((f for f in solid.faces() if f.geom_type == b.GeomType.PLANE), key=lambda f: -f.area)[:8]:
         n = np.array(tuple(face.normal_at()))
@@ -1907,7 +2114,7 @@ def _toothed(solid):
         tried.append(n)
         turned = _turn(solid, *_square(n))
         ends = [f for f in turned.faces() if f.geom_type == b.GeomType.PLANE and abs(f.normal_at().Z) > 0.999]
-        rings = [(f, _ring(f.outer_wire())) for f in ends]
+        rings = [(f, _ring(w)) for f in ends for w in (f.inner_wires() if inside else [f.outer_wire()])]
         if not rings:
             continue
         outer, (center, angles, radii) = max(rings, key=lambda r: r[1][2].max())
@@ -1915,13 +2122,13 @@ def _toothed(solid):
         if not count:
             continue
         low, high = bounds(turned.wrapped)
-        if max(high[0] - low[0], high[1] - low[1]) > 2.1 * radii.max():
+        if not inside and max(high[0] - low[0], high[1] - low[1]) > 2.1 * radii.max():
             continue
         band = [f.center().Z for f, r in rings if r[2].max() > 0.98 * radii.max()]
         width = max(band) - min(band)
         band = (min(band), max(band)) if width > 1e-3 else (low[2], high[2])
         shape = turned.moved(b.Location((-center[0], -center[1], -low[2])))
-        return {"shape": shape, "teeth": count, "outside": 2 * radii.max(), "root": 2 * radii.min(),
+        return {"shape": shape, "inside": inside, "teeth": count, "outside": 2 * radii.max(), "root": 2 * radii.min(),
                 "band": (band[0] - low[2], band[1] - low[2]),
                 "tip": float(angles[int(np.argmax(radii))]), "gap": float(angles[int(np.argmin(radii))])}
     return None
@@ -1934,12 +2141,13 @@ class Toothed(Dimensions):
         self.model, self.kind, self.drawing, self.rung, self.gear = model, "gear", drawing, 3, gear
         self.plans = {name: Plan() for name in ("main", "right", "top")}
         self.datum, self.holes = np.zeros(3), model.holes
-        self.notes = [f"{gear['teeth']} TEETH, TOOTH FORM: SEE CAD MODEL"]
+        inside = gear.get("inside", False)
+        self.notes = _gear_notes(model, gear) if gear.get("cut") else [f"{gear['teeth']} TEETH, TOOTH FORM: SEE CAD MODEL"]
         self.rows, self.groups, self.records, self.slot_faces, self.keyway = [], [], [], set(), None
         self.used = set()
         # outside = m (z + 2) and root = m (z - 2.5) for a standard spur gear
         module = gear["outside"] / (gear["teeth"] + 2)
-        if abs(gear["root"] - module * (gear["teeth"] - 2.5)) < 0.15 * module and abs(module - round(module, 1)) < 0.004:
+        if not gear.get("cut") and abs(gear["root"] - module * (gear["teeth"] - 2.5)) < 0.15 * module and abs(module - round(module, 1)) < 0.004:
             self.notes.append(f"MODULE {fmt(round(module, 1))}")
         self.records.append({"kind": "teeth", "value": gear["teeth"], "count": 1})
         # windows in the web, well inside the teeth: their corners and depth as a note
@@ -1954,11 +2162,13 @@ class Toothed(Dimensions):
             self.notes.append("CUTOUT PROFILE NOT DIMENSIONED: SEE CAD MODEL")
         self.section = 0.0
         main = self.plans["main"]
-        for d, angle, word in ((gear["outside"], gear["tip"], "OUTSIDE"), (gear["root"], gear["gap"], "ROOT")):
+        words = ("ROOT", "TIP") if inside else ("OUTSIDE", "ROOT")  # a ring's teeth point at its axis
+        for d, angle, word in ((gear["outside"], gear["tip"], words[0]), (gear["root"], gear["gap"], words[1])):
             point = d / 2 * np.array([math.cos(angle), math.sin(angle)])
             main.callouts.append((point, [f"{{d}}{fmt(round(d, 2))} {word}"],
                                   {"kind": "diameter", "value": round(d, 2), "count": 1}))
         main.marks.append((np.zeros(2), gear["root"] / 6))
+        self._keyways()
         self._bore()
         groups = {}
         for hole in model.holes:
@@ -2005,7 +2215,7 @@ class Toothed(Dimensions):
         self.records.append({"kind": "face_width", "value": round(band[1] - band[0], 3), "count": 1})
         if not cut_out:  # else the note of the cutout profile covers what lies inside the teeth
             self.used |= {f.n for f in model.part.faces
-                          if np.hypot(*f.points[:, :2].T).max() > 0.499 * gear["root"]}
+                          if np.hypot(*f.points[:, :2].T).max() > 0.499 * gear["root"]}  # for a ring too
             self._say_left()
 
     def _bore(self):
@@ -2036,13 +2246,7 @@ class Toothed(Dimensions):
             threads, fits = _extra(self.drawing, 2 * r)
             lines = [f"{{d}}{fmt(2 * r)}{''.join(' ' + f for f in fits)} THRU", *threads]
             record = {"kind": "hole", "value": round(2 * r, 3), "count": 1, "view": "main"}
-            bottom = next(((n, d) for n, d in flats if r + 0.05 < d < 1.6 * r), None)
-            if bottom:
-                walls = sorted(d for n, d in flats if abs(float(n @ bottom[0])) < 1e-3 and d < r)[:2]
-                if len(walls) == 2:
-                    lines += [f"KEYWAY {fmt(sum(walls))} WIDE", f"{fmt(bottom[1] + r)} TO FAR SIDE OF BORE"]
-                    record["keyway"] = round(sum(walls), 3)
-            elif any(d < r for _, d in flats):
+            if any(d < r for _, d in flats):
                 lines.append(f"FLAT {fmt(min(d for _, d in flats))} FROM AXIS")
         else:
             near = min((d for _, d in flats), default=None)
@@ -2067,7 +2271,7 @@ def _gear_lines(model, gear):
     pieces = _flattened(b.Shape.cast(cut.Shape()).edges())
     right = [("line", tuple(p), tuple(q)) for p, q in pieces]
     z0, z1 = gear["band"]
-    tip = gear["outside"] / 2
+    tip = gear["root" if gear.get("inside") else "outside"] / 2  # the tips of the teeth seen beyond the cut
     right += [("line", (-z0, tip), (-z1, tip)), ("line", (-z0, -tip), (-z1, -tip)),
               ("line", (-z0, -tip), (-z0, tip)), ("line", (-z1, -tip), (-z1, tip))]  # the rim beyond the cut
     right += [("circle", (-h["at"][2], h["at"][1]), h["d"] / 2) for h in model.holes if h["k"] == 0]
@@ -2304,7 +2508,7 @@ def _fields(part, options):
     mass = part.get("mass")
     quantity = part.get("quantity")
     return {"NAME": clean(part.get("name") or part.get("label")), "NUMBER": clean(part.get("number"), 40),
-            "MATERIAL": clean(part.get("material"), 60), "PROCESS": clean(part.get("process"), 30).capitalize(),
+            "MATERIAL": clean(part.get("material"), 60), "PROCESS": PROCESSES.get(part.get("process")) or clean(part.get("process"), 30).capitalize(),
             "MASS": "" if mass is None else (f"{fmt(mass / 1000)} kg" if mass >= 1000 else f"{fmt(round(mass, 1))} g"),
             "QTY": clean(quantity, 8), "GENERAL TOLERANCE": clean(drawing.get("tolerance"), 120),
             "FINISH": clean(drawing.get("finish"), 120), "UNITS": "Millimeters",
@@ -2529,9 +2733,16 @@ def _one(part, shape, options):
     if process == "bend":
         return _bent(part, shape, options)
     if process not in ("tube", "bought") and len(shape.solids()) == 1:
-        gear = _toothed(shape.solids()[0])
+        cut = process == "gear"
+        rack = cut and _rack(shape.solids()[0])
+        if rack:  # its profile as a block, the teeth in a note
+            drawing = part.get("drawing") or {}
+            part = {**part, "drawing": {**drawing, "notes": [*rack[1], *(drawing.get("notes") or [])]}}
+            model = Model(rack[0])
+            return [_lay(part, model, "block", options, Dimensions(model, "block", part["drawing"], rung=3), {})]
+        gear = _toothed(shape.solids()[0]) or cut and _toothed(shape.solids()[0], inside=True)
         if gear:
-            return [_gear_sheet(part, gear, options)]
+            return [_gear_sheet(part, {**gear, "cut": cut}, options)]
     model, kind, turned = _turned_to(part, shape)
     return [_drawn(turned, model, kind, options)]
 

@@ -237,6 +237,18 @@ class Radii(unittest.TestCase):
         self.assertEqual({way for *_, way in bends}, {"up"})
 
 
+    def test_blind_hole_in_the_base(self):
+        for z0, z1, side in ((1, 5, "top"), (-1, 1, "bottom")):
+            shape = bracket() - hole(10, 15, 5, z0, z1)
+            face, bends = unfold(shape)
+            self.assertEqual([(m[0], m[2], m[3]) for m in face.marks], [("blind hole", 5, 1)])
+            path = os.path.join(tempfile.gettempdir(), "blind-flat.dxf")
+            write_dxf(path, face, bends)
+            drawn = ezdxf.readfile(path).modelspace()
+            self.assertTrue([e for e in drawn if e.dxftype() == "CIRCLE" and e.dxf.layer not in ("CUT", "BEND")])
+            os.remove(path)
+
+
 class BentCuts(Files):
     def test_countersink_on_bent_part(self):
         for z, side in ((T - 0.5, "top"), (0.5, "bottom")):

@@ -268,8 +268,15 @@ def _walk(solid, start, k):
 
     n0, p0 = faces[start].normal_at(), faces[start].position_at(0.5, 0.5)
     # the thickness: the nearest face that looks the other way from behind the start face
-    behind = [d for f in faces if f.geom_type == b.GeomType.PLANE and f.normal_at().dot(n0) < -1 + 1e-7
-              and (d := (p0 - f.position_at(0.5, 0.5)).dot(n0)) > TOL]
+    # the floor of a blind hole or a counterbore is not the other side: its round rim meets the wall of a hole
+    def floor(i):
+        rim = [edges.get(numbers.FindIndex(e.wrapped)) for e in faces[i].outer_wire().edges()]
+        return all(e is not None and e.geom_type == b.GeomType.CIRCLE for e in rim) and all(
+            faces[j].geom_type == b.GeomType.CYLINDER and _concave(faces[j])
+            for e in rim for j in around[numbers.FindIndex(e.wrapped)] - {i})
+
+    behind = [d for i, f in enumerate(faces) if f.geom_type == b.GeomType.PLANE and f.normal_at().dot(n0) < -1 + 1e-7
+              and (d := (p0 - f.position_at(0.5, 0.5)).dot(n0)) > TOL and not floor(i)]
     if not behind:
         raise ValueError("neither flat nor bent sheet: its largest face has no other side")
     t = min(behind)

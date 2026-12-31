@@ -14,7 +14,7 @@ This version takes Live CAD from a window that shows a model to one that also ch
 - **Standard bearings and rings.** Ball bearings up to a 50 mm bore, retaining rings with their grooves, and dowel pins, in sizes checked against makers' tables.
 - **Joints.** Hinges, slides, and gears or belts that follow them, each with a slider in the Motion panel.
 - **Simulation by real physics.** Motors from their data sheets, gears, friction, loads, contact, and your own control code. A run plays in the window and can end a video.
-- **Engineering drawings as PDF.** The assembly with balloons and a parts list, and a dimensioned sheet for each part that is made.
+- **Engineering drawings as PDF.** The assembly with balloons and a parts list, and a dimensioned sheet for each part that is made. A gear's sheet states its teeth, module, and helix.
 - **Sheet layouts.** All flat parts laid out on stock sheets, as one DXF for each sheet.
 - **A project report as PDF.** A business summary and a technical binder: the request, each requirement and its source, the parts, the checks, the drawings, the time, and the tokens.
 - **Questions first.** Claude asks everything that decides the design at the start, and looks up the rest in official sources.

@@ -528,6 +528,76 @@ class Faults(Check):
         self.assertTrue({30, 32} & set(values(sheet, "ordinate", axis="x")) or "NOT DIMENSIONED" in said(sheet))
 
 
+    def test_edge_chamfers_are_one_note(self):
+        plate = b.extrude(b.RectangleRounded(80, 50, 8), 6)
+        both = b.chamfer(plate.faces().sort_by(b.Axis.Z)[-1].edges(), 0.5)
+        sheet = one(both.solids()[0])
+        self.assertIn("CHAMFERS 0.5 × 45° NEAR SIDE, WHERE MODELED", said(sheet))
+        self.assertNotIn("CONICAL", said(sheet))
+        self.assertNotIn("NOT DIMENSIONED", said(sheet))
+        self.assertFalse([x for x in of(sheet, "chamfer") if "text" in x])  # no leader says them again
+        both = b.chamfer(both.faces().sort_by(b.Axis.Z)[0].edges(), 1)
+        self.assertIn("CHAMFERS 0.5 × 45° NEAR SIDE, 1 × 45° FAR SIDE, WHERE MODELED", said(one(both.solids()[0])))
+
+    def test_a_round_block_says_its_diameter_once(self):
+        disc = b.extrude(b.Circle(21), 8) - hole(0, 0, 8) - hole(10, 0, 4)
+        sheet = one(disc.solids()[0])
+        self.assertNotIn(42, values(sheet, "overall"))
+        self.assertEqual(values(sheet, "ordinate", axis="x"), [0, 10])
+        self.assertEqual(said(sheet).count("42"), 1)
+
+    def test_a_hub_behind_the_teeth_is_called_out_in_the_section(self):
+        for z0, z1 in ((8, 18), (-10, 0)):  # the wheel may be turned over: one of the two is behind
+            sheet = one((gear() + hole(0, 0, 24, z0, z1) - hole(0, 0, 10)).solids()[0])
+            at = {i["text"]: i["at"][0] for i in sheet["items"] if i["type"] == "text"}
+            front = next(x for text, x in at.items() if "OUTSIDE" in text)
+            hub = next(x for text, x in at.items() if text.strip() == "24")
+            self.assertGreater(hub, front + 40)  # by the section, not beside the front view
+
+
+    def test_a_keyway_in_a_bore_has_its_size(self):
+        self.assertEqual(calls(one(gear()), "keyway"), ["KEYWAY 3 WIDE, 11.4 OVER BORE / THRU"])
+        block = box(0, 40, 0, 40, 0, 10) - hole(20, 20, 10) - box(18.5, 21.5, 20, 26.4, -1, 11)
+        self.assertEqual(calls(one(block.solids()[0]), "keyway"), ["KEYWAY 3 WIDE, 11.4 OVER BORE / THRU"])
+        collar = rod(0, 20, 30) - rod(-1, 21, 10) - box(-1, 12, -1.5, 1.5, 0, 6.4)
+        self.assertEqual(calls(turned(collar), "keyway")[0].split(" / ")[0], "KEYWAY 3 WIDE, 11.4 OVER BORE")
+        self.assertIn("12 LONG", calls(turned(collar), "keyway")[0])
+        round_floor = box(0, 40, 0, 40, 0, 10) - hole(20, 20, 10) - hole(20, 25, 3)
+        self.assertIn("NOT DIMENSIONED", said(one(round_floor.solids()[0])))
+
+    def test_cut_gears(self):
+        import gears
+
+        def notes(shape):
+            sheet = one(shape, process="gear")
+            self.assert_clean(sheet)
+            self.assertEqual(sheet["fields"]["PROCESS"], "Cut gear")
+            return said(sheet)
+
+        found = notes(gears.spur(2, 24, 10, bore=12, hub=(24, 8), keyway=(4, 1.8)))
+        for text in ("24 TEETH, MODULE 2", "STRAIGHT TEETH", "PRESSURE ANGLE", "KEYWAY 4 WIDE, 13.8 OVER BORE"):
+            self.assertIn(text, found)
+        for helix, hand in ((20, "RIGHT"), (-20, "LEFT")):
+            found = notes(gears.spur(2, 24, 12, bore=10, helix=helix))
+            self.assertIn("24 TEETH, MODULE 2", found)
+            self.assertIn(f"HELIX ANGLE 20° {hand} HAND", found)
+        found = notes(gears.ring(2, 60, 10))
+        for text in ("60 TEETH, MODULE 2", "STRAIGHT TEETH", "TIP", "ROOT"):
+            self.assertIn(text, found)
+        for helix, word in ((0, "STRAIGHT TEETH"), (20, "HELIX ANGLE 20° RIGHT HAND"),
+                            (-20, "HELIX ANGLE 20° LEFT HAND")):
+            found = notes(gears.rack(2, 12, 10, helix=helix))
+            self.assertIn("RACK, 12 TEETH, PITCH", found)
+            self.assertIn("MODULE 2", found)
+            self.assertIn("FACE WIDTH 10", found)
+            self.assertIn(word, found)
+
+    def test_processes_have_their_names(self):
+        plate = box(0, 40, 0, 30, 0, 5).solids()[0]
+        for process, name in (("mill", "Machined, 3 axes"), ("millturn", "Turned and milled")):
+            self.assertEqual(one(plate, process=process)["fields"]["PROCESS"], name)
+
+
 class Ladder(Check):
     def test_gear(self):
         sheet = one(gear())
