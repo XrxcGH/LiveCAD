@@ -205,7 +205,8 @@ def check(ready, model):
             page.context.add_cookies([{"name": "cad-theme", "value": theme, "url": base}])
             page.goto(ready["url"])
             page.locator("#docState.ok").wait_for(timeout=60_000)
-            page.locator("#tree .part").first.wait_for(timeout=60_000)  # the build is done before its parts are here
+            # The build is done before its parts are here, and only then is the model's own name known.
+            page.wait_for_function("document.querySelector('#docName').textContent", timeout=60_000)
             page.wait_for_timeout(1000)
 
         def picture():
