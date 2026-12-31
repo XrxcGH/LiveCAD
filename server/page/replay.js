@@ -3,7 +3,8 @@ import * as THREE from 'three';
 import { loadBuild } from './meshes.js';
 import { changes } from './timeline.js';
 
-export function createReplay(viewer, timeline) {
+// ahead: how many seconds before a build shows its parts are needed, for a camera that makes room for them.
+export function createReplay(viewer, timeline, ahead = 0) {
   const loads = new Map(); // index -> promise
   const got = new Map();   // index -> build
   let shownKey = '';
@@ -18,10 +19,10 @@ export function createReplay(viewer, timeline) {
 
   // Loads what time t needs, a little ahead, and drops what is behind.
   async function prepare(t) {
-    const i = timeline.indexAt(t), last = timeline.builds.length - 1;
-    // The next two too: a film frames the model before it grows.
-    await Promise.all([i - 1, i, i + 1, i + 2].filter(n => n >= 0 && n <= last).map(load));
-    for (const n of loads.keys()) if (n < i - 1 || n > i + 2) { loads.delete(n); got.delete(n); }
+    const i = timeline.indexAt(t), first = Math.max(0, i - 1);
+    const last = Math.min(timeline.builds.length - 1, Math.max(i + 1, timeline.indexAt(t + ahead)));
+    await Promise.all(Array.from({ length: last - first + 1 }, (_, k) => load(first + k)));
+    for (const n of loads.keys()) if (n < first || n > last) { loads.delete(n); got.delete(n); }
   }
 
   // Parts that touch travel together: one cluster, one direction. Across sub-assemblies they do not.
@@ -64,7 +65,7 @@ export function createReplay(viewer, timeline) {
   const moving = new WeakMap(); // build -> { added, removed }
   function motion(now, diff, age, next) {
     const reach = now.box.getSize(new THREE.Vector3()).length() * 0.15;
-    const spread = Math.min(0.35, next * 0.4), long = Math.max(1e-3, Math.min(0.5, next - spread));
+    const spread = Math.min(0.35, next * 0.3), long = Math.max(1e-3, Math.min(0.9, next - spread));
     const effects = new Map();
     if (!moving.has(now)) moving.set(now, { added: diff.added.map(ref => now.byRef.get(ref)), removed: [...diff.removed] });
     const move = (parts, leaving) => clusters(parts).forEach((group, n, all) => {

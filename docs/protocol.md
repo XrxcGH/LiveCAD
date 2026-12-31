@@ -131,7 +131,7 @@ The server keeps every build, so that the page can play back how the model came 
 | --- | --- |
 | `parts` | ref to build123d shape, in its place. Loaded when used. |
 | `info` | ref to the entry of `model.json` joined with that of its mesh |
-| `measure(a, b=None)` | The answer of Measuring |
+| `measure(a, b=None)` | The answer of Measuring, without the lists of faces and edges, which are in `info` |
 | `view(**keys)`, `look(refs, **keys)` | What `/api/view` and `/api/look` do, applied when the code ends without an error |
 | everything in `build123d` | |
 
@@ -175,10 +175,11 @@ A film is playback saved as an MP4 file (H.264). The page draws every frame at i
   "path": "C:/work/machine.mp4",     // absolute; needs "overwrite" when it exists
   "from": 12, "to": 340,           // build numbers, optional: from the first build of the model that was built last, to the last build
   "speed": 1,                      // times real time, or
-  "seconds": 45,                   // how long the film is; one of the two, 30 seconds when neither is given
-  "gap": 2,                        // no wait between two events lasts longer than this many seconds of the film (above 0); null keeps the real waits
-  "camera": "orbit",               // recorded | orbit | fixed
-  "size": [1920, 1080], "fps": 30,
+  "seconds": 45,                   // how long the film is, up to 3600; one of the two, 30 seconds when neither is given
+  "gap": 2,                        // no wait between two events lasts longer than this many seconds of the film (above 0, up to 3600); null keeps the real waits
+  "camera": "orbit",               // orbit | recorded | fixed; only recorded shows the cuts and hidden parts of the time
+  "size": [1920, 1080],            // even numbers from 64 to 4096
+  "fps": 30,                       // a whole number from 1 to 60
   "captions": true,                // one line on what is being done, with the timeline
   "specs": true,                   // the table at the top right: number, size, mass, parts, builds, and time
   "background": "light",           // light | dark
@@ -188,7 +189,7 @@ A film is playback saved as an MP4 file (H.264). The page draws every frame at i
 
 The server sends event `film` with this and an `id` to the newest page. The page sends its progress to `POST /api/film/ID/progress` as `{ "done": 0.4 }` and the finished file to `POST /api/film/ID`, or `{ "error": "..." }` to `POST /api/film/ID/error`. The server writes the file as it arrives, up to 4 GB, to a temporary name beside `path`, and then renames it. Progress shows in `film`. The person's own film from the page is a download and does not pass through the server.
 
-A new part appears in place with a short fade, a changed part changes with a short glow, and a removed part fades out. In a film faster than that, these get shorter, never longer than the time to the next build.
+A new part glides into place with a short fade, a changed part changes with a short glow, and a removed part fades out. In a film faster than that, these get shorter, never longer than the time to the next build.
 
 ### Pictures
 

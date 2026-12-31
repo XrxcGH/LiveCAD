@@ -35,11 +35,15 @@ export function makeTimeline(history, options = {}) {
   const total = builds.length;
   const start = builds[0].time, end = builds.at(-1).time;
   const said = history.activity.filter(a => a.by === 'claude' && a.time >= start - 5 && a.time <= end + 60);
-  const views = history.views.filter(v => v.time >= start - 5 && v.time <= end + 60);
+  // From the one that was in force at the start.
+  const views = history.views.slice(Math.max(0, history.views.findLastIndex(v => v.time <= start))).filter(v => v.time <= end + 60);
   const gap = options.gap === undefined ? 2 : options.gap;
   const times = [...new Set([...builds, ...said, ...options.camera === 'recorded' ? views : []].map(e => Math.max(start, e.time)))].sort((a, b) => a - b);
   const waits = times.slice(1).map((t, i) => t - times[i]);
-  const span = speed => waits.reduce((sum, w) => sum + Math.min(w / speed, gap ?? Infinity), 0);
+  // In a timelapse, builds that came quickly still get the time to be seen.
+  const built = new Set(builds.map(b => b.time)), least = options.speed > 0 ? 0 : Math.min(0.5, 0.35 * (options.seconds || 30) / waits.length);
+  const wait = (i, speed) => Math.min(Math.max(waits[i] / speed, built.has(times[i]) && built.has(times[i + 1]) ? 2 * least : least), gap ?? Infinity);
+  const span = speed => waits.reduce((sum, _, i) => sum + wait(i, speed), 0);
 
   let speed = options.speed, seconds, stretch = 1, hold;
   if (speed > 0) {
@@ -68,7 +72,7 @@ export function makeTimeline(history, options = {}) {
   let at = 0;
   const points = [[start, 0]];
   times.slice(1).forEach((t, i) => {
-    at += Math.min(waits[i] / speed, gap ?? Infinity) * stretch;
+    at += wait(i, speed) * stretch;
     points.push([t, at]);
   });
   const film = t => along(points, Math.max(start, t), 0, 1);

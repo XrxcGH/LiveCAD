@@ -6,7 +6,7 @@ import { api } from './net.js';
 import { loadHistory } from './playback.js';
 import { makeTimeline, beginning, elapsed } from './timeline.js';
 import { createReplay } from './replay.js';
-import { makeFilm, makeStudio, drawFrame, disposeStudio, canEncode, bitrateFor } from './film.js';
+import { AHEAD, makeFilm, makeStudio, drawFrame, disposeStudio, canEncode, bitrateFor } from './film.js';
 
 const FORMATS = { '1080p (16:9)': [1920, 1080], '4K (16:9)': [3840, 2160], 'Vertical (9:16)': [1080, 1920], 'Square (1:1)': [1080, 1080] };
 const NO_H264 = 'This browser cannot encode H.264 video, so it cannot make a film.';
@@ -73,7 +73,7 @@ export async function filmDialog() {
     const size = chosen.size.map(v => Math.round(v * scale));
     [canvas.width, canvas.height] = size;
     const studio = makeStudio(chosen.background);
-    const mine = preview = { studio, replay: createReplay(studio.viewer, timeline) };
+    const mine = preview = { studio, replay: createReplay(studio.viewer, timeline, AHEAD) };
     const ctx = canvas.getContext('2d'), current = app.viewer.cam;
     let began = null;
     // Loops the film at its real pace, skipping what it cannot draw in time.

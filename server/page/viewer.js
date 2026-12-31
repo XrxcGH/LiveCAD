@@ -444,7 +444,8 @@ export function createViewer(canvas, onRender, onGizmo) {
       const opacity = (part.ghost ? 0.14 : look.opacity) * see * fading;
       // Its own material: see-through, colored faces, or cut open and unable to take a cap.
       const alone = part.ghost || look.opacity < 1 || fading < 1 || look.faces.size || open.has(part)
-        ? { opacity, edgeOpacity: part.ghost ? 0.3 : lineOpacity * fading, faces: look.faces, fill: !wire, clip } : null;
+        ? { opacity, edgeOpacity: part.ghost ? 0.3 : lineOpacity * fading, faces: look.faces, fill: !wire, clip,
+          fading: fading < 1 && !part.ghost && look.opacity * see >= 1 && !clip.length } : null;
       main.style(part, look, edgeColor ?? (look.edge ? look.edge.getStyle() : null), view.mode !== 'plain', alone);
     }
     added.group.visible = removed.group.visible = comparing;

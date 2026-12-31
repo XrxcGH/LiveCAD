@@ -16,6 +16,7 @@ const TALL = Math.tan(FOV * Math.PI / 360);
 // How much of the frame the model fills at most.
 const WIDE = 0.86, HIGH = 0.73;
 const ORBIT_SPEED = 6; // degrees a second
+export const AHEAD = 2; // seconds the camera sees a build coming
 
 export const codecFor = ([w, h]) => w * h > 2_100_000 ? 'avc1.640033' : 'avc1.640028';
 export const bitrateFor = ([w, h], fps) => Math.round(w * h * fps * 0.13);
@@ -79,32 +80,43 @@ function safeArea(timeline, size, specs) {
 // model in frame, in perspective through a long lens. `current` is the page's camera, for camera: fixed.
 // `boxesOf(i)` gives the part boxes of build i.
 export function viewAt(timeline, t, options, size, current, boxesOf) {
-  const real = timeline.realAt(t);
-  let recorded = null;
-  for (const v of timeline.views) { if (v.time > real) break; recorded = v; }
-  const { camera: _, build, time, at, ...kept } = recorded ?? {};
-  const own = options.camera === 'fixed';
-  const aim = own ? current : options.camera === 'recorded' && timeline.views.length ? recordedAt(timeline.views, t)
-    : turned(t, timeline.seconds);
-  const base = own ? { ...app.view, selection: [], moves: {}, compare: 0 } : { ...plain, ...kept };
-  // Averaged over the coming moment, so that the frame is wide enough before a part appears.
-  const got = new Map(), target = new THREE.Vector3();
+  const own = options.camera === 'fixed', follows = options.camera === 'recorded' && timeline.views.length;
+  const aimAt = own ? () => current : follows ? t => recordedAt(timeline.views, t) : t => turned(t, timeline.seconds);
+  // Cuts and hidden parts came and went while the work was done: only the recorded camera shows them.
+  const { camera: _, build, time, at, ...kept } = follows ? timeline.views.findLast(v => v.time <= timeline.realAt(t)) ?? {} : {};
+  const base = own ? { ...(timeline.view ??= structuredClone(app.view)), selection: [], moves: {}, compare: 0 } : { ...plain, ...kept };
   const area = safeArea(timeline, size, options.specs !== false);
-  let sum = 0, n = 0;
-  for (let k = 0; k <= 16; k++) {
-    const i = timeline.indexAt(t + k * 0.1);
-    if (!got.has(i)) got.set(i, framed(aim, boxesOf(i) ?? [], size, area));
-    const one = got.get(i);
-    if (!one) continue;
-    target.add(one.target);
-    sum += one.distance;
-    n++;
+  // Each build has one place for the camera, good for all the time it shows. The camera glides from one
+  // to the next, ahead of the build, so that the frame is wide enough before a part appears.
+  const target = new THREE.Vector3(), { starts, seconds, places = timeline.places = new Map() } = timeline;
+  let distance = 0, sum = 0;
+  for (let i = timeline.indexAt(t); i < starts.length && (starts[i] < t + AHEAD || !sum); i++) {
+    const share = glide((starts[i + 1] ?? Infinity) - t) - (i ? glide(starts[i] - t) : 0);
+    if (!places.has(i) && boxesOf(i)) {
+      // An orbit fits the whole turn, so that it moves back only when the model grows.
+      const from = follows ? Math.max(0, starts[i] - AHEAD) : 0, to = follows ? starts[i + 1] ?? seconds : seconds;
+      places.set(i, framed(Array.from({ length: 13 }, (_, k) => aimAt(from + (to - from) * k / 12)), boxesOf(i), size, area));
+    }
+    const place = places.get(i);
+    if (!place || share <= 0) continue;
+    target.addScaledVector(place.target, share);
+    distance += place.distance * share;
+    sum += share;
   }
-  target.divideScalar(n || 1);
-  const distance = sum / (n || 1) || 100, { f, u } = basis(aim);
+  target.divideScalar(sum || 1);
+  distance = distance / (sum || 1) || 100;
+  const { f, u } = basis(aimAt(t));
+  // Looking a little lower puts the model higher in the frame.
+  target.addScaledVector(u, -(area.top + area.bottom) / 2 * TALL * distance);
   const camera = { target: target.toArray(), position: target.clone().addScaledVector(f, -distance).toArray(), up: u.toArray(),
     height: 2 * distance * TALL, projection: 'perspective', fov: FOV };
   return { ...base, camera };
+}
+
+// How much of the glide is done `left` seconds before its end: 0 to 1, without a start or a stop to notice.
+function glide(left) {
+  const k = Math.min(1, Math.max(0, left / AHEAD));
+  return k * k * k * (k * (6 * k - 15) + 10);
 }
 
 // Turns slowly round the model, from low over the ground and rising a little.
@@ -115,38 +127,35 @@ function turned(t, seconds) {
   return look({ position: [0, -1, 0], target: [0, 0, 0], up: [0, 0, 1], height: 100, projection: 'orthographic' }, direction, [0, 0, 1]);
 }
 
-// Where to look, and from how far, so that the parts fill the area, centered in it. Null when there is nothing.
-function framed(aim, boxes, [w, h], area) {
-  const half = (area.top - area.bottom) / 2, middle = (area.top + area.bottom) / 2;
+// Where to look, and from how far, so that the parts fill the area from all these directions. Null when there is nothing.
+function framed(aims, boxes, [w, h], area) {
   if (!boxes.length) return null;
-  const { f, r, u } = basis(aim);
-  const points = [], all = new THREE.Box3();
+  const tall = TALL * (area.top - area.bottom) / 2, wide = TALL * w / h * area.wide;
+  const points = [], all = new THREE.Box3(), p = new THREE.Vector3();
   for (const box of boxes) {
     all.union(box);
     for (let i = 0; i < 8; i++) points.push(new THREE.Vector3(i & 1 ? box.max.x : box.min.x, i & 2 ? box.max.y : box.min.y, i & 4 ? box.max.z : box.min.z));
   }
-  const target = all.getCenter(new THREE.Vector3()), p = new THREE.Vector3();
-  let distance = 1;
+  const far = ({ f, r, u }, target) => points.reduce((most, point) => {
+    p.subVectors(point, target);
+    return Math.max(most, Math.max(Math.abs(p.dot(r)) / wide, Math.abs(p.dot(u)) / tall) - p.dot(f));
+  }, 1);
+  const views = aims.map(basis), target = new THREE.Vector3();
   // Perspective makes the near half larger: fit, center what is seen, and fit again.
-  for (let pass = 0; pass < 3; pass++) {
-    distance = 1;
-    for (const point of points) {
-      p.subVectors(point, target);
-      const depth = p.dot(f);
-      distance = Math.max(distance, Math.abs(p.dot(r)) / (TALL * w / h * area.wide) - depth, Math.abs(p.dot(u)) / (TALL * half) - depth);
+  for (const view of views) {
+    const { f, r, u } = view, center = all.getCenter(new THREE.Vector3());
+    for (let pass = 0; pass < 2; pass++) {
+      const distance = far(view, center), low = [Infinity, Infinity], high = [-Infinity, -Infinity];
+      for (const point of points) {
+        p.subVectors(point, center);
+        const near = distance + p.dot(f);
+        [p.dot(r) / near, p.dot(u) / near].forEach((v, k) => { low[k] = Math.min(low[k], v); high[k] = Math.max(high[k], v); });
+      }
+      center.addScaledVector(r, (low[0] + high[0]) / 2 * distance).addScaledVector(u, (low[1] + high[1]) / 2 * distance);
     }
-    if (pass === 2) break;
-    const low = [Infinity, Infinity], high = [-Infinity, -Infinity];
-    for (const point of points) {
-      p.subVectors(point, target);
-      const near = distance + p.dot(f);
-      [p.dot(r) / near, p.dot(u) / near].forEach((v, k) => { low[k] = Math.min(low[k], v); high[k] = Math.max(high[k], v); });
-    }
-    target.addScaledVector(r, (low[0] + high[0]) / 2 * distance).addScaledVector(u, (low[1] + high[1]) / 2 * distance);
+    target.addScaledVector(center, 1 / views.length);
   }
-  // Looking a little lower puts the model higher in the frame.
-  target.addScaledVector(u, -middle * TALL * distance);
-  return { target, distance };
+  return { target, distance: Math.max(...views.map(view => far(view, target))) };
 }
 
 // ---- One frame ----
@@ -328,7 +337,7 @@ export async function makeFilm(history, options, { progress, signal } = {}) {
   const timeline = makeTimeline(history, { ...options, from: options.from ?? history.builds[beginning(history.builds)]?.id });
   if (!timeline) throw new Error('There is no build to film yet.');
   const studio = makeStudio(options.background);
-  const replay = createReplay(studio.viewer, timeline);
+  const replay = createReplay(studio.viewer, timeline, AHEAD);
   const canvas = new OffscreenCanvas(...size), ctx = canvas.getContext('2d');
   const current = app.viewer.cam;
   // shortcut: the file is held in memory until it is saved; write it in pieces if films pass a few hundred MB.

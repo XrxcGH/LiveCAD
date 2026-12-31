@@ -94,10 +94,10 @@ function batchMaterial(settings) {
     shader.uniforms.lens = LENS;
     shader.fragmentShader = 'uniform float lens;\n' + shader.fragmentShader.replace('#include <lights_fragment_begin>', LIGHTS)
       .replace('#include <opaque_fragment>', CALIBRATE + '#include <opaque_fragment>');
-    // An empty batch is compiled before it has per-part colors.
+    // Only a batch has a fourth channel, its finish. A part drawn alone has just its color.
     const when = code => `\n#if defined( USE_COLOR_ALPHA )\n  ${code}\n#endif`;
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <color_fragment>', when('diffuseColor.rgb *= vColor.rgb;'))
+      .replace('#include <color_fragment>', '\n#if defined( USE_COLOR ) || defined( USE_COLOR_ALPHA )\n  diffuseColor.rgb *= vColor.rgb;\n#endif')
       .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>' + when('roughnessFactor = fract(vColor.a) / 0.9;'))
       .replace('#include <metalnessmap_fragment>', '#include <metalnessmap_fragment>' + when('metalnessFactor = floor(vColor.a) / 10.0;'));
   };
@@ -151,12 +151,13 @@ export class Assembly {
 
   drop(slot) {
     if (!slot.solo) return;
-    const { mesh, lines } = slot.solo;
+    const { mesh, front, lines } = slot.solo;
     mesh.geometry.dispose();
     mesh.material.dispose();
+    front.material.dispose();
     lines.geometry.dispose();
     lines.material.dispose();
-    this.group.remove(mesh, lines);
+    this.group.remove(mesh, front, lines);
     slot.solo = null;
   }
 
@@ -170,12 +171,17 @@ export class Assembly {
     geometry.setAttribute('color', new THREE.BufferAttribute(new Float32Array(positions.length), 3));
     geometry.setIndex(new THREE.BufferAttribute(index, 1));
     const mesh = new THREE.Mesh(geometry, batchMaterial({ vertexColors: true, ...SURFACE }));
-    mesh.layers.enable(1);
+    // In the ground shadow a part counts for as much as it shows (light.js).
+    const share = (material, value) => { if (material.uniforms?.share) { material.uniforms.share.value = value; material.uniformsNeedUpdate = true; } };
+    mesh.onBeforeRender = (renderer, scene, camera, g, material) => share(material, mesh.material.opacity);
+    mesh.onAfterRender = (renderer, scene, camera, g, material) => share(material, 1);
+    // Only its depth, drawn first: a part that fades looks solid, and does not show its insides.
+    const front = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, ...SURFACE, polygonOffsetFactor: 1.5, polygonOffsetUnits: 4 }));
     const lineGeometry = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(lines, 3))
       .setAttribute('color', lineGeometryOf(part.mesh).getAttribute('color').clone());
     const segments = new THREE.LineSegments(lineGeometry, new THREE.LineBasicMaterial({ vertexColors: true }));
-    for (const o of [mesh, segments]) { o.matrixAutoUpdate = false; this.group.add(o); }
-    return slot.solo = { mesh, lines: segments, painted: '' };
+    for (const o of [mesh, front, segments]) { o.matrixAutoUpdate = false; this.group.add(o); }
+    return slot.solo = { mesh, front, lines: segments, painted: '' };
   }
 
   // Fill a solo part's vertex colors: its own, then each colored face over it.
@@ -212,7 +218,7 @@ export class Assembly {
     }
   }
 
-  // One part's place, color and visibility. `alone` ({ opacity, faces }) takes it out of the batch.
+  // One part's place, color and visibility. `alone` ({ opacity, faces, fading }) takes it out of the batch.
   style(part, { color, rough = 0.5, metal = 0 }, edgeColor, edges, alone) {
     const slot = this.slots.get(part.ref);
     const batched = part.visible && !alone;
@@ -229,7 +235,11 @@ export class Assembly {
     if (!alone || !part.visible) return this.drop(slot);
     const solo = this.solo(part, slot);
     this.paint(part, solo, color, alone.faces);
-    for (const o of [solo.mesh, solo.lines]) { o.matrix.copy(part.world); o.matrixWorldNeedsUpdate = true; }
+    for (const o of [solo.mesh, solo.front, solo.lines]) { o.matrix.copy(part.world); o.matrixWorldNeedsUpdate = true; }
+    // After the ground shadow (0): the depth of all that fades, then the parts.
+    solo.front.visible = !!alone.fading;
+    solo.front.renderOrder = 1;
+    solo.mesh.renderOrder = solo.lines.renderOrder = alone.fading ? 2 : 0;
     const set = (material, opacity) => {
       const see = opacity < 1;
       if (material.transparent !== see || (material.clippingPlanes?.length ?? 0) !== alone.clip.length) material.needsUpdate = true;
@@ -241,7 +251,7 @@ export class Assembly {
     solo.lines.material.visible = edges;
     solo.lines.material.color.set(edgeColor ?? color);
     Object.assign(solo.mesh.material, { roughness: rough, metalness: metal });
-    if (alone.opacity >= 1) solo.mesh.layers.enable(1); else solo.mesh.layers.disable(1);
+    if (alone.opacity >= 1 || alone.fading) solo.mesh.layers.enable(1); else solo.mesh.layers.disable(1);
   }
 
   // What all batched parts share.

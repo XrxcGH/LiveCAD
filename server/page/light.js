@@ -67,11 +67,17 @@ export function createGround(renderer, scene) {
   const camera = new THREE.OrthographicCamera();
   camera.layers.set(1);
   camera.up.set(0, 1, 0);
-  const depth = new THREE.MeshDepthMaterial({ side: THREE.DoubleSide });
-  depth.onBeforeCompile = shader => {
-    shader.fragmentShader = shader.fragmentShader.replace(/gl_FragColor = vec4\( vec3\( 1\.0 - fragCoordZ \), opacity \);/,
-      'gl_FragColor = vec4(0.0, 0.0, 0.0, 0.25 + 0.75 * pow(1.0 - fragCoordZ, 2.0));');
-  };
+  // The darkest wins: that is the nearest, unless it is still fading in (`share`, set by assembly.js).
+  const depth = new THREE.ShaderMaterial({
+    uniforms: { share: { value: 1 } },
+    vertexShader: THREE.ShaderLib.depth.vertexShader,
+    fragmentShader: `uniform float share; varying vec2 vHighPrecisionZW;
+      void main() {
+        float z = 0.5 * vHighPrecisionZW.x / vHighPrecisionZW.y + 0.5;
+        gl_FragColor = vec4(0.0, 0.0, 0.0, share * (0.25 + 0.75 * pow(1.0 - z, 2.0)));
+      }`,
+    side: THREE.DoubleSide, depthTest: false, depthWrite: false, blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation,
+  });
   const blur = new THREE.ShaderMaterial({
     uniforms: { map: { value: null }, step: { value: new THREE.Vector2() } },
     vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',

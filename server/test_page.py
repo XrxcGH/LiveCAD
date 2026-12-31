@@ -21,6 +21,46 @@ NOTE_TEXT = """() => {
   prototype.fillText = function (text, ...rest) { window.drawn.add(text); return fillText.call(this, text, ...rest); };
 }"""
 BEGINNING = "import('/static/timeline.js').then(m => m.beginning([{ path: 'a' }, { path: 'b' }, { path: 'b' }]))"
+# A model that grows by one box a second, twice in quick succession: how unevenly the camera moves from
+# frame to frame, as a share of its distance, and how much of the frame the model fills at most.
+CAMERA = """async () => {
+  const [{ viewAt }, { makeTimeline }, THREE] = await Promise.all(['/static/film.js', '/static/timeline.js', 'three'].map(m => import(m)));
+  const builds = [0, 9, 10, 30, 60].map((time, i) => ({ id: i + 1, time, path: 'a', name: 'a' }));
+  const views = [{ time: 9.5, section: { axis: 'x', offset: 0, flip: false }, hidden: ['a'], camera: null }];
+  const timeline = makeTimeline({ builds, views, activity: [] }, { seconds: 12 });
+  timeline.own = { number: '', name: 'a' };
+  const boxes = i => Array.from({ length: i + 1 }, (_, k) => new THREE.Box3(new THREE.Vector3(k * 60, 0, 0), new THREE.Vector3(k * 60 + 50, 40, 30)));
+  const seen = [], size = [640, 360];
+  let edge = 0, whole = true;
+  for (let t = 0; t < 12; t += 1 / 30) {
+    const view = viewAt(timeline, t, { camera: 'orbit' }, size, null, boxes), c = view.camera;
+    whole &&= !view.section && !view.hidden.length;
+    seen.push(new THREE.Vector3(...c.position));
+    const camera = new THREE.PerspectiveCamera(c.fov, size[0] / size[1], 1, 1e5);
+    camera.position.copy(seen.at(-1));
+    camera.up.set(...c.up);
+    camera.lookAt(...c.target);
+    camera.updateMatrixWorld();
+    for (const { min, max } of boxes(timeline.indexAt(t))) for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) {
+      const p = new THREE.Vector3(x, y, z).project(camera);
+      edge = Math.max(edge, Math.abs(p.x), Math.abs(p.y));
+    }
+  }
+  const uneven = seen.slice(2).map((p, i) => p.clone().sub(seen[i + 1]).sub(seen[i + 1].clone().sub(seen[i])).length() / p.length());
+  return { uneven: Math.max(...uneven), edge, whole };
+}"""
+# The share of a picture that is clearly red.
+RED = """async data => {
+  const image = new Image();
+  image.src = data;
+  await image.decode();
+  const g = new OffscreenCanvas(image.width, image.height).getContext('2d');
+  g.drawImage(image, 0, 0);
+  const { data: p } = g.getImageData(0, 0, image.width, image.height);
+  let red = 0;
+  for (let i = 0; i < p.length; i += 4) red += p[i] > p[i + 1] + 60 && p[i] > p[i + 2] + 60;
+  return red / (p.length / 4);
+}"""
 PLAY = """data => new Promise((done, fail) => {
     const video = document.querySelector('video');
     video.onloadeddata = () => done([video.duration, video.videoWidth, video.videoHeight]);
@@ -100,6 +140,7 @@ def check(ready, model):
             page.context.add_cookies([{"name": "cad-theme", "value": theme, "url": base}])
             page.goto(ready["url"])
             page.locator("#docState.ok").wait_for(timeout=60_000)
+            page.locator("#tree .part").nth(2).wait_for(timeout=60_000)  # the build is done before its parts are here
             page.wait_for_timeout(1000)
 
         def picture():
@@ -109,7 +150,6 @@ def check(ready, model):
         state = api("open", {"path": str(model), "wait": 240})
         assert state["build"]["status"] == "ok", state["build"]
         load("light")
-        assert page.locator("#tree .part").count() >= 3, "the tree has no parts"
 
         run_tool(page, "Properties panel")
         box = page.locator("#gl").bounding_box()
@@ -138,7 +178,14 @@ def check(ready, model):
         drawn = page.evaluate("[...window.drawn]")
         assert "Post Bracket" in drawn and "BRK-000" in drawn, f"the film does not name the model: {drawn}"
         assert page.evaluate(BEGINNING) == 1, "a film starts with another model"
+        camera = page.evaluate(CAMERA)
+        assert camera["uneven"] < 0.002 and camera["edge"] < 0.9 and camera["whole"], f"the film's camera jumps: {camera}"
         player = browser.new_page()
+        # A see-through part is drawn on its own, and still in its color.
+        api("look", {"refs": [POST], "color": "#ff0000", "opacity": 0.6})
+        red = player.evaluate(RED, "data:image/png;base64," + base64.b64encode(picture()).decode())
+        assert red > 0.005, f"a see-through part loses its color: {red}"
+        api("look", {"refs": [POST], "color": None, "opacity": None})
         player.set_content("<video muted></video>")
         length, *size = player.evaluate(PLAY, "data:video/mp4;base64," + base64.b64encode(film.read_bytes()).decode())
         assert abs(length - 1) < 0.05 and size == [320, 240], (length, size)
