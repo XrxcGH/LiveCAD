@@ -47,6 +47,8 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Simulations, B
         self.solver = None  # its warm process
         self.filming = None  # what the server alone knows of the film being made
         self.steps = None  # {build, running, made, left, error} of the last job that found steps
+        self.tracing = None  # {build, parts, ready, running}: what the window is to show being made, see plan_steps
+        self.tracer = None  # the worker that finds their steps
         self.looked = None  # the last look change, so that trying a look and undoing it leaves no line
         self.parts = {}  # ref -> model.json entry of the shown build
         self.joints = {}  # name -> joint of the shown build
@@ -109,7 +111,8 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Simulations, B
                      "view": self.view, "look": self.look(), "mass": self.weighed, "checks": self.checks,
                      "measure": self.measure,
                      "notes": self.notes, "activity": list(self.activity), "film": self.film,
-                     "simulation": self.simulation, "steps": self.steps}).encode()
+                     "simulation": self.simulation, "steps": self.steps,
+                     "tracing": self.tracing}).encode()
             return self.encoded[1]
 
     def need_pose(self, pose):

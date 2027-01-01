@@ -1,16 +1,21 @@
 """Films and pictures: the page draws them, the server receives the file."""
 import os
+import queue
 import secrets
+import sys
 import threading
 import time
 from pathlib import Path
 
 from builder import BUILD_LIMIT
+from cad_memory import left
 from cad_states import read_steps
 from checks import Bad, need
+from pool import LOW
 
 FILM_LIMIT = 4 * 1024 ** 3
 STEP_SECONDS = 60  # of finding steps, after the script has run
+TRACE_SECONDS = 5  # of finding the steps of new and changed parts, right after a build
 
 
 class Films:
@@ -55,6 +60,52 @@ class Films:
             with self.cond:
                 run.update(answer, running=False)
                 self.touch()
+
+    def plan_steps(self, number_, path, change):
+        """What the window is to show being made in build `number_`: {ref: mesh} of its new and changed parts, and of
+        those that the build before it owes. Call with the lock held."""
+        before = self.tracing or {"parts": {}, "ready": []}
+        refs = {r for r, m in before["parts"].items() if m not in before["ready"]}
+        refs.update(self.parts if change is None else change["added"] + change["changed"])
+        wanted = {r: p["mesh"] for r, p in self.parts.items()
+                  if r in refs and p.get("process") not in ("bought", "wire") and "wire" not in p}
+        if not path.lower().endswith(".py"):
+            wanted = {}
+        ready = sorted({m for m in wanted.values() if (self.data / "mesh" / f"{m}.steps").exists()})
+        self.tracing = {"build": number_, "parts": wanted, "ready": ready, "running": False}
+
+    def trace(self, worker, number_):
+        """Have the worker that holds what build `number_` noted find how its new parts were made, then give it back.
+        It is asked also when there is nothing to find, so that it forgets. Call with the lock held."""
+        run, parts = self.tracing, {}
+        if run and run["build"] == number_ and left() >= LOW:
+            parts = {r: m for r, m in run["parts"].items() if m not in run["ready"]}
+            run["running"] = bool(parts)
+        self.tracer = worker
+        job = {"job": "traced", "data": str(self.data), "parts": parts, "seconds": TRACE_SECONDS}
+        threading.Thread(target=self.traced, args=(worker, run, job), daemon=True).start()
+
+    def traced(self, worker, run, job):
+        def told(value):
+            with self.cond:
+                run["ready"] = [*run["ready"], value["mesh"]]
+                self.touch()
+
+        reply = None
+        try:
+            reply = worker.ask(job, BUILD_LIMIT, told if job["parts"] else None)
+        except (queue.Empty, Bad) as e:  # too slow or too much memory: the parts show without their steps
+            print(f"could not find the steps: {e}", file=sys.stderr)
+        finally:
+            self.done_with(worker, reply)  # first, so that a job that waits for it finds it
+            with self.cond:
+                if self.tracer is worker:
+                    self.tracer = None
+                if job["parts"]:
+                    run["running"] = False
+                    self.touch()
+                self.cond.notify_all()
+            self.rest(again=True)
 
     def steps_of_build(self, build):
         """{mesh: steps} for the parts of a build that have them."""

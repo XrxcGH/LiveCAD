@@ -89,7 +89,7 @@ export async function filmDialog() {
     const size = chosen.size.map(v => Math.round(v * scale));
     [canvas.width, canvas.height] = size;
     const studio = makeStudio(chosen.background);
-    const mine = preview = { studio, replay: createReplay(studio.viewer, timeline, AHEAD) };
+    const mine = preview = { studio, replay: createReplay(studio.viewer, timeline, AHEAD, true) };
     const ctx = canvas.getContext('2d'), current = app.viewer.cam;
     let began = null;
     // Loops the film at its real pace, skipping what it cannot draw in time.

@@ -21,6 +21,7 @@ MEMORY_LIMIT = 1e9 * float(os.environ.get("LIVE_CAD_MEMORY") or 4)  # of a worke
 # GIT_CONFIG_KEY_0 is a setting's name, and git fails without it.
 SECRET = re.compile(r"(?!UV_|GIT_CONFIG_KEY_).*(TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|PASS$|_PWD$|KEYS?(_|$)|(^|_)PAT(_|$))", re.I)
 LARGE, LOW = 1e9, 5e8  # a worker over LARGE is stopped when less than LOW is left for everything on the computer
+STOP_SECONDS = 5  # the most that a job waits for the worker that finds how parts were made
 
 
 class Worker:
@@ -123,6 +124,14 @@ class Worker:
         """What it was at, for a message after it died."""
         return f" at {self.most / 1e9:.1f} GB of memory" if self.most > LARGE else ""
 
+    def stop(self):
+        """End the job under way at its next step. Only `traced` looks."""
+        try:
+            self.process.stdin.write(b'{"job": "stop"}\n')
+            self.process.stdin.flush()
+        except (OSError, ValueError, AttributeError):
+            pass
+
     def kill(self, now=False):
         self.killed = True
         if self.process is None:
@@ -159,6 +168,10 @@ class Pool:
     def take(self, fresh=False):
         """An idle worker, the last used first; with `fresh`, one that never had a job."""
         with self.cond:
+            warm = lambda: any(w.pid and not w.dead for w in self.idle)
+            if self.tracer and not fresh and not warm():  # it is free sooner than a cold one starts
+                self.tracer.stop()
+                self.cond.wait_for(lambda: not self.tracer or warm(), STOP_SECONDS)
             for worker in [w for w in self.idle if w.dead]:
                 self.idle.remove(worker)
                 self.workers.discard(worker)

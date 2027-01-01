@@ -15,6 +15,7 @@ import { jointOf } from './drag.js';
 import { focusJoint } from './motionui.js';
 import { canShow, showSteps } from './steps.js';
 import { unlight } from './checksui.js';
+import { setShowingMade, showingMade } from './making.js';
 
 const then = run => () => { run(); app.refresh(); };
 export const isLive = () => !app.past || (say('This is an old build. Go back to live to change it.'), false);
@@ -113,6 +114,7 @@ export function mainItems() {
     { heading: 'Theme' },
     ...THEMES.map(([value, label]) => ({ label, checked: (store('cad-theme') ?? 'light') === value, run: () => { store('cad-theme', value); app.themeChanged(); } })),
     '-', { heading: 'Units' }, ...unitItems(),
+    '-', { label: 'Show parts being made', checked: showingMade(), run: () => setShowingMade(!showingMade()) },
     '-', { heading: 'Mouse' },
     ...Object.entries(PRESETS).map(([name, preset]) => ({ label: preset.title, checked: app.preset === name, run: () => {
       app.preset = name;

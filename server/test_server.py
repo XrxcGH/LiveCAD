@@ -1357,8 +1357,19 @@ result = Compound(label="M", children=[post, bar])
         self.assertFalse(alive(pid))
 
     def test_9z_steps_are_made_when_asked_for(self):
+        data = self.folder / "stepped-data"
+        shared, self.server = self.server, Server("--data", str(data))
+        self.addCleanup(setattr, self, "server", shared)
+        self.addCleanup(self.server.close)
         self.open("stepped.py", "from build123d import *\nplate = Box(40, 30, 5) - Cylinder(3, 5)\n")
         build = self.server.ok("/api/state")["build"]["shown"]
+        # without what the build found by itself
+        for _ in range(600):
+            if not self.server.ok("/api/state")["tracing"]["running"]:
+                break
+            time.sleep(0.1)
+        for file in (data / "mesh").glob("*.steps"):
+            file.unlink()
         self.assertEqual(self.server.ok(f"/api/steps?b={build}"), {})
         self.assertTrue(self.server.ok("/api/steps", {})["steps"]["running"])
         for _ in range(600):
@@ -1370,6 +1381,33 @@ result = Compound(label="M", children=[post, bar])
         [found] = self.server.ok(f"/api/steps?b={build}").values()
         self.assertEqual(self.mesh(found[-1]["mesh"])[0]["volume"], 6000)
         self.assertEqual(self.server.request("/api/steps?b=999999")[0], 404)
+
+
+    def test_9y_the_parts_of_a_build_are_traced_by_themselves(self):
+        holes = "[Pos(-145 + 10 * (i % 30), -45 + 10 * (i // 30), 0) * Cylinder(2, 5) for i in range(300)]"
+        script = ("from build123d import *\nplate = Box(300, 100, 5) - " + holes + "\n"
+                  "block = Pos(0, 100, 0) * (Box(40, 30, 10) - Pos(0, 0, 5) * Cylinder(4, 6))\n"
+                  "pin = Pos(0, 200, 0) * Box(5, 5, 20)\npin.process = 'bought'\n")
+
+        def over():
+            for _ in range(600):
+                if not (tracing := self.server.ok("/api/state")["tracing"])["running"]:
+                    return tracing
+                time.sleep(0.1)
+            self.fail("the steps did not end")
+
+        state = self.open("traced.py", script)
+        self.assertTrue(state["tracing"]["running"], state["tracing"])  # the build did not wait for the steps
+        build = state["build"]["shown"]
+        tracing = over()
+        meshes = [tracing["parts"][ref] for ref in ("plate", "block")]
+        self.assertEqual((tracing["build"], list(tracing["parts"]), tracing["ready"]), (build, ["plate", "block"], meshes))
+        self.assertEqual(set(self.server.ok(f"/api/steps?b={build}")), set(meshes))
+        self.write("traced.py", script.replace("40, 30, 10", "40, 30, 12"))
+        self.after(build)
+        tracing = over()
+        self.assertEqual(list(tracing["parts"]), ["block"])  # only what is new or changed
+        self.assertEqual(tracing["ready"], [tracing["parts"]["block"]])
 
 
 class FakeWorker:

@@ -4,6 +4,7 @@
 # ///
 """A warm CAD process: builds, measures, runs questions and exports, one job at a time. See docs/protocol.md."""
 import builtins
+import contextlib
 import gc
 import importlib
 import io
@@ -52,14 +53,25 @@ build123d.importers.STEPCAFControl_Reader = Reader
 
 # ---------- build ----------
 
+HELD = []  # the parts of the last build, while what was noted of them is kept for `traced`
+STOP = threading.Event()  # the server wants this worker back
+
+
+def forget():
+    HELD.clear()
+    cad_steps.forget()
+
+
 def build(job):
     path, out, data = job["path"], job["out"], job["data"]
     before = set(sys.modules)
     deps, reply = [], {}
-    with captured(job["log"]):
+    stem, suffix = os.path.splitext(os.path.basename(path))
+    script = suffix.lower() == ".py"
+    # Only notes what was made from what: the steps are found after the answer.
+    with captured(job["log"]), cad_steps.watched(keep=True) if script else contextlib.nullcontext():
         try:
-            stem, suffix = os.path.splitext(os.path.basename(path))
-            if suffix.lower() == ".py":
+            if script:
                 sys.pycache_prefix = os.path.join(out, "pycache")  # never load stale bytecode
                 namespace = run_script(path)
                 reply["new"] = new_project(namespace)
@@ -68,12 +80,17 @@ def build(job):
                 read = b.import_brep if suffix.lower() == ".brep" else b.import_step
                 roots = [(read(path), stem, None)]
             if not reply.get("new"):
-                reply["summary"] = save(*parts_of(roots), data, out, job["id"])
+                made = parts_of(roots)
+                reply["summary"] = save(*made, data, out, job["id"])
+                if script:
+                    HELD[:] = made[0]
             if job["materials"]:
                 reply["materials"] = catalog()
         except BaseException as e:
             reply["error"], deps = described(e, os.path.dirname(path))
     reply["deps"] = sorted({*deps, *imported(before)})
+    if not HELD:  # nothing will ask how these were made
+        cad_steps.forget()
     return reply
 
 
@@ -120,6 +137,16 @@ def stepped(job):
         del sys.__dict__["_live_cad_again"]
 
 
+def traced(job):
+    """How the wanted parts of the last build were made, told part by part. Then the shapes are forgotten."""
+    try:
+        return cad_steps.make(job["data"], HELD, job["parts"], job["seconds"],
+                              lambda mesh: send({"progress": {"mesh": mesh}}), STOP.is_set)
+    finally:
+        forget()
+        gc.collect()
+
+
 # ---------- the process ----------
 
 class Clean:
@@ -131,8 +158,9 @@ class Clean:
         self.main, self.threads = sys.modules["__main__"], threading.active_count()
         self.streams = sys.stdin, sys.stdout, sys.stderr
 
-    def broken(self):
-        return (threading.active_count() > self.threads or memory() > 1_500_000_000
+    def broken(self, holding=False):
+        """With `holding`, shapes are kept on purpose, and the memory is measured after `traced`."""
+        return (threading.active_count() > self.threads or not holding and memory() > 1_500_000_000
                 or any(s is not None and s.closed for s in self.streams))
 
     def restore(self):
@@ -191,7 +219,12 @@ def main():
 
     def listen():
         for line in JOBS:
-            jobs.put(json.loads(line))
+            job = json.loads(line)
+            if job["job"] == "stop":  # not a job: it ends the one under way
+                STOP.set()
+            else:
+                STOP.clear()
+                jobs.put(job)
         os._exit(0)  # the server is gone, even if a job is still running
 
     threading.Thread(target=listen, daemon=True).start()
@@ -201,19 +234,21 @@ def main():
     sys.dont_write_bytecode = True  # leave no __pycache__ in the user's folder
     clean = Clean()
     handlers = {"build": build, "measure": measure, "run": run, "export": export, "nest": nested, "diff": diff,
-                "check": check, "bodies": weighed, "steps": stepped,
+                "check": check, "bodies": weighed, "steps": stepped, "traced": traced,
                 "materials": lambda job: {"materials": catalog()}}
     builds = 0
     send({"ready": os.getpid()})
     while True:
         job = next_job(jobs)
+        if job["job"] != "traced":
+            forget()
         try:
             reply = handlers[job["job"]](job)
         except Exception as e:
             reply = {"error": str(e) or type(e).__name__}
         builds += job["job"] in ("build", "steps")
-        retire = builds >= 100 or clean.broken()
-        send({**reply, "retire": retire})
+        retire = builds >= 100 or clean.broken(bool(HELD))
+        send({**reply, "retire": retire, "held": bool(HELD) and not retire})
         if retire:
             os._exit(0)
         clean.restore()

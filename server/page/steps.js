@@ -34,13 +34,13 @@ export async function tracksOf(parts, steps) {
 }
 
 // `still`: for reduced motion, each state is a cut of its own, and nothing grows.
-const secondsOf = (states, still) => {
+export const secondsOf = (states, still) => {
   const steps = states.length - 1;
   return still ? STILL * steps : states[0].flat ? OUTLINE + GROW + EACH * (steps - 1) : EACH * steps;
 };
 export const lengthOf = (tracks, still) => Math.max(0, ...tracks.map(t => secondsOf(t.states, still)));
 
-function stateAt(states, s, still) {
+export function stateAt(states, s, still) {
   const at = i => states[Math.min(states.length - 1, i)];
   if (still) return at(Math.floor(s / STILL + 1e-9));
   if (!states[0].flat) return at(Math.floor(s / EACH + 1e-9));

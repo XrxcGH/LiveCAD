@@ -1,13 +1,49 @@
 // Draws a timeline at any film time. The page's playback and the film both use this.
 import * as THREE from 'three';
+import { api } from './net.js';
 import { loadBuild } from './meshes.js';
 import { changes } from './timeline.js';
-import { stageAt } from './steps.js';
+import { made, secondsOf, stageAt, tracksOf } from './steps.js';
 
+const MAKING = 10; // seconds: the most that making the parts of one build takes
 const ALONE = new Set(); // while steps play, no part of the model shows
 
+// The axis it would be put in along: its long axis if it is slender, else the one it sits furthest out on.
+export function insertion(box, whole) {
+  const size = box.getSize(new THREE.Vector3()).toArray(), all = whole.getSize(new THREE.Vector3()).toArray();
+  const from = box.getCenter(new THREE.Vector3()).sub(whole.getCenter(new THREE.Vector3())).toArray();
+  const long = size.indexOf(Math.max(...size));
+  const slender = size.every((s, k) => k === long || size[long] > s * 1.3);
+  const out = from.map((d, k) => Math.abs(d) / (all[k] || 1));
+  const k = slender ? long : out.every(o => o < 0.02) ? 2 : out.indexOf(Math.max(...out));
+  return new THREE.Vector3().setComponent(k, from[k] < -0.02 * (all[k] || 1) ? -1 : 1);
+}
+
+// The new and changed parts of a build that have steps, in the order of the script, a turn for each made shape.
+async function turnsOf(before, now) {
+  const diff = before ? changes(before, now) : { added: now.parts.map(p => p.ref), changed: [] };
+  const fresh = [...diff.added, ...diff.changed].map(ref => now.byRef.get(ref)).filter(made);
+  if (!fresh.length) return [];
+  const steps = await (await api(`steps?b=${now.id}`)).json();
+  const turns = new Map(); // mesh -> { states, parts }
+  for (const part of fresh) {
+    if (!turns.has(part.mesh.hash)) {
+      const [track] = await tracksOf([part], steps);
+      // A changed part starts from what was there, when that is one of its states.
+      const was = before?.byRef.get(part.ref)?.mesh.hash;
+      const from = was ? track?.states.findIndex(s => s.mesh.hash === was) : 0;
+      turns.set(part.mesh.hash, { states: from >= 0 ? track?.states.slice(from) : null, parts: [] });
+    }
+    turns.get(part.mesh.hash).parts.push(part);
+  }
+  return [...turns.values()].filter(t => t.states?.length > 1);
+}
+
 // ahead: how many seconds before a build shows its parts are needed, for a camera that makes room for them.
-export function createReplay(viewer, timeline, ahead = 0) {
+// making: parts are made from their steps as their build comes, where the steps are there.
+export function createReplay(viewer, timeline, ahead = 0, making = false) {
+  const turns = new Map();  // build -> its turns
+  const pending = new Map(); // build -> [how many turns are done, the refs that do not show yet]
   const loads = new Map(); // index -> promise
   const got = new Map();   // index -> build
   let shownKey = '';
@@ -25,6 +61,11 @@ export function createReplay(viewer, timeline, ahead = 0) {
     const i = timeline.indexAt(t), first = Math.max(0, i - 1);
     const last = Math.min(timeline.builds.length - 1, Math.max(i + 1, timeline.indexAt(t + ahead)));
     await Promise.all(Array.from({ length: last - first + 1 }, (_, k) => load(first + k)));
+    for (let n = i; making && n >= 0 && n <= last; n++) {
+      const now = got.get(n);
+      // Without them the parts glide in.
+      if (!turns.has(now)) turns.set(now, await turnsOf(got.get(n - 1) ?? (n ? await load(n - 1) : null), now).catch(() => []));
+    }
     for (const n of loads.keys()) if (n < first || n > last) { loads.delete(n); got.delete(n); }
   }
 
@@ -52,17 +93,6 @@ export function createReplay(viewer, timeline, ahead = 0) {
     return out;
   }
 
-  // The axis it would be put in along: its long axis if it is slender, else the one it sits furthest out on.
-  function insertion(box, whole) {
-    const size = box.getSize(new THREE.Vector3()).toArray(), all = whole.getSize(new THREE.Vector3()).toArray();
-    const from = box.getCenter(new THREE.Vector3()).sub(whole.getCenter(new THREE.Vector3())).toArray();
-    const long = size.indexOf(Math.max(...size));
-    const slender = size.every((s, k) => k === long || size[long] > s * 1.3);
-    const out = from.map((d, k) => Math.abs(d) / (all[k] || 1));
-    const k = slender ? long : out.every(o => o < 0.02) ? 2 : out.indexOf(Math.max(...out));
-    return new THREE.Vector3().setComponent(k, from[k] < -0.02 * (all[k] || 1) ? -1 : 1);
-  }
-
   // New parts glide in along the way they are put in, one group a little after the other, and removed
   // ones leave the same way. Changed parts keep an accent edge for a moment.
   const moving = new WeakMap(); // build -> { added, removed }
@@ -85,6 +115,18 @@ export function createReplay(viewer, timeline, ahead = 0) {
     return effects;
   }
 
+  // What is being made `age` seconds into a build that has `room` until the next.
+  function makingAt(now, age, room) {
+    const all = turns.get(now) ?? [], lengths = all.map(turn => secondsOf(turn.states));
+    const scale = Math.min(1, Math.min(MAKING, room * 0.9) / lengths.reduce((a, b) => a + b, 0));
+    let n = 0, from = 0;
+    while (n < all.length && age >= from + lengths[n] * scale) from += lengths[n++] * scale;
+    if (n === all.length) return null;
+    if (pending.get(now)?.[0] !== n) pending.set(now, [n, new Set(all.slice(n).flatMap(turn => turn.parts.map(p => p.ref)))]);
+    const { states, parts } = all[n];
+    return { held: pending.get(now)[1], items: parts.flatMap(part => stageAt([{ part, states, box: part.bbox }], (age - from) / scale)) };
+  }
+
   // view: the camera and look to draw with. Call prepare(t) first.
   function draw(t, view) {
     const i = timeline.indexAt(t), now = got.get(i), before = got.get(i - 1);
@@ -102,9 +144,13 @@ export function createReplay(viewer, timeline, ahead = 0) {
       const byRef = new Map(parts.map(p => [p.ref, p]));
       viewer.setModel({ of: now, id: now.id, parts, box: now.box, byRef, joints: now.joints });
     }
+    // The chapter at the end has the stage to itself.
+    const chapter = view.stage !== undefined, being = making && !chapter ? makingAt(now, age, next) : null;
+    for (const ref of being?.held ?? []) effects.delete(ref);
     viewer.effects = effects;
     viewer.apply(view);
-    if (timeline.tracks) viewer.stage(view.stage === undefined ? null : stageAt(timeline.tracks, view.stage), ALONE);
+    if (chapter) viewer.stage(stageAt(timeline.tracks, view.stage), ALONE);
+    else viewer.stage(being?.items ?? null, being?.held, true);
   }
 
   // The boxes of build i's parts, or null before it is loaded. fresh: only of those that are new or changed in it.
@@ -115,5 +161,5 @@ export function createReplay(viewer, timeline, ahead = 0) {
     return (diff ? [...diff.added, ...diff.changed].map(ref => now.byRef.get(ref)) : now.parts).map(p => p.bbox);
   };
 
-  return { timeline, prepare, draw, boxes, held: () => [...got.values(), ...(timeline.tracks ?? []).map(t => ({ parts: t.states }))], forget() { shownKey = ''; loads.clear(); got.clear(); } };
+  return { timeline, prepare, draw, boxes, held: () => [...got.values(), ...[...timeline.tracks ?? [], ...[...turns.values()].flat()].map(t => ({ parts: t.states }))], forget() { shownKey = ''; loads.clear(); got.clear(); turns.clear(); pending.clear(); } };
 }

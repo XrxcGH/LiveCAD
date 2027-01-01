@@ -57,6 +57,8 @@ class Builder:
             self.by, self.fresh = by, fresh or self.fresh
             if self.current:
                 self.current.kill()
+            if self.tracer:  # the build goes first
+                self.tracer.stop()
             self.build.update(status="building" if Worker.ever_ready else "setup", error=None, progress=None,
                               id=self.last_id + 1)
             self.touch()
@@ -165,7 +167,9 @@ class Builder:
             self.drop(worker)
             shutil.rmtree(out, ignore_errors=True)
             return
-        self.done_with(worker, reply)
+        held = reply.get("held")  # it keeps what it noted until `trace` has asked
+        if not held:
+            self.done_with(worker, reply)
         try:
             text = log.read_bytes()[-16000:].decode("utf-8", "replace").replace("\r\n", "\n")[-4000:]
         except OSError:
@@ -177,7 +181,7 @@ class Builder:
         with self.cond:
             if generation != self.wanted:
                 shutil.rmtree(out, ignore_errors=True)
-                return
+                return held and self.trace(worker, number_)
             self.watch(path, reply.get("deps", []), bool(reply.get("error")), started_ns)
             self.build.update(seconds=seconds, log=text, progress=None)
             self.catalog = reply.get("materials") or self.catalog
@@ -194,6 +198,8 @@ class Builder:
                 self.accept(number_, path, reply["summary"], seconds)
                 self.done = generation
                 self.touch()
+            if held:
+                self.trace(worker, number_)
         self.tidy()
 
     def watch(self, path, deps, failed, started_ns):
@@ -250,6 +256,7 @@ class Builder:
         self.shown_path = path
         self.follow()
         self.weigh()
+        self.plan_steps(number_, path, change)
         self.build.update(status="ok", error=None, shown=number_, previous=previous, summary=summary, change=change)
         name = os.path.basename(path)
         entry = {"id": number_, "time": time.time(), "path": path, "name": name, "seconds": seconds,

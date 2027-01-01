@@ -950,8 +950,18 @@ def made(page, api, load, folder, errors):
     model = folder / "made.py"
     model.write_text(MADE, "utf-8")
 
+    def unmade():
+        """Without what the build found by itself, so that choosing the menu entry has to find it."""
+        for _ in range(600):
+            if not (api("state")["tracing"] or {}).get("running"):
+                break
+            page.wait_for_timeout(100)
+        for file in (folder / "data" / "mesh").glob("*.steps"):
+            file.unlink()
+
     def build(path):
         assert api("open", {"path": str(path), "wait": 240})["build"]["status"] == "ok"
+        unmade()
 
     build(model)
     load("light")
@@ -1062,6 +1072,7 @@ def made(page, api, load, folder, errors):
         model.write_text(text, "utf-8")
         until(f"app.viewer.model.id !== {old} && app.viewer.model.id === app.state.build.shown", 120)
         page.wait_for_timeout(700)
+        unmade()
 
     play()
     variant(MADE.replace(", 6)", ", 7)"))
@@ -1108,6 +1119,201 @@ def made(page, api, load, folder, errors):
     errors.clear()
 
 
+# Three parts saved one by one, as Claude works.
+PARTS = ["from build123d import *\n",
+         "plate = Box(60, 40, 6) - Pos(10, 0, 3) * Cylinder(4, 8)\nplate.label = 'plate'\n",
+         "block = Pos(0, 60, 0) * (Box(40, 30, 10) - Pos(0, 0, 5) * Cylinder(4, 6))\nblock.label = 'block'\n",
+         "post = Pos(60, 0, 0) * (Cylinder(6, 30) - Cylinder(2, 30))\npost.label = 'post'\n"]
+# A video of these builds: what it stages as [outline, parts that do not show] while it draws them.
+FILMED = """async () => {
+  const [{ layOut, makeStudio, disposeStudio, plain }, { createReplay }, { loadHistory }] = await Promise.all(
+    ['/static/film.js', '/static/replay.js', '/static/playback.js'].map(m => import(m)));
+  const history = await loadHistory();
+  const from = history.builds.find(b => b.path.endsWith('parts.py') && b.summary.parts).id;
+  const timeline = await layOut(history, { from, seconds: 30 }), studio = makeStudio('light');
+  const replay = createReplay(studio.viewer, timeline, 2, true), seen = [];
+  for (let t = 0; t < timeline.seconds; t += 0.1) {
+    await replay.prepare(t);
+    replay.draw(t, { ...plain, camera: studio.viewer.cam });
+    const staged = studio.viewer.staged();
+    if (staged?.items.length) seen.push([staged.items[0].flat, staged.keep.size]);
+  }
+  replay.forget();
+  disposeStudio(studio);
+  return seen;
+}"""
+# Every frame: what is staged as [ref, flat, as it is in the build], what shows in the model, and the line.
+RECORD = """() => { window.seen = []; const look = () => {
+  const v = app.viewer, model = v.model;
+  if (model) seen.push({ b: model.id, items: (v.staged()?.items ?? []).map(i => [i.part.ref, !!i.flat,
+    i.mesh.hash === model.byRef.get(i.part.ref)?.mesh.hash && i.matrix.equals(i.matrix.clone().identity())]),
+    visible: model.parts.filter(p => p.visible).map(p => p.ref), line: app.making, at: performance.now() });
+  requestAnimationFrame(look); }; look(); }"""
+
+
+def being_made(page, api, load, base, folder, errors):
+    """New and changed parts are made in front of the person, by themselves."""
+    model = folder / "parts.py"
+
+    def save(*parts, wait=True):
+        old = page.evaluate("app.state.build.shown")
+        model.write_text("".join([PARTS[0], *parts]) + f"show({', '.join(p.split(' = ')[0] for p in parts)})\n", "utf-8")
+        if wait:
+            wait_until(page, f"app.viewer.model?.id > {old} && app.viewer.model.id === app.state.build.shown", 120)
+
+    def done():
+        wait_until(page, "!app.viewer.staged() && app.viewer.model.parts.every(p => p.visible)", 40)
+        page.wait_for_timeout(200)  # for the recording to see it
+
+    def frames():
+        seen = page.evaluate("window.seen")
+        page.evaluate("window.seen.length = 0")
+        return [f for f in seen if f["b"] == page.evaluate("app.viewer.model.id")]
+
+    def made_first(seen, ref):
+        """The part shows first as it is being made, outline first, and only then in the model."""
+        shown = next(i for i, f in enumerate(seen) if ref in f["visible"])
+        before = [item for f in seen[:shown] for item in f["items"] if item[0] == ref]
+        assert before and before[0][1] and not before[0][2], f"{ref} shows finished out of nowhere: {before[:3]}"
+        assert ref in seen[-1]["visible"], f"{ref} stays hidden"
+
+    def staged_at(seen, ref):
+        return [i for i, f in enumerate(seen) if any(item[0] == ref for item in f["items"])]
+
+    def begin():
+        page.context.add_cookies([{"name": "cad-making", "value": "on", "url": base}])
+        load("light")
+        page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+        wait_until(page, "window.app")
+        page.evaluate(RECORD)
+
+    before = folder / "before.py"  # a page can be loaded once something is built
+    before.write_text("from build123d import *\nresult = Box(1, 1, 1)\n", "utf-8")
+    assert api("open", {"path": str(before), "wait": 240})["build"]["status"] == "ok"
+    empty = folder / "empty.py"
+    empty.write_text("from build123d import *\nresult = Compound(label='New')\n", "utf-8")
+    begin()  # before the new project, which has nothing that a page could be loaded on
+    assert api("open", {"path": str(empty), "wait": 240})["build"]["status"] == "new"
+    model.write_text(empty.read_text("utf-8"), "utf-8")
+    assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "new"
+    page.wait_for_timeout(1000)
+    page.evaluate("window.seen.length = 0")
+    plate, block, post = PARTS[1:]
+
+    for parts, ref in ([plate], "plate"), ([plate, block], "block"), ([plate, block, post], "post"):
+        save(*parts)
+        done()
+        seen = frames()
+        made_first(seen, ref)
+        assert all(set(seen[-1]["visible"]) - {ref} <= set(f["visible"]) for f in seen), "the other parts go away"
+        assert any(f["line"] and f["line"].startswith(f"Making {ref}") for f in seen), "the line does not name the part"
+
+    filmed = page.evaluate(FILMED)
+    assert filmed and any(flat for flat, _ in filmed) and all(held for _, held in filmed), f"a video does not show it: {filmed[:3]}"
+
+    # Two in one save come one after the other, and a change starts from what was there.
+    save(plate)
+    done()
+    frames()
+    save(plate, block, post)
+    done()
+    seen = frames()
+    made_first(seen, "block")
+    made_first(seen, "post")
+    assert max(staged_at(seen, "block")) < min(staged_at(seen, "post")), "two parts are made at once"
+    assert all("post" not in f["visible"] for f in seen[:max(staged_at(seen, "block"))]), "the second shows before its turn"
+    assert seen[-1]["at"] - seen[0]["at"] < 14_000, "it falls behind"
+    save(plate, block.replace("(4, 6)", "(8, 6)"), post)
+    done()
+    seen = frames()
+    staged = [item for f in seen for item in f["items"]]
+    assert staged and not any(flat for _, flat, _ in staged) and {i[0] for i in staged} == {"block"}, staged[:5]
+    assert any(f["line"] == "Changing block" for f in seen), "the line does not say what changes"
+
+    def playing():
+        wait_until(page, "app.viewer.staged()?.items.length", 30)
+
+    # A build in the middle of a play: what was not shown yet goes on.
+    save(post)
+    done()
+    frames()
+    save(post, plate)
+    playing()
+    save(post, plate, block, wait=False)
+    wait_until(page, "app.viewer.model.parts.length === 3", 120)
+    done()
+    seen = frames()
+    assert staged_at(seen, "plate"), "what was not shown yet appears finished with the next build"
+    assert {"plate", "block"} <= set(seen[-1]["visible"])
+
+    def restart():
+        save(post)
+        done()
+        page.wait_for_timeout(500)
+        save(post, plate, block)
+        playing()
+
+    restart()
+    page.keyboard.press("Escape")
+    assert page.evaluate("!app.viewer.staged() && app.viewer.model.parts.every(p => p.visible)"), "Escape does not show all"
+    restart()
+    page.locator("#gl").click(position={"x": 60, "y": 400})
+    assert page.evaluate("!app.viewer.staged() && app.viewer.model.parts.every(p => p.visible)"), "a click does not show all"
+
+    # Claude's picture is of the finished model, and the play goes on.
+    def picture():
+        file = folder / "parts.png"
+        api("shot", {"width": 400, "height": 300, "path": str(file), "overwrite": True})
+        return file.read_bytes()
+
+    restart()
+    during = picture()
+    assert page.evaluate("!!app.viewer.staged()"), "a picture ends the play"
+    done()
+    page.wait_for_timeout(2500)  # the glow
+    assert picture() == during, "a picture during a play shows the play"
+
+    # Without steps a new part glides in, and nothing stays hidden.
+    page.route("**/api/steps?*", lambda route: route.abort())
+    save(post)
+    done()
+    frames()
+    save(post, plate)
+    done()
+    seen = frames()
+    assert staged_at(seen, "plate") and "plate" in seen[-1]["visible"], "a part does not come in without steps"
+    assert not any(flat for f in seen for _, flat, _ in f["items"])
+    page.unroute("**/api/steps?*")
+    errors.clear()
+
+    page.emulate_media(reduced_motion="reduce")
+    begin()
+    save(post)
+    done()
+    page.evaluate("window.seen.length = 0")
+    page.evaluate("""() => { window.grown = []; const look = () => {
+      for (const item of app.viewer.staged()?.items ?? []) grown.push(Math.abs(item.matrix.determinant()));
+      requestAnimationFrame(look); }; look(); }""")
+    save(post, plate)
+    done()
+    grown = page.evaluate("window.grown")
+    assert grown and all(d < 1e-6 or abs(d - 1) < 1e-6 for d in grown), "reduced motion still grows"
+    page.emulate_media(reduced_motion="no-preference")
+
+    # Off in the menu, and a page that is opened later shows what is there.
+    begin()
+    page.locator("#bMenu").click()
+    page.get_by_role("menuitemcheckbox", name="Show parts being made").click()
+    save(post, plate, block)
+    page.wait_for_timeout(1000)
+    assert all(not f["items"] for f in frames()), "it plays although it is off"
+    begin()
+    page.wait_for_timeout(1000)
+    assert all(not f["items"] for f in frames()), "an opened page plays a build that it did not see come"
+    page.context.add_cookies([{"name": "cad-making", "value": "off", "url": base}])
+    assert not errors, errors
+
+
 def check(ready, model):
     base = f"http://127.0.0.1:{ready['port']}/"
 
@@ -1121,6 +1327,8 @@ def check(ready, model):
         browser = playwright.chromium.launch(channel="chrome", args=["--enable-unsafe-swiftshader"])
         page = browser.new_page(viewport={"width": 850, "height": 1290})
         errors = []
+        # The checks of the window below are about finished parts; `being_made` turns it on.
+        page.context.add_cookies([{"name": "cad-making", "value": "off", "url": base}])
         page.on("console", lambda m: m.type == "error" and errors.append(m.text))
         page.on("pageerror", lambda e: errors.append(str(e)))
 
@@ -1220,6 +1428,7 @@ def check(ready, model):
         fixed(page, api, load, picture, model.parent, errors)
         by_hand(page, api, load, model.parent, errors)
         made(page, api, load, model.parent, errors)
+        being_made(page, api, load, base, model.parent, errors)
         assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
 
         spacing, faults = (HERE / "test_spacing.js").read_text("utf-8"), []

@@ -81,8 +81,9 @@ def forget():
 
 
 @contextlib.contextmanager
-def watched():
-    """Watch two methods of build123d. A script gets what it got before: an error of ours only ends the steps."""
+def watched(keep=False):
+    """Watch two methods of build123d. A script gets what it got before: an error of ours only ends the steps.
+    With `keep`, what was noted stays until `forget`."""
     made_by, clean = getattr(Shape, "_made_by", None), getattr(Shape, "clean", None)
     if made_by:
         @functools.wraps(made_by)
@@ -110,7 +111,8 @@ def watched():
             Shape._made_by = made_by
         if clean:
             Shape.clean = clean
-        forget()
+        if not keep:
+            forget()
 
 
 def states_of(shape):
@@ -266,9 +268,10 @@ def fits(shape, header):
             and np.allclose(bounds(shape), header["bbox"], rtol=0, atol=1e-4))
 
 
-def make(data, parts, meshes, seconds):
+def make(data, parts, meshes, seconds, told=None, stop=lambda: False):
     """Write NAME.steps for the meshes of {ref: mesh} that have steps, made from the parts of `parts_of` of the same
-    refs, the largest first, for at most `seconds`. Returns how many were written and how many there was no time for."""
+    refs, for at most `seconds` or until `stop()`: the largest first, or with `told` in the order of the parts, calling
+    it with each mesh when it is done with. Returns how many were written and how many there was no time for."""
     folder, deadline = Path(data, "mesh"), time.monotonic() + seconds
     wanted = {}
     for ref, *_, placed, extra in parts:
@@ -282,11 +285,13 @@ def make(data, parts, meshes, seconds):
                     wanted[name] = header["volume"], plain, extra.get("process")
     made, left, held = 0, 0, set(HEADERS)
     try:
-        for name, (_, plain, process) in sorted(wanted.items(), key=lambda w: -w[1][0]):
+        for name, (_, plain, process) in wanted.items() if told else sorted(wanted.items(), key=lambda w: -w[1][0]):
+            if stop():
+                break
             tube = process == "tube"
-            if read_steps(folder, name, tube) is not None:
-                continue
             try:
+                if read_steps(folder, name, tube) is not None:
+                    continue
                 if time.monotonic() > deadline:
                     raise TimeoutError
                 if steps := new_steps(data, plain, name, process, deadline):
@@ -296,6 +301,9 @@ def make(data, parts, meshes, seconds):
                 left += 1
             except Exception:  # ends the steps of this part only
                 pass
+            finally:
+                if told:
+                    told(name)
     finally:  # nothing reads the headers of step meshes again, and the memory of the worker is measured next
         for name in set(HEADERS) - held:
             del HEADERS[name]

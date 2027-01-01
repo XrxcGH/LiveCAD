@@ -79,6 +79,7 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
   "film": null,                    // or { "id", "path", "done": 0.4, "error": null } while one is made and until the next
   "simulation": null,              // or the last one, see Simulation
   "steps": null,                   // or { "build": 6, "running": true, "made": 0, "left": 0, "error": null }, see Steps
+  "tracing": null,                 // or { "build": 6, "parts": { REF: MESH }, "ready": [MESH], "running": true }, see Steps
   "activity": [                    // what happened, oldest first, the last 200
     { "id": 12, "time": 1790000000.0, "kind": "build", "by": "server", "text": "Changed Post", "detail": "Changed: BRK-102 Post\nVolume: -120 mm³", "refs": ["bracket/post"], "ok": true, "build": 7 } ]
 }
@@ -356,7 +357,7 @@ With `motion`, the film is longer than `seconds` by 2 seconds for each pose, 60 
 
 With `steps`, the page first has the steps of the last build found. After the last build its 12 largest parts with steps play them alone, and the film is longer than `seconds` by 5 s at most. The machine runs after that.
 
-A new part glides into place with a short fade, a changed part changes with a short glow, and a removed part fades out. In a film faster than that, these get shorter, never longer than the time to the next build.
+A new or changed part with steps is made in front of the viewer, one after another in the order of the script, within 10 s of film time or less when the next build comes sooner. Without steps a new part glides into place with a short fade, a changed part changes with a short glow, and a removed part fades out. In a film faster than that, these get shorter, never longer than the time to the next build.
 
 ### Pictures
 
@@ -473,7 +474,11 @@ A build keeps nothing about how a part was made. `POST /api/steps` runs the scri
 
 Each state is a mesh and where it stood in the coordinates of the part's mesh; a matrix that presses the first one flat stands for the outline of its sketch. The states come from build123d's boolean operations, fillets, and chamfers, and for a plate or another prism from its outline, then its round holes, then the rest, an order that is inferred and not the script's. A damaged file means no steps. Tidying keeps the meshes that the steps of a used mesh name.
 
-The window asks for the steps when a person chooses Show how it was made, or when a film has `steps`. Nothing runs by itself.
+**Parts being made.** A build of a script also notes, while it runs, what each shape was made from. It is answered as soon as it is done. Right after, the same worker, which still holds the shapes, finds the steps of the new and changed parts that are not bought and no wire, in the order of the script, for at most 5 s, with no second run of the script. `tracing` says which: `parts` of that build, `ready` the meshes that are done with, with or without steps, and `running` while it goes on. Then the worker forgets the shapes, and only then is its memory measured against the limit. The next build ends the job after the part in hand, and so does a job that finds no warm worker. Nothing is found while the computer is low on memory. A `@kept` function that did not run has nothing noted.
+
+The window then plays those parts by itself, a few seconds after the operations ran: each new part shows its outline, blank, and features at its place, and until its turn it does not show. The other parts stay. A changed part goes on from its old shape when that is one of its states, and otherwise the old shape stays until the new one takes its place, with the changed faces lit. A part without steps glides in, and copies and bought parts come in with the part they belong to. A removed part is gone at once. Everything shows at most about 10 s after its build: the rest is shortened as needed. A click, Escape, any other key but those of the camera, or anything outside the view shows everything at once; so do a hidden page and an old build. A page opened later does not play what it did not see come. The camera moves only for a part that is out of view or very small, never after the person or Claude aimed it. With reduced motion the states are cuts. "Show parts being made" in the menu turns it off.
+
+The window also asks for the steps when a person chooses Show how it was made, or when a film has `steps`; those run the script once more, as above.
 
 ## Scripts
 

@@ -429,6 +429,51 @@ class Builds(Case):
         spoiled.unlink()
         self.assertIsNone(read_steps(self.meshes, part, False))
 
+    def test_a_worker_tells_how_the_parts_of_its_build_were_made_and_forgets(self):
+        path, found = self.script(TWO), self.start()
+
+        def build():
+            out = self.out()
+            reply = self.ask(found, {"job": "build", "path": path, "data": self.data, "out": out, "id": 1,
+                                     "materials": False, "log": os.path.join(out, "log.txt")})
+            self.assertTrue(reply["held"], reply)
+            return Path(out, "model.json").read_bytes()
+
+        def traced(model):
+            """(the meshes told, in their order, the reply)"""
+            job = {**self.job(model, 5), "job": "traced"}
+            found.stdin.write(json.dumps(job) + "\n")
+            found.stdin.flush()
+            told = []
+            while "progress" in (reply := json.loads(found.stdout.readline())):
+                told.append(reply["progress"]["mesh"])
+            return told, reply
+
+        model = build()
+        meshes = list(self.job(model)["parts"].values())
+        told, reply = traced(model)
+        self.assertEqual(told, meshes)  # the order of the script, not the largest first
+        self.assertEqual((reply["made"], reply["left"], reply["held"]), (2, 0, False))
+        self.assertTrue(all(self.found(model)))
+        for file in self.meshes.glob("*.steps"):
+            file.unlink()
+        self.assertEqual(traced(model)[0], [])  # forgotten
+        # any other job in between forgets too
+        model = build()
+        self.ask(found, {"job": "materials"})
+        self.assertEqual(traced(model)[0], [])
+
+    def test_a_stop_ends_the_telling(self):
+        model, _ = self.build(TWO)
+        clean, told = worker.Clean(), []  # the script runs in its folder
+        try:
+            with cad_steps.watched():
+                parts = worker.parts_of(worker.collect(worker.run_script(self.script(TWO))))[0]
+                reply = cad_steps.make(self.data, parts, self.job(model)["parts"], 60, told.append, lambda: len(told) == 1)
+        finally:
+            clean.restore()
+        self.assertEqual((len(told), reply), (1, {"made": 1, "left": 0}))
+
     def test_a_step_that_raises(self):
         model, _ = self.build(TWO)
         with mock.patch.object(cad_steps, "mesh_of", side_effect=RuntimeError("no")):

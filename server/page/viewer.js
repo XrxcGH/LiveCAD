@@ -2,7 +2,8 @@
 // For the rest of the page, besides what app.js calls: v.helpers (a group for origin and planes, never
 // picked), v.studio (true: gradient and floor shadow, the look of films and pictures; then call v.apply),
 // v.background(top, bottom) (null goes back to --canvas), v.triangles, v.frameMs. Colors come from CSS.
-// v.stage(items, keep) shows other meshes in place of the parts not in `keep`, for steps.js; null ends that.
+// v.stage(items, keep) shows other meshes in place of the parts not in `keep`, for steps.js; null ends that. With
+// `held`, `keep` is instead the parts that do not show yet, for making.js.
 import * as THREE from 'three';
 import { TransformControls } from './vendor/TransformControls.js';
 import { LineSegments2 } from './vendor/LineSegments2.js';
@@ -48,7 +49,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
   scene.add(helpers);
   const main = new Assembly(scene), added = new Assembly(scene), removed = new Assembly(scene, { dashed: true });
   const stage = new Assembly(scene);
-  let staged = null; // { items, keep }
+  let staged = null; // { items, keep, held }
   const overlays = new THREE.Group(), glows = new THREE.Group(), marks = new THREE.Group(), centerMark = new THREE.Group();
   scene.add(overlays, glows, marks, centerMark);
   const plane = new THREE.Plane();
@@ -122,10 +123,10 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
   }
 
   // `items`: { part, mesh, matrix, flat, box }, the box in the world. The same `keep` again only moves them.
-  v.stage = (items, keep) => {
+  v.stage = (items, keep, held = false) => {
     if (!items && !staged) return;
     const same = !!items && staged?.keep === keep;
-    staged = items && { items, keep };
+    staged = items && { items, keep, held };
     faded = '';
     grounded = false;
     if (!items) stage.show([]);
@@ -408,7 +409,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     clearTimeout(fading);
     clear(glows);
     for (const ref of refs.slice(0, 200)) {
-      const part = v.model?.byRef.get(ref);
+      const part = v.model?.byRef.get(splitRef(ref).part);
       if (part?.visible) mark(glows, part, ref, css('--accent'), { opacity: 0.5, width: 2.5, order: 6 }, clipping());
     }
     if (!glows.children.length) return;
@@ -486,7 +487,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     // Two builds are compared as built. A simulation says for itself where everything is.
     const placeOf = placer(v.model?.joints ?? new Map(), comparing ? {} : v.placed ?? view);
     for (const part of v.model?.parts ?? []) {
-      part.visible = staged ? staged.keep.has(part.ref) : !hidden.has(part.ref);
+      part.visible = !staged ? !hidden.has(part.ref) : staged.held ? !staged.keep.has(part.ref) && !hidden.has(part.ref) : staged.keep.has(part.ref);
       part.ghost = ghosts.has(part.ref);
       pose(part, view, center, placeOf(part.ref, part.info.joint));
       // Playback and films outline what changed, and move and fade what comes and goes.
@@ -524,7 +525,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
       main.style(part, look, edgeColor ?? (look.edge ? look.edge.getStyle() : null), view.mode !== 'plain', alone);
     }
     added.group.visible = removed.group.visible = comparing && !staged;
-    marks.visible = centerMark.visible = helpers.visible = !staged;
+    marks.visible = centerMark.visible = helpers.visible = !staged || staged.held;
     if (staged) dress();
     if (comparing) {
       const c = view.compare;

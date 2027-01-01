@@ -451,7 +451,7 @@ export async function makeFilm(history, options, { progress, signal } = {}) {
     options.steps && (id => traced(id, { progress, signal })));
   if (!timeline) throw new Error('There is no build to film yet.');
   const studio = makeStudio(options.background);
-  const replay = createReplay(studio.viewer, timeline, AHEAD);
+  const replay = createReplay(studio.viewer, timeline, AHEAD, true);
   const canvas = new OffscreenCanvas(...size), ctx = canvas.getContext('2d');
   const current = app.viewer.cam;
   // shortcut: the file is held in memory until it is saved; write it in pieces if films pass a few hundred MB.
