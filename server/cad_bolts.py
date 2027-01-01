@@ -297,6 +297,10 @@ def judge(build, ref, beside, told, materials, whole, tapped):
             findings["short", other] = (
                 f"The plain shank reaches {number(start - into)} mm into the "
                 f"{'tapped hole' if what == 'thread' else what}: take a shorter screw, or one threaded to the head.")
+    if holders and not why and not maybe and (other := loose(beside, holders, d, pitch, end)):
+        findings["held", other] = (
+            "Behind its thread the screw goes on into a clearance hole, and nothing there holds that part. Put the thread "
+            "in it, or a nut behind it, and a clearance hole in the part under the head.")
     short, unknown = [], None
     # what counts is what holds furthest from the head: what is nearer is clamped, however much thread it has
     furthest = max((min(low for low, _ in spans) for spans in holders.values()), default=0)
@@ -319,10 +323,6 @@ def judge(build, ref, beside, told, materials, whole, tapped):
             return [(rule_, other_, text) for (rule_, other_), text in findings.items()], why
         short.append((have / need, other, what, kind, have, need, deep))
     why = why or maybe or unknown
-    if holders and not why and (other := loose(beside, holders, d, pitch, end)):
-        findings["held", other] = (
-            "Behind its thread the screw goes on into a clearance hole, and nothing there holds that part. Put the thread "
-            "in it, or a nut behind it, and a clearance hole in the part under the head.")
     if not holders and not why:  # else it is a tight hole that the screw passes
         for other, (wide, full) in wider.items():
             told.add((ref, other))
