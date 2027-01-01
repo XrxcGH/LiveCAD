@@ -199,6 +199,16 @@ class Found(Case):
         steel = job | {"materials": {"base": "alloysteel_g4140_quenched_tempered"}}
         self.assertEqual(check(steel)["screws"]["findings"], [])
 
+    def test_what_counts_holds_furthest_from_the_head(self):
+        """A cover with a tap drill hole over a base that the screw is 2 mm into."""
+        shapes = {"cover": plate(0, 8, [(4.2, 0, 0)]), "base": plate(-12, 0, [(4.2, 0, 0)]), "screw": cap(8, 10)}
+        self.assertIn("2 mm of thread in aluminum, 7.5 mm asked", self.only("short", shapes))
+        shapes["base"] = plate(-12, 0, [(5.5, 0, 0)])
+        self.assertIn("goes on into a clearance hole", self.only("held", shapes))
+        high = HexNut("M5-0.8").nut_thickness
+        nut = of(b.Pos(0, 0, -high) * HexNut("M5-0.8"), None)
+        self.clean({"base": plate(0, 10, [(4.2, 0, 0)]), "screw": cap(10, 16), "nut": nut})
+
     def through(self, length):
         nut = of(b.Pos(0, 0, -HexNut("M5-0.8").nut_thickness) * HexNut("M5-0.8"), None)
         return {"top": plate(5, 10, [(5.5, 0, 0)]), "base": plate(0, 5, [(5.5, 0, 0)]), "screw": cap(10, length), "nut": nut}

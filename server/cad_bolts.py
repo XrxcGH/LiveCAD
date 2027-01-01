@@ -202,6 +202,18 @@ def depth_of(part, hole):
     return None
 
 
+def loose(beside, holders, d, pitch, tip):
+    """A part that lies wholly behind what holds furthest from the head, and that the screw enters by more than a pitch
+    through a clearance hole: or None."""
+    far = max(min(high, tip) for spans in holders.values() for _, high in spans)
+    for other, found in beside:
+        spans = [(low, high, wide) for what, _, wide, low, high in found if what == "hole"]
+        if spans and min(low for low, _, _ in spans) >= far - PLAY and any(
+                d - PLAY <= wide <= 2 * d and min(high, tip) - max(low, 0) > pitch + PLAY for low, high, wide in spans):
+            return other
+    return None
+
+
 def judge(build, ref, beside, told, materials, whole):
     """([(rule, part or None, text)], why it is not checked or None) of one screw. Fills `told` with (screw, part),
     and `whole` with the screw when a tapped hole that says no depth counts over its whole length."""
@@ -268,7 +280,11 @@ def judge(build, ref, beside, told, materials, whole):
                 f"The plain shank reaches {number(start - into)} mm into the "
                 f"{'tapped hole' if what == 'thread' else what}: take a shorter screw, or one threaded to the head.")
     short, unknown = [], None
+    # what counts is what holds furthest from the head: what is nearer is clamped, however much thread it has
+    furthest = max((min(low for low, _ in spans) for spans in holders.values()), default=0)
     for (other, what), spans in holders.items():
+        if min(low for low, _ in spans) < furthest - PLAY:
+            continue
         have = sum(max(min(high, end) - max(low, start), 0) for low, high in spans)
         kind = None
         if what == "thread":
@@ -285,6 +301,10 @@ def judge(build, ref, beside, told, materials, whole):
             return [(rule_, other_, text) for (rule_, other_), text in findings.items()], why
         short.append((have / need, other, what, kind, have, need, deep))
     why = why or maybe or unknown
+    if holders and not why and (other := loose(beside, holders, d, pitch, end)):
+        findings["held", other] = (
+            "Behind its thread the screw goes on into a clearance hole, and nothing there holds that part. Put the thread "
+            "in it, or a nut behind it, and a clearance hole in the part under the head.")
     if not holders and not why:  # else it is a tight hole that the screw passes
         for other, (wide, full) in wider.items():
             told.add((ref, other))
