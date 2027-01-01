@@ -115,8 +115,15 @@ def thread_gaps(kind, d, long, text, notes):
                              f"there. {HINT}")
         elif thru and not depth:
             yield "thread", f'"{text}" stands on a hole that ends {short(long)} mm deep. {HINT}'
+        elif not says and not said(notes, *about_threads(size), also=ABOUT_DEPTH):
+            yield "depth", (f'"{text}" does not say how deep the thread goes. Its hole is {short(long)} mm deep. Add the depth, '
+                            "or give it in a note.")
     elif depth and depth > long + pitch / 2:
         yield "thread", f'"{text}" stands on a hole that goes through {short(long)} mm. {HINT}'
+    # the lead of a tap and the drill point take that much anyway
+    elif depth and pitch / 2 < long - depth < rule().TAP_LEAD * pitch + 0.3 * d + 0.01 and not said(notes, *about_threads(size)):
+        yield "depth", (f'"{text}" stands on a hole that goes through {short(long)} mm, so the last {short(long - depth)} mm stay '
+                        "plain. Thread it through or end the hole inside, or say in a note that it is meant.")
 
 
 def fit_gaps(d, entry):

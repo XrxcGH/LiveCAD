@@ -157,5 +157,33 @@ class Number(unittest.TestCase):
         self.assertIn("on 2 different parts", one["text"])
 
 
+class Depth(unittest.TestCase):
+    def test_through_holes(self):
+        for long, want in ((10, ["depth"]), (12, ["depth"]), (12.5, []), (40, [])):
+            self.assertEqual([n for n, _ in thread("M5 - 6H, 8 deep", 4.2, long, "through")], want, long)
+
+    def test_a_blind_hole_that_says_nothing(self):
+        for notes, want in (((), ["depth"]), (("All threads 8 deep",), []), (("Deburr all threads",), ["depth"]),
+                            (("Cover with tape",), ["depth"])):
+            self.assertEqual([n for n, _ in thread("M5 - 6H", 4.2, 11.2, notes=notes)], want, notes)
+
+    def test_tapped_through_plates(self):
+        from machining import tapped
+
+        for z, want in ((12, ["depth"]), (10, ["depth"]), (15, [])):
+            _, said = drawn(block(tapped("M5", 8), z=z), {"threads": [{"diameter": 4.2, "text": "M5 - 6H, 8 deep"}]})
+            self.assertEqual([name for name, _ in said], want, z)
+
+    def test_a_counterbore_and_a_cross_hole(self):
+        from machining import tapped
+
+        entry = {"threads": [{"diameter": 4.2, "text": "M5 - 6H, 10 deep"}]}
+        _, said = drawn(block(rod(4.2, -20, 0), rod(8, -12, 0)), entry)
+        self.assertEqual([name for name, _ in said], ["thread"], said)
+        cross = b.Pos(0, 0, -15) * b.Rot(0, 90, 0) * b.Cylinder(4, 70)
+        _, said = drawn(block(rod(4.2, -15, 0), cross), {"threads": [{"diameter": 4.2, "text": "M5 - 6H"}]})
+        self.assertEqual(said, [])
+
+
 if __name__ == "__main__":
     unittest.main()
