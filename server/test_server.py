@@ -1486,6 +1486,9 @@ class Units(unittest.TestCase):
         checks["screws"]["findings"] = [{"screws": ["a/screw"], "parts": [], "count": 1, "text": "Nothing holds it."}]
         self.assertEqual(app.checked()["screws"], {"checked": 1, "skipped": [], "findings": [
             {"name": "screw", "in": None, "count": 1, "text": "Nothing holds it."}]})
+        del checks["screws"]  # a model without screws
+        self.assertNotIn("screws", app.checked())
+        app.troubles()
         app.checks, app.weighed = None, {"limits": [{"mass": 5, "max": 5, "missing": 1}]}
         with mock.patch.object(app, "fit_and_making"), mock.patch.object(app, "studies"):
             self.show(1)
@@ -2022,8 +2025,7 @@ class Units(unittest.TestCase):
         with app.cond:
             app.parts, app.weighed = {"a": {}}, {"total": 1, "missing": [], "surfaces": [], "limits": []}
             app.checks = {"build": 1, "running": False, "seconds": 0, "error": None,
-                          "overlaps": [], "loose": [], "unclosed": [], "motion": [], "making": [], "strength": [],
-                          "screws": {"findings": [], "checked": 0, "skipped": []}}
+                          "overlaps": [], "loose": [], "unclosed": [], "motion": [], "making": [], "strength": []}
             entry = {"id": 1, "time": 0, "seconds": 0, "summary": {"parts": 1}, "change": None, "mass": None}
             app.history[1] = {**entry, "path": path.upper() if os.name == "nt" else path}
             (self.folder / "supplies.json").write_text('[{"name": "Glue", "needed": 1, "vendor": "A"}]', "utf-8")

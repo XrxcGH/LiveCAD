@@ -719,7 +719,7 @@ plate = Pos'''), "utf-8")
     # A group with only its heading, as when every screw holds: the keys step over it, and the page goes on.
     machine.write_text(BOLTED, "utf-8")
     run_tool(page, "Checks panel")
-    loose = page.locator(".check-row.entry", has_text="Touches nothing else.")
+    loose = page.locator(".check-row.entry:visible", has_text="Touches nothing else.")  # the list keeps hidden rows of earlier lists
     loose.wait_for(timeout=240_000)
     for key in ("Home", "ArrowUp"):
         page.get_by_role("listbox", name="Findings").press(key)

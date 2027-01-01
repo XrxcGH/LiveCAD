@@ -81,6 +81,7 @@ export type Checks = {
     findings: { rule: 'pass' | 'off' | 'held' | 'short'; text: string; count: number; screws: string[]; parts: string[] }[]
     checked: number
     skipped: { why: string; count: number; screws: string[] }[]
+    whole?: number // screws in tapped holes that say no depth
   }
   strength: {
     refs: string[]

@@ -249,10 +249,11 @@ export function follow() {
   // The stress picture could not be drawn, or someone else changed it; or another model was opened.
   if (lit.set.stress && app.view.stress !== lit.set.stress && lit.build === app.state.build.shown || lit.path !== app.state.model?.path) return release();
   settle();
-  const { checks, mass } = app.state, seen = JSON.stringify([checks, mass, app.viewer.model?.id]);
+  const { checks, mass, build } = app.state, measured = build.summary?.requirements;
+  const seen = JSON.stringify([checks, mass, measured, app.viewer.model?.id]);
   if (seen === lit.seen) return;
   lit.seen = seen;
-  const entry = found(checks, mass).groups.flatMap(g => [...g.entries, ...g.fits ?? []]).find(e => e.key === lit.key);
+  const entry = found(checks, mass, measured).groups.flatMap(g => [...g.entries, ...g.fits ?? []]).find(e => e.key === lit.key);
   if (entry) relight(entry);
   else if (checks && !checks.running) release();  // one that runs has not found everything yet
 }
@@ -352,18 +353,11 @@ export function checksPanel(host) {
 
   function update() {
     const checks = app.state?.checks, running = !!checks?.running;
-    // The stress picture could not be drawn, or someone else changed it.
-    if (lit?.set.stress && app.view.stress !== lit.set.stress) release();
-    if (lit && !app.past) settle();
     const weighed = app.state?.mass, measured = app.state?.build.summary?.requirements;
     const key = JSON.stringify([checks, weighed, measured, app.viewer.model?.id, !!app.past, inInches()]);
     if (key === drawn) return paint();
     drawn = key;
     const { groups, things, left, open, unknown } = found(checks, weighed, measured);
-    const entries = groups.flatMap(g => [...g.entries, ...g.fits ?? []]);
-    const still = lit && !app.past && entries.find(e => e.key === lit.key);
-    if (still) relight(still);
-    else if (lit) release();
     const at = rows[cursor]?.entry?.key;
     rows = groups.flatMap(g => [{ kind: 'group', title: g.title, count: g.count }, ...g.entries.map(entry => ({ kind: 'entry', entry })),
       ...g.fits?.length ? [{ kind: 'fold', count: g.fits.length }, ...unfolded ? g.fits.map(entry => ({ kind: 'entry', entry })) : []] : []]);

@@ -2,10 +2,12 @@
 
 For the screws, nuts, and heat-set inserts of bd_warehouse, and round holes. A screw is looked at against each part
 whose box meets its own: a hole along its shank is a clearance hole (wider than the screw) or a thread (narrower,
-but not under the minor diameter less 5%). What cannot be told is counted as not checked, never guessed.
+but not under the minor diameter less 5%). A hole that gives under half a thread holds nothing. What cannot be told
+is counted as not checked, never guessed.
 
 Only cylinders count as thread, so no countersink, drill point, or chamfer does. The length of a hole is from its
-first to its last point, and that of a blind tap drill includes the room past the thread.
+first to its last point, and that of a blind tap drill includes the room past the thread: only a `depth` on the
+part's `drawing` thread says where the thread ends.
 """
 import hashlib
 import importlib.util
@@ -24,6 +26,7 @@ OFF = 0.1  # mm that a screw may be beside its thread
 SKEW = math.sin(math.radians(0.5))
 MINOR = 1.082532  # basic minor diameter of an internal thread (ISO 68-1, and ASME B1.1): d less this times the pitch
 TOO_NARROW = 0.95  # of the minor diameter: under this, no tap drill
+HOLDS = 50  # % of a full thread: a wider hole holds nothing
 MACHINING = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "library", "machining.py")
 HOLES, RULE = {}, {}
 OPEN = "a slot, a teardrop, or a hole that is open to one side"
@@ -188,8 +191,20 @@ def number(value):
     return f"{round(value, 2):g}"
 
 
-def judge(build, ref, beside, told, materials):
-    """([(rule, part or None, text)], why it is not checked or None) of one screw. Fills `told` with (screw, part)."""
+def depth_of(part, hole):
+    """How deep the script says the thread of a hole of this diameter is: `depth` on its `drawing` thread, or None."""
+    for entry in (part.get("drawing") or {}).get("threads") or []:
+        try:
+            if abs(float(entry["diameter"]) - hole) < 0.05 and float(entry["depth"]) > 0:
+                return float(entry["depth"])
+        except (KeyError, TypeError, ValueError):  # the script can write anything there
+            pass
+    return None
+
+
+def judge(build, ref, beside, told, materials, whole):
+    """([(rule, part or None, text)], why it is not checked or None) of one screw. Fills `told` with (screw, part),
+    and `whole` with the screw when a tapped hole that says no depth counts over its whole length."""
     screw = build.part(ref)["fastener"]
     if "thread" not in screw:
         return [], MODELED
@@ -200,6 +215,7 @@ def judge(build, ref, beside, told, materials):
     d, pitch, (start, end) = screw["d"], screw["pitch"], screw["thread"]
     findings, why, holders = {}, None, {}
     maybe = None  # why something may hold the screw that cannot be judged
+    wider = {}  # part: its hole that is too wide to hold
     for other, found in beside:
         for what, off, wide, low, high in found:
             if what == "open":
@@ -224,7 +240,15 @@ def judge(build, ref, beside, told, materials):
                 if wide < (d - MINOR * pitch) * TOO_NARROW:
                     why = "a hole too narrow to tap, as for a screw that cuts its own thread"
                     continue
+                full = (d - wide) / (MINOR * pitch) * 100
+                if full < HOLDS:
+                    wider[other] = wide, full
+                    continue
                 what = "thread"
+                if depth := depth_of(build.part(other), wide):
+                    high = min(high, low + depth)
+                else:
+                    whole.add(ref)
             if off > OFF:
                 told.add((ref, other))
                 findings["off", other] = (f"The screw is {number(off)} mm off the axis of its "
@@ -261,6 +285,12 @@ def judge(build, ref, beside, told, materials):
             return [(rule_, other_, text) for (rule_, other_), text in findings.items()], why
         short.append((have / need, other, what, kind, have, need, deep))
     why = why or maybe or unknown
+    if not holders and not why:  # else it is a tight hole that the screw passes
+        for other, (wide, full) in wider.items():
+            told.add((ref, other))
+            findings["held", other] = (
+                f"The hole does not hold the screw: {number(wide)} mm gives {math.floor(full)}% of a full thread, "
+                f"under {HOLDS}%. Drill it {number(d - pitch)} mm and tap it.")
     if short and unknown is None and maybe is None:
         if screw.get("set"):
             why = why or "the length of thread of a set screw, which pushes and does not pull"
@@ -290,6 +320,7 @@ def bolts(build, kept, seconds, materials={}):
     """{"findings", "checked", "skipped", "told", "left"}, going on from what `kept` already holds.
 
     `materials` are those set in the window, by part: they win over the script's.
+    `whole` is there when screws are held by tapped holes that say no depth: how many.
 
     `told` holds the (screw, part) that a finding here explains, so that the fit check keeps quiet about them.
     The findings are there once `left` is 0.
@@ -299,7 +330,7 @@ def bolts(build, kept, seconds, materials={}):
     parts = [build.parts[r] for r in refs]
     fasteners = [p.get("fastener") for p in parts]
     screws = np.array([bool(f) and f["kind"] == "screw" for f in fasteners], bool)
-    skipped, findings, told = {}, {}, set()
+    skipped, findings, told, whole = {}, {}, set(), set()
     # a screw that says nothing about itself, as one of a STEP file
     for ref, part, mine in zip(refs, parts, fasteners):
         if not mine and part.get("process") in (None, "bought") and screwlike(part["label"]):
@@ -334,7 +365,7 @@ def bolts(build, kept, seconds, materials={}):
         ref = refs[i]
         if parts[i].get("unit") and "thread" in fasteners[i]:  # what is bought in one piece holds together
             continue
-        made, why = judge(build, ref, [(other, kept[key]) for other, key in beside.get(i, [])], told, materials)
+        made, why = judge(build, ref, [(other, kept[key]) for other, key in beside.get(i, [])], told, materials, whole)
         if why:
             skipped.setdefault(why, []).append(ref)
         else:
@@ -349,4 +380,6 @@ def bolts(build, kept, seconds, materials={}):
                     entry["parts"].append(other)
     found["findings"] = sorted(findings.values(), key=lambda f: ("pass", "off", "held", "short").index(f["rule"]))
     found["skipped"] = [{"why": why, "count": len(of), "screws": of[:50]} for why, of in skipped.items()]
+    if whole:
+        found["whole"] = len(whole)
     return found

@@ -5,11 +5,14 @@ import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 
 import bd_materials
 import build123d as b
+import numpy as np
 from bd_warehouse.fastener import CounterSunkScrew, HeatSetNut, HexNut, HexNutWithFlange, SetScrew, SocketHeadCapScrew
 
+import cad_fit
 import worker
 from cad_bolts import RULE, bolts, rule, screwlike
 from cad_check import check
@@ -110,6 +113,11 @@ class Found(Case):
         shapes = joint() | {"base": plate(-12, 0, [(4.2, 0.3, 0)])}
         self.assertIn("0.3 mm off the axis of its tapped hole", self.only("off", shapes))
 
+    def test_a_screw_that_cannot_be_judged_keeps_its_overlap(self):
+        build = self.make(joint())
+        with mock.patch.object(cad_fit, "solid", lambda build, ref: types.SimpleNamespace(manifold=None)):
+            self.assertFalse(cad_fit.in_the_shank(build, "screw", "top", np.eye(4)))
+
     def test_too_little_thread(self):
         text = self.only("short", joint(clamp=9))
         self.assertNotIn("machining", text)
@@ -124,6 +132,36 @@ class Found(Case):
         text = self.only("short", {"top": plate(0, 8.3, [(5.5, 0, 0)]), "base": base, "screw": cap(8.3, 16)})
         self.assertIn("6.5 mm of thread in aluminum", text)
         self.assertIn("The thread there is 6.5 mm long", text)
+
+    def test_half_a_thread_holds(self):
+        for size, d, pitch in (("M5-0.8", 5, 0.8), ("1/4-20", 6.35, 1.27)):
+            at = lambda percent: d - percent / 100 * 1.082532 * pitch
+            shapes = lambda hole: {"top": plate(0, 6, [(d + 0.5, 0, 0)]), "base": plate(-14, 0, [(hole, 0, 0)]),
+                                   "screw": cap(6, 19.05, size=size, fastener_type="asme_b18.3") if size[0] == "1" else cap(6, 18, size=size)}
+            text = self.only("held", shapes(at(49)))
+            # the mesh keeps a radius to 0.01 mm, so the percent that is told can be one off
+            self.assertRegex(text, rf"4[89]% of a full thread, under 50%\. Drill it {round(d - pitch, 2):g} mm")
+            self.clean(shapes(at(51)))
+
+    def test_a_tight_hole_above_a_thread_is_no_finding(self):
+        self.clean(joint(hole=4.9, clamp=6))
+        self.only("short", joint(hole=4.9, clamp=9))  # too little thread is the finding, not the tight hole
+
+    def test_the_depth_that_the_script_says(self):
+        def shapes(depth):
+            base = of(plate(-12, 0) - tapped("M5", 4.5))  # 7.7 mm of cylinder
+            if depth:
+                base.drawing = {"threads": [{"diameter": 4.2, "text": "M5", "depth": depth}]}
+            return {"top": plate(0, 8, [(5.5, 0, 0)]), "base": base, "screw": cap(8, 16)}
+
+        self.assertIn("4.5 mm of thread in aluminum, 7.5 mm asked", self.only("short", shapes(4.5)))
+        unsaid = self.screws(shapes(None))
+        self.assertEqual((unsaid["findings"], unsaid["whole"]), ([], 1))
+        self.assertNotIn("whole", self.screws(shapes(20)))  # the hole is the smaller one, and it is said
+
+    def test_a_model_without_screws_has_no_field_for_them(self):
+        job = {"data": self.folder.name, "build": self.make({"base": plate(-12, 0)}).number, "limits": {}, "seconds": 60}
+        self.assertNotIn("screws", check(job))
 
     def test_nothing_holds(self):
         self.only("held", {"top": plate(0, 6, [(5.5, 0, 0)]), "base": plate(-12, 0, [(5.5, 0, 0)]), "screw": cap(6, 16)})

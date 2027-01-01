@@ -503,12 +503,13 @@ test('a strength study tells buckling and the lowest frequency', async ($, on) =
 })
 
 test('a check tells the screwed joints and how many screws it looked at', async ($, on) => {
-  const screws = { checked: 4, findings: [{ rule: 'short', text: '7 mm of thread.', count: 4, screws: ['asm/screw'], parts: ['asm/base'] }], skipped: [{ why: 'a shoulder screw', count: 1, screws: ['asm/pivot'] }] }
+  const screws = { checked: 4, whole: 4, findings: [{ rule: 'short', text: '7 mm of thread.', count: 4, screws: ['asm/screw'], parts: ['asm/base'] }], skipped: [{ why: 'a shoulder screw', count: 1, screws: ['asm/pivot'] }] }
   const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [], screws }
   await begin($, on, { state: { ...OK, checks } })
   const answer = String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1' } as any)).result)
   expect(answer).toContain('- asm/screw in asm/base (4 of these): 7 mm of thread.')
   expect(answer).toContain('Screws: 4 checked, 1 not (a shoulder screw, such as asm/pivot).')
+  expect(answer).toContain('A tapped hole counts as thread over its whole length, unless its `drawing` thread says a `depth`.')
 })
 
 test('simulate runs the code and says what each joint did, or why it stopped', async ($, on) => {

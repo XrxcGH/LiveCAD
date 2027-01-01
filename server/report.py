@@ -521,7 +521,7 @@ def requirements_section(data, width):
             for n, r in enumerate(items(data, "requirements"), 1)]
     if not rows:
         return [P("No requirements were recorded.")]
-    return [table(width, [("No.", 8, True), ("Requirement", 44, False), ("Value", 27, False), ("Source", 28, False),
+    return [table(width, [("No.", 8, True), ("Requirement", 41, False), ("Value", 27, False), ("Source", 31, False),
                           ("How checked", 33, False), ("Result", 20, False)], rows)]
 
 

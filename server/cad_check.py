@@ -54,5 +54,7 @@ def check(job):
     write(file, json.dumps({**kept, "rules": RULES}).encode())
     return {"making": [m for m in making.values() if m["findings"]], "overlaps": found["overlaps"],
             "loose": found["loose"], "unclosed": unclosed, "motion": ways["motion"],
-            "screws": {key: screws[key] for key in ("findings", "checked", "skipped")},
+            # only a model with screws has it
+            **({"screws": {key: screws[key] for key in ("findings", "checked", "skipped", "whole") if key in screws}}
+               if screws["checked"] or screws["skipped"] else {}),
             "left": left + screws["left"] + found["left"] + ways["left"]}

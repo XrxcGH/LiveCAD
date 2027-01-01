@@ -279,9 +279,9 @@ def extra_of(shape, ref, inside=False):
         if not isinstance(notes.get(key), (list, tuple, type(None))):
             raise ValueError(f"{ref} has a drawing whose {key} is not a list.")
     module, threads = type(shape).__module__, {}  # the diameters at which it is meant to reach into another part
-    if module == "bd_warehouse.fastener" and hasattr(shape, "thread_pitch"):  # a washer has none
-        threads = {shape.thread_diameter: shape.thread_size}
-        if type(shape).__name__ == "HeatSetNut":
+    if fastener:  # the screws, nuts, and inserts that the screw check reads; a washer has no thread
+        threads = {fastener["d"]: shape.thread_size}
+        if fastener["kind"] == "insert":
             threads[shape.nut_diameter] = "Knurl"
     elif module == "bd_warehouse.retaining_ring" and hasattr(shape, "ring_dict"):  # drawn as it is before it is fitted
         threads = {shape.ring_dict["d2"]: "Groove"}
