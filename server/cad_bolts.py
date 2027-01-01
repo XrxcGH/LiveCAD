@@ -28,7 +28,7 @@ MINOR = 1.082532  # basic minor diameter of an internal thread (ISO 68-1, and AS
 TOO_NARROW = 0.95  # of the minor diameter: under this, no tap drill
 HOLDS = 50  # % of a full thread: a wider hole holds nothing
 MACHINING = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "library", "machining.py")
-HOLES, RULE = {}, {}
+HOLES, RULE = {}, []
 OPEN = "a slot, a teardrop, or a hole that is open to one side"
 MODELED = "a modeled thread"
 LEVEL = "a hole as wide as the screw: plain, or tapped and drawn at the thread's diameter"
@@ -40,13 +40,13 @@ NAMED = re.compile(r"(?i)(nut|insert)s?(?![a-z])")
 
 
 def rule():
-    """ENGAGEMENT of library/machining.py, read by its path: a person's own machining.py must not replace it."""
+    """library/machining.py, read by its path: a person's own machining.py must not replace it."""
     if not RULE:
         spec = importlib.util.spec_from_file_location("_livecad_machining", MACHINING)
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        RULE.update(module.ENGAGEMENT)
-    return RULE
+        RULE.append(module)
+    return RULE[0]
 
 
 def kind_of(material):
@@ -310,7 +310,7 @@ def judge(build, ref, beside, told, materials, whole):
                 named = " ".join(str(material).split())[:40]
                 unknown = f"the thread rule does not know the material {named}" if material else "a thread in a part without a material"
                 continue
-            need, deep = rule()[kind] * d, sum(high - low for low, high in spans)
+            need, deep = rule().ENGAGEMENT[kind] * d, sum(high - low for low, high in spans)
         else:
             need = deep = max(high - low for low, high in spans)  # a nut's full height, an insert's full length
         if have >= need - PLAY:

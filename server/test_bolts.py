@@ -357,7 +357,7 @@ class Kept(Case):
         sys.modules["machining"], before = types.SimpleNamespace(ENGAGEMENT={"aluminum": 0.1}), sys.modules["machining"]
         self.addCleanup(sys.modules.__setitem__, "machining", before)
         RULE.clear()
-        self.assertEqual(rule()["aluminum"], 1.5)
+        self.assertEqual(rule().ENGAGEMENT["aluminum"], 1.5)
 
 
 class Gearboxes(Case):
