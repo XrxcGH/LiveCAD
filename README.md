@@ -9,7 +9,7 @@ Watch Claude design a part or a whole machine, live, in a 3D window beside the c
 ## What it does
 
 - **Shows every edit.** The model is a [build123d](https://build123d.readthedocs.io/) script. Each time it is saved, the window rebuilds it. If a build fails, the window says so with the line, and keeps the last version that worked.
-- **One view for both of you.** Either can orbit, zoom, hide, section, explode, or select. When you click a face and write "make this thicker", Claude knows which face.
+- **One view for both of you.** Either can orbit, zoom, hide, section, explode, or select. When you click a face and write "make this thicker", Claude knows which face. A cut goes through what you selected, and an arrow in the view pulls it along.
 - **Gives every model its own window.** A new design opens an empty window at once, with its own history, and fills up as Claude works. Several can be open side by side.
 - **Shows what changed.** Fade between the last version and the new one, with the change in volume.
 - **Remembers how it got there.** The activity list says what Claude is doing, and you can play back every build. Save that as a video, in real time or as a timelapse of up to an hour.
@@ -18,12 +18,12 @@ Watch Claude design a part or a whole machine, live, in a 3D window beside the c
 - **Asks first, and never guesses.** Claude puts all its questions to you at the start, looks up the rest in official sources, and writes down where each number comes from. Then it can work to the end without you.
 - **Builds parts that can be made.** Bent sheet metal with its flat pattern, plates, tubes, milled, turned, and printed parts, wires with real bends, and standard hardware.
 - **Checks each build by itself**: parts that cut into each other or hang loose, and holes and walls that a shop cannot make. The stress in the parts that carry the load shows as colors on the model.
-- **Moves.** Hinges, slides, and gears that follow each other, with a slider for each joint. Claude sees what collides on the way.
+- **Moves.** Hinges, slides, and gears that follow each other. Drag a part and its joint follows your hand, up to its limits, or use the slider for the joint. Claude sees what collides on the way.
 - **Runs by real physics.** Motors with their real torque and speed lift the real masses, loose parts fall and get gripped, and your own control code can drive. The run plays in the window, and Claude reads the loads and how hard each motor works.
 - **Takes weight out.** Ribs and pockets sized by their loads, for plates, tubes, and machined or printed parts.
 - **Writes the project report.** One PDF with a business summary and a technical binder. It has what you asked for, each requirement and its source, and the parts to make and buy. The checks follow, with the time and tokens it took.
 - **Takes notes.** Pin a note to a face, and Claude reads it and marks it done.
-- **Lets you try a move.** Drag a part to where you want it, then ask Claude to put it in the script.
+- **Lets you try a move.** With the Move tool, drag a part to where you want it, then ask Claude to put it in the script.
 - **Opens STEP and BREP files** from other CAD programs, and exports STEP, STL, 3MF, GLB, and BREP, as one file or one for each different part. With one file for each part, printed parts go out as STL and 3MF with their best side up. Flat patterns go out as DXF, one by one or laid out on stock sheets, and the cut list as CSV.
 - **Lists what to order.** Say where a bought part comes from, and the cut list and the report group the parts by vendor, with packs, prices, and subtotals.
 - **Draws engineering drawings** as PDF: the assembly with balloons and a parts list, and a dimensioned sheet for each part that is made. Each sheet has views, hole callouts, bends, fits, and a title block.

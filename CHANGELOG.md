@@ -2,6 +2,13 @@
 
 What changed for you in each version.
 
+## 0.6.0
+
+### New
+
+- **Drag a part that moves.** A part on a hinge or a slide follows the mouse in the view, stops at its limits, and takes along what hangs on it. Escape puts it back. The right-click menu has "Turn or slide…" for the same by slider and number.
+- **Cut where you point.** The section goes through the face, edge, or part that is selected, and through the center of a hole. While the Section dialog is open, an arrow in the view pulls the cut.
+
 ## 0.5.0
 
 ### New
