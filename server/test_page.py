@@ -1123,6 +1123,7 @@ def made(page, api, load, folder, errors):
     play()
     api("view", {"section": {"axis": "x", "offset": 0, "flip": False}, "by": "claude"})
     until("!app.viewer.staged()", 2)
+    assert "Claude changed the view" in page.locator("#now").inner_text(), "a section does not end it"
     api("view", {"section": None, "by": "claude"})
 
     page.emulate_media(reduced_motion="reduce")
