@@ -129,6 +129,42 @@ class Thread(unittest.TestCase):
         self.assertEqual([n for n, _ in thread("M5 - 6H, 8 deep", 4.2, 6, "through")], ["thread"])
 
 
+class Written(unittest.TestCase):
+    """Other ways to write a fit or a depth, and which part a class is for."""
+
+    def test_a_tolerance_in_numbers(self):
+        from machining import bore
+
+        sheets, said = drawn(block(bore(22, 7, "slide")), {"fits": [{"diameter": 22, "text": "+0.021/0"}]})
+        self.assertIn("22 +0.021/0", texts(sheets))
+        self.assertEqual([name for name, _ in said], [])
+        self.assertEqual([n for n, _ in fit(22, "+0.005/0", 22.0105)], ["unread"])
+
+    def test_inches_and_short_forms_of_a_depth(self):
+        for callout, d, long in (("1/4-20 UNC-2B, 0.75 in deep", 5.105, 12.7), ("1/4-20 UNC-2B x 3/4 deep", 5.105, 12.7),
+                                 ("M5x0.8 x 12", 4.2, 9), ("M5 - 6H, 12 min deep", 4.2, 9)):
+            self.assertEqual([n for n, _ in thread(callout, d, long)], ["thread"], callout)
+        self.assertEqual(thread("1/4-20 UNC-2B x 3/8 deep", 5.105, 12.7), [])
+        self.assertEqual([n for n, _ in thread("M5, deep enough", 4.2, 9)], ["unread"])
+
+    def test_a_class_of_a_hole_is_not_for_a_shaft(self):
+        drawing = {"fits": [{"diameter": 20, "text": "H7"}]}
+        self.assertEqual(cad_drawing._extra(drawing, 20, "shaft")[0], "20")
+        self.assertEqual(cad_drawing._extra(drawing, 20, "through")[0], "20 H7")
+
+    def test_the_depth_key_is_printed_and_compared(self):
+        drawing = {"threads": [{"diameter": 4.2, "text": "M5", "depth": 10}]}
+        self.assertEqual(cad_drawing._extra(drawing, 4.2, "blind")[1], ["M5, 10 deep"])
+        self.assertEqual(rules(item(drawing), met("blind", 4.2, 10, thread=0)), ["thread"])
+
+    def test_counterbores_count_from_the_face(self):
+        def cut(d, deep):
+            return b.Cylinder(d / 2, deep, align=(b.Align.CENTER, b.Align.CENTER, b.Align.MAX))
+
+        _, said = drawn(block(cut(10, 4), cut(7, 8), cut(4.2, 40)), {"threads": [{"diameter": 4.2, "text": "M5 - 6H, 10 deep"}]})
+        self.assertIn("goes through 12 mm", str(said))
+
+
 class Fit(unittest.TestCase):
     def test_a_bore_with_the_size_of_a_fit_that_nobody_named(self):
         for d, name in ((22.0105, "H7"), (21.9755, "P7"), (120.063, "F8"), (12.0295, "F8")):

@@ -663,6 +663,33 @@ class Faults(Check):
         self.assertIn("PRESSURE ANGLE, PROFILE SHIFT, TOOTH FORM: SEE CAD MODEL", other)
         self.assertNotIn("gear", extra_of(gears.rack(2, 10, 20), "rack"))
 
+    def test_teeth_are_stated_exactly(self):
+        import gears
+        from cad_script import extra_of
+
+        def notes(wheel, **drawing):
+            return said(one(wheel.solids()[0], process="gear", gear=extra_of(wheel, "wheel")["gear"], drawing=drawing))
+
+        self.assertIn("60 TEETH, MODULE 0.79375", notes(gears.spur(25.4 / 32, 60, 8)))
+        found = notes(gears.spur(2, 24, 12, pressure_angle=25, helix=20, backlash=0.1))
+        self.assertIn("TEETH THINNED 0.1 mm ON THE PITCH CIRCLE", found)
+        self.assertIn("NORMAL PRESSURE ANGLE 25°", found)
+        self.assertNotIn("ISO 53", found)
+
+    def test_the_bore_fit_is_not_on_lightening_holes(self):
+        wheel = gear()
+        for i in range(6):
+            a = math.radians(60 * i + 30)
+            wheel -= hole(18 * math.cos(a), 18 * math.sin(a), 10)
+        sheet = one(wheel.solids()[0], drawing={"fits": [{"diameter": 10, "text": "H7"}],
+                                                "notes": ["20° pressure angle"]}, process="gear")
+        self.assertEqual(" ".join(calls(sheet)).count("10 H7"), 1, calls(sheet))
+        self.assertNotIn("PRESSURE ANGLE, PROFILE", said(sheet))
+
+    def test_a_pinion_shaft_has_no_bore(self):
+        shaft = gear() + hole(0, 0, 14, 0, 8) + hole(0, 0, 10, 8, 30) - box(-1.5, 1.5, 3, 6, 12, 24)
+        self.assertNotIn("BORE", said(one(shaft.solids()[0])))
+
     def test_cut_gears(self):
         import gears
 

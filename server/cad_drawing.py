@@ -27,7 +27,7 @@ from OCP.TopAbs import TopAbs_ShapeEnum as Kind
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf
 
-from cad_gaps import entry_for, number, seated
+from cad_gaps import entry_for, number, seated, thread_text
 from cad_flat import _tube, _unfold
 from cad_making import Part
 from cad_mesh import bounds, keys, placement, submap
@@ -813,11 +813,12 @@ def _extra(part_drawing, hole_d, kind=None, long=None):
     size, threads, stands = fmt(hole_d), [], {}
     for name, limit in (("threads", 40), ("fits", 16)):
         entries = part_drawing.get(name) or []
-        if (i := entry_for(entries, hole_d)) is None:
+        shaft = None if name == "threads" or kind is None else kind == "shaft"
+        if (i := entry_for(entries, hole_d, shaft)) is None:
             continue
         stands[name] = i
         part_drawing.get("_hit", set()).add((name, i))
-        text = clean(entries[i].get("text"), limit)
+        text = clean(thread_text(entries[i]) if name == "threads" else entries[i].get("text"), limit)
         if name == "threads":
             threads = [text]
         else:  # a class counts from the designer's diameter, not from the measured one
@@ -831,8 +832,9 @@ def _extra(part_drawing, hole_d, kind=None, long=None):
 def _hole_lines(hole, count, drawing, tube=False):
     bored = None  # how long the bore is without its counterbores, when it is one hole through one wall
     if not hole.get("only") and hole["walls"] == 1:
-        steps = [f[2] for f in (hole["near"] + hole["far"] if hole["through"] else hole["near"]) if f[0] == "cb"]
-        bored = (hole["ends"][1] - hole["ends"][0] if hole["through"] else hole["depth"]) - sum(steps)
+        sides = (hole["near"], hole["far"]) if hole["through"] else (hole["near"],)
+        steps = sum(max((f[2] for f in side if f[0] == "cb"), default=0) for side in sides)
+        bored = (hole["ends"][1] - hole["ends"][0] if hole["through"] else hole["depth"]) - steps
     size, threads = _extra(drawing, hole["d"], "through" if hole["through"] else "blind", bored)
     first = f"{{d}}{size}"
     if hole["through"]:
@@ -2103,7 +2105,7 @@ def _gear_notes(model, gear):
     said = said if said.get("teeth") == teeth else {}  # of another shape than this one
     module = said.get("module") or module
     word = "NORMAL MODULE" if said.get("helix") else "MODULE"
-    notes = [f"{teeth} TEETH" + (f", {word} {fmt(module)}" if module else "")]
+    notes = [f"{teeth} TEETH" + (f", {word} {module:.6g}" if module else "")]
     if rate is None:
         notes.append("HELIX: SEE CAD MODEL")
     elif abs(rate) * (gear["band"][1] - gear["band"][0]) < 1e-3:
@@ -2114,8 +2116,11 @@ def _gear_notes(model, gear):
         notes.append(f"HELIX ANGLE {fmt(round(math.degrees(math.asin(sine)), 1))}° {hand}" if sine < 1
                      else f"HELICAL, {hand}: HELIX ANGLE SEE CAD MODEL")
     if said:
-        return [*notes, f"PRESSURE ANGLE {fmt(said['pressure_angle'])}°, PROFILE SHIFT {said['shift']:g}",
-                "INVOLUTE TEETH OF THE ISO 53 BASIC RACK: ADDENDUM 1, DEDENDUM 1.25 × MODULE"]
+        normal = "NORMAL " if said.get("helix") else ""
+        rack = "OF THE ISO 53 BASIC RACK: " if said["pressure_angle"] == 20 else "WITH "
+        return [*notes, f"{normal}PRESSURE ANGLE {fmt(said['pressure_angle'])}°, PROFILE SHIFT {said['shift']:g}",
+                f"INVOLUTE TEETH {rack}ADDENDUM 1, DEDENDUM 1.25 × MODULE",
+                *([f"TEETH THINNED {said['backlash']:g} mm ON THE PITCH CIRCLE"] if said.get("backlash") else [])]
     return [*notes, "PRESSURE ANGLE, PROFILE SHIFT, TOOTH FORM: SEE CAD MODEL"]
 
 
@@ -2213,6 +2218,8 @@ class Toothed(Dimensions):
         self.notes = _gear_notes(model, gear) if gear.get("cut") else [f"{gear['teeth']} TEETH, TOOTH FORM: SEE CAD MODEL"]
         self.rows, self.groups, self.records, self.slot_faces, self.keyway = [], [], [], set(), None
         self.used = set()
+        if any("pressure angle" in str(note).lower() for note in drawing.get("notes") or []):
+            self.notes = ["TOOTH FORM: SEE CAD MODEL" if note.startswith("PRESSURE ANGLE, ") else note for note in self.notes]
         # outside = m (z + 2) and root = m (z - 2.5) for a standard spur gear
         module = gear["outside"] / (gear["teeth"] + 2)
         if not gear.get("cut") and abs(gear["root"] - module * (gear["teeth"] - 2.5)) < 0.15 * module and abs(module - round(module, 1)) < 0.004:
@@ -2240,12 +2247,15 @@ class Toothed(Dimensions):
         self._keyways()
         self._bore()
         groups = {}
+        bores = {record["value"] for _, _, record in main.callouts if record["kind"] == "hole"}
         for hole in model.holes:
             if hole["k"] == 2 and np.linalg.norm(hole["at"][:2]) > 0.01:
                 groups.setdefault(_signature(hole), []).append(hole)
         for _, found in sorted(groups.items(), key=lambda g: str(g[0])):
             centers = [h["at"][:2] for h in found]
-            lines = _hole_lines(found[0], len(found), drawing)
+            # the fit of the bore is not for a lightening hole that happens to have its size
+            alike = round(found[0]["d"], 3) in bores
+            lines = _hole_lines(found[0], len(found), {**drawing, "fits": []} if alike else drawing)
             record = {"kind": "hole", "value": round(found[0]["d"], 3), "count": len(found), "view": "main"}
             circle = _circle_of(centers)
             if circle:
@@ -2320,6 +2330,9 @@ class Toothed(Dimensions):
             if any(d < r for _, d in flats):
                 lines.append(f"FLAT {fmt(min(d for _, d in flats))} FROM AXIS")
         else:
+            # a pinion cut on its shaft: the walls of a keyway in the shaft are no bore
+            if self.model.shape.is_inside(b.Vector(0, 0, sum(self.gear["band"]) / 2)):
+                return
             near = min((d for _, d in flats), default=None)
             sides = [n for n, d in flats if abs(d - near) < 0.01] if flats else []
             word = {6: "HEX", 4: "SQUARE"}.get(len({tuple(np.round(n, 3) + 0.0) for n in sides}))

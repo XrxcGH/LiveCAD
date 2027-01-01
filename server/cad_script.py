@@ -266,7 +266,7 @@ def extra_of(shape, ref, inside=False):
     if fastener := fastener_of(shape):
         extra["fastener"] = fastener
     if extra.get("process") == "gear" and getattr(shape, "rack", None) is False:  # what library/gears.py says of its teeth
-        extra["gear"] = {n: getattr(shape, n) for n in ("teeth", "module", "pressure_angle", "shift", "helix")}
+        extra["gear"] = {n: getattr(shape, n) for n in ("teeth", "module", "pressure_angle", "shift", "helix", "backlash")}
     if (order := order_of(shape)) is not None:
         extra["order"] = checked(order, ref)
         if extra.get("process") != "bought" and not inside and "stock" not in extra["order"]:

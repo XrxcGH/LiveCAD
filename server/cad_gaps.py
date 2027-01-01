@@ -1,6 +1,7 @@
 """What the sheets of a drawing leave open, or say against the model. It reads what cad_drawing noted while it drew:
 each diameter that met the entries of the designer. See Drawings in docs/protocol.md."""
 import re
+from fractions import Fraction
 
 from cad_bolts import rule
 
@@ -10,7 +11,9 @@ ROUND = 0.0015  # mm
 CALLOUT = re.compile(r"(?:\d+\s*[x×]\s+)?(M\d+(?:\.\d+)?|#\d+|\d+/\d+|\d+(?=-))"
                      r"(?:\s*[x×-]\s*(\d+(?:\.\d+)?)(?![\d.hg]))?(?!\w)", re.I)
 NOT_A_TAP = re.compile(r"(?i)\b(insert|heli|coil|STI|heat|press|nut|clear|free|close|screw|bolt|rivet)")
-DEPTH = re.compile(r"(\d+(?:\.\d+)?)\s*(?:mm\s*)?deep|(?:depth|↧)\s*(\d+(?:\.\d+)?)", re.I)
+LENGTH = r"(\d+[ -]\d+/\d+|\d+/\d+|\d*\.?\d+)\s*(mm|inch|in\b|\")?"
+DEPTH = re.compile(rf"{LENGTH}\s*(?:min(?:imum|\.)?\s*)?deep|(?:depth|↧)\s*(?:min(?:imum|\.)?\s*)?{LENGTH}", re.I)
+TIMES = re.compile(rf"\s*[x×]\s*{LENGTH}", re.I)  # "M5x0.8 x 12"
 ABOUT_DEPTH = re.compile(r"(?i)deep|depth|↧|thru|through|full")
 HINT = "If other holes of this size are deeper, leave the depth out and give each one in a note."
 ORDER = ("thread", "fit", "number", "depth", "tolerance", "material", "sizes", "unread")
@@ -45,8 +48,9 @@ def seated(fits, diameters):
     return out
 
 
-def entry_for(entries, d):
-    """The number of the designer's entry that stands on a diameter, or None: one whose limits hold it, then the nearest."""
+def entry_for(entries, d, shaft=None):
+    """The number of the designer's entry that stands on a diameter, or None: one whose limits hold it, then the nearest.
+    With `shaft` True or False, a class of the other one does not stand there: h7 is for a shaft, H7 for a hole."""
     best = None
     for i, entry in enumerate(entries):
         try:
@@ -54,6 +58,9 @@ def entry_for(entries, d):
         except (KeyError, TypeError, ValueError):  # the script can write anything there
             continue
         if isinstance(entry.get("only"), float) and abs(d - entry["only"]) >= 0.002:
+            continue
+        case = ISO.match(str(entry.get("text")))
+        if shaft is not None and case and case[0][0].islower() != shaft:
             continue
         inside = holds(limits(entry.get("text"), given), d)
         if inside or abs(given - d) < 0.05:
@@ -68,9 +75,31 @@ def number(entry, d):
     None when the measured size is to be printed."""
     given, text = float(entry["diameter"]), str(entry.get("text"))
     if not ISO.match(text):
-        return None
+        return f"{given:g}" if text.startswith(("+", "-", "±", "\u2212")) else None
     band = limits(text, given)
     return f"{given:g}" if band is None or abs(given - d) <= ROUND or holds(band, d) else None
+
+
+def deviations(given, text):
+    """(smallest, largest) of "±0.05" or "+0.021/0" on this diameter, or None."""
+    text = text.replace("\u2212", "-")
+    if both := re.match(r"±\s*(\d*\.?\d+)", text):
+        return given - float(both[1]), given + float(both[1])
+    pair = re.match(r"([+-]\s*\d*\.?\d+)\s*[/ ]\s*([+-]?\s*\d*\.?\d+)", text)
+    if pair:
+        low, high = sorted(float(one.replace(" ", "")) for one in pair.groups())
+        return given + low, given + high
+    return None
+
+
+def thread_text(entry):
+    """The text of a thread entry, with its `depth` key when the text gives none."""
+    text, depth = str(entry.get("text")), entry.get("depth")
+    found = CALLOUT.match(text)
+    if type(depth) not in (int, float) or not depth > 0 or not found or ABOUT_DEPTH.search(text[found.end():]) \
+            or TIMES.match(text[found.end():]):
+        return text
+    return f"{text}, {depth:g} deep"
 
 
 def read(text):
@@ -87,7 +116,17 @@ def read(text):
         return None
     rest = text[found.end():]
     depth = DEPTH.search(rest)
-    return (size, diameter, pitch, float(depth[1] or depth[2]) if depth else None, bool(re.search(r"(?i)thru|through", rest)),
+    value, unit = (depth[1] or depth[3], depth[2] or depth[4]) if depth else (None, None)
+    if not depth and (times := TIMES.match(rest)):
+        value, unit = times[1], times[2]
+    if value is not None:
+        inch = unit and unit.lower() != "mm" or not unit and "/" in value
+        # a bare small number beside an inch thread can be either: it is not guessed
+        if not inch and not unit and not size.startswith("M") and float(value) < 3:
+            value = None
+        else:
+            value = sum(float(Fraction(part)) for part in re.split(r"[ -]", value)) * (25.4 if inch else 1)
+    return (size, diameter, pitch, value, bool(re.search(r"(?i)thru|through", rest)),
             bool(ABOUT_DEPTH.search(rest) or re.search(r"[x×]\s*\d", rest)))
 
 
@@ -123,6 +162,9 @@ def thread_gaps(kind, d, long, text, notes):
         return
     size, diameter, pitch, depth, thru, says = known
     what = "shaft" if kind == "shaft" else "hole"
+    rest = text[CALLOUT.match(text).end():]
+    if depth is None and re.search(r"(?i)deep|depth|↧", rest) and not re.search(r"(?i)full|thr(u|ough)", rest):
+        yield "unread", f'The depth in "{text}" was not read, so it was not compared with its hole.'
     low, high = (diameter - 0.7 * pitch, diameter + 0.05) if kind == "shaft" else (diameter - 1.0825 * pitch, diameter - 0.35 * pitch)
     if not low - 0.05 <= d <= high:
         yield "thread", f'"{text}" does not fit its {short(d)} mm {what}. That thread needs {low:.2f} to {high:.2f} mm.'
@@ -150,6 +192,8 @@ def fit_gaps(d, entry):
     """(rule, text) of one diameter under a class of the designer."""
     given, text = float(entry["diameter"]), str(entry.get("text"))
     if not ISO.match(text):
+        if abs(given - d) > ROUND and not holds(deviations(given, text), d):
+            yield "unread", f'"{given:g} {text}" was not compared with the {round(d, 3):g} mm of the model.'
         return
     written, meant = f"{given:g} {text}", nominal(given, text)
     if meant is not None:
@@ -185,7 +229,7 @@ def part_gaps(item, sheets, tapped):
     mine = sorted({(hole, d, pitch) for ref, hole, d, pitch in tapped if ref in refs})
     for kind, d, long, thread, fit in first.get("met") or []:
         if thread is not None:
-            yield from thread_gaps(kind, d, long, str(drawing["threads"][thread].get("text")), notes)
+            yield from thread_gaps(kind, d, long, thread_text(drawing["threads"][thread]), notes)
         if fit is not None:
             yield from fit_gaps(d, drawing["fits"][fit])
         if printed or kind == "shaft" or thread is not None:
