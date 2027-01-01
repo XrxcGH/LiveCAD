@@ -266,6 +266,15 @@ class Sizes(Case):
         self.assertEqual([one["ok"] for one in found], [None, None])
         self.assertIn("Bend~2 in its pose is one joint of the whole model, and 2 parts have this requirement.", found[1]["text"])
 
+    def test_a_numbered_joint_leaves_the_others_to_the_closest(self):
+        def arm(y):
+            finger = hinge(part(box(100, y, -5, 20, 10, 10), "Finger"), b.Axis((100, y, 0), (0, -1, 0)), "Finger")
+            return hinge(group("Arm", part(box(0, y - 20, -5, 100, 10, 10), "Bar"), finger), b.Axis((0, y, 0), (0, -1, 0)), "Shoulder")
+
+        right = require(arm(200), "Height", size=(None, None, 50), pose={"Shoulder": 90, "Finger~2": 30})
+        [found] = self.save(arm(0), right)["requirements"]
+        self.assertEqual((found["ok"], found["pose"]), (False, {"Shoulder~2": 90, "Finger~2": 30}), found["text"])
+
     def test_the_pose_does_not_stay(self):
         def arm():
             return hinge(part(box(0, -5, -5, 100, 10, 10), "Arm"), b.Axis((0, 0, 0), (0, -1, 0)), "Shoulder")

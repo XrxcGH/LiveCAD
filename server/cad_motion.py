@@ -97,7 +97,9 @@ def joints_of(nodes, required=()):
         if pose := one.get("pose"):
             means = {name: closest(found, name, one["ref"]) for name in pose}
             one["numbered"] = next((name for name, j in means.items() if j and name != j["given"]), None)
-            one["at"] = pose if one["numbered"] else {j["name"] if (j := means[name]) else name: value for name, value in pose.items()}
+            # each name by itself; one with a number is its own joint, and comes last so that it wins over a plain one
+            numbered = lambda name: bool(means[name]) and name != means[name]["given"]
+            one["at"] = {j["name"] if (j := means[name]) else name: pose[name] for name in sorted(pose, key=numbered)}
     by_name = {j["name"]: j for j in found}
     for j in found:
         for what, step in (("carried by", lambda k: k["on"]), ("following", lambda k: k["follows"] and k["follows"][0])):
