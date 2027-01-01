@@ -987,6 +987,17 @@ def said_for_a_build(page, api, load, folder, errors):
 
 
 
+def a_film_with_motion_lasts_as_long_as_asked(page, api, load, folder, errors):
+    """`seconds` is the whole film, the machine running at its end included."""
+    opened(page, api, load, folder, "swung.py", MACHINE)
+    got = page.evaluate("""async () => {
+        const [{ layOut }, { loadHistory }] = await Promise.all(['/static/film.js', '/static/playback.js'].map(m => import(m)));
+        const film = await layOut(await loadHistory(), { seconds: 30, motion: true });
+        return [film.seconds, film.run.seconds];
+    }""")
+    assert got[1] > 0 and abs(got[0] - 30) < 1e-6, f"a film of 30 s with motion: {got}"
+
+
 def film_of_an_encoder_that_fails_or_stalls(page, api, load, folder, errors):
     """A film whose encoder fails while a build loads gives its reason, and one whose encoder stalls can be canceled."""
     opened(page, api, load, folder, "filmed.py", window_text())
@@ -1532,7 +1543,7 @@ def check(ready, model):
                 reset_under_a_finding, escape_after_a_build, colors_after_a_reload, worst_position_under_a_simulation,
                 a_joint_played_under_a_finding, the_camera_when_a_finding_goes_out)),
             "others": lambda: faults(page, api, load, model.parent, errors, (
-                live_after_an_older_build, section_of_another_model, said_for_a_build,
+                live_after_an_older_build, section_of_another_model, said_for_a_build, a_film_with_motion_lasts_as_long_as_asked,
                 film_of_an_encoder_that_fails_or_stalls,
                 a_tab_shown_all_while_an_older_build_is_looked_at,
                 escape_after_a_build_that_takes_a_part_and_lowers_a_limit,

@@ -543,7 +543,7 @@ export const register: Register = on => {
         properties: {
           model,
           path: { type: 'string', description: 'Ends in .mp4' },
-          seconds: { type: 'number', description: 'Length of a timelapse, up to 3600, 30 by default' },
+          seconds: { type: 'number', description: 'Length of a timelapse, motion included, up to 3600, 30 by default. A long motion makes a short film longer.' },
           speed: { type: 'number', description: 'Instead of seconds: 1 is real time, 60 is a minute in a second' },
           gap: { type: ['number', 'null'], description: 'Longest wait between two events, in seconds of film, up to 3600, 2 by default. null keeps the real waits.' },
           from: { type: 'number', description: 'First build' },

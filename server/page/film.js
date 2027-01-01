@@ -115,8 +115,11 @@ export async function layOut(history, options) {
   timeline.own = refs.modelName(model.parts) ?? nameOf(stem(build));
   const { simulation } = app.state;
   if (options.motion === 'simulation' && !(simulation?.build === build.id && simulation.summary)) throw new Error('the simulation is of another build');
-  return withRun(timeline, options.motion === 'simulation' ? await simulated(model, simulation)
-    : options.motion ? runOf(model, options.motion) : null);
+  const run = options.motion === 'simulation' ? await simulated(model, simulation) : options.motion ? runOf(model, options.motion) : null;
+  if (!run || options.speed > 0) return withRun(timeline, run);
+  // `seconds` is the whole film: the history gets what the motion leaves, and no less than a fifth
+  const whole = options.seconds > 0 ? options.seconds : 30;
+  return withRun(Object.assign(makeTimeline(history, { ...options, seconds: Math.max(whole - run.seconds - 1, whole / 5) }), { own: timeline.own }), run);
 }
 export const withRun = (timeline, run) => run ? Object.assign(timeline, { run, built: timeline.seconds, seconds: timeline.seconds + run.seconds + 1, hold: 1 }) : timeline;
 
