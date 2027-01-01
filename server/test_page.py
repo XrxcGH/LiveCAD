@@ -1532,12 +1532,19 @@ def being_made(page, api, load, base, folder, errors):
     assert not errors, errors
 
 
-# "Sub-assemblies" gives each its own color. A screw stays metal, and a color that the script chose stays.
+# "Sub-assemblies" gives each its own color. A screw or another bought part stays as it is, whatever a made part is
+# called, and a color that the script chose stays. A build of 0.6.0 holds the old grays, which nobody chose.
 COLORED = """async () => {
   const { resolve, groupsFor } = await import('/static/looks.js');
-  const parts = ['m/drive/shaft', 'm/frame/plate', 'm/frame/Socket Head Cap Screw ISO 4762', 'm/frame/red']
-    .map(ref => ({ ref, info: { ref, label: ref.split('/').at(-1), color: ref.endsWith('red') ? '#ff0000' : null } }));
-  return ['materials', 'assemblies'].map(by => parts.map(p => resolve(p.info, {}, new Map(), groupsFor(by, { parts })).color));
+  const alu = { material: 'alu_g6061_t6' }, made = { process: 'mill', painted: false };
+  const parts = Object.entries({
+    'drive/shaft': {}, 'frame/plate': {}, 'frame/Socket Head Cap Screw ISO 4762': {}, 'frame/red': { color: '#ff0000' },
+    'frame/saved by 0.6.0': { ...alu, color: '#a9aeb5' }, 'frame/built now': { ...alu, ...made, color: '#123456' },
+    'frame/Bearing Block': made, 'frame/Lead Screw Mount': made, 'frame/Motor': { process: 'bought' }, 'frame/Lead': { catalog: true },
+  }).map(([path, info]) => ({ ref: `m/${path}`, info: { ref: `m/${path}`, label: path.split('/')[1], color: null, ...info } }));
+  const materials = new Map([['alu_g6061_t6', { color: '#d4d7db' }]]);
+  return ['materials', 'assemblies'].map(by => Object.fromEntries(parts.map(p =>
+    [p.info.label, resolve(p.info, {}, materials, groupsFor(by, { parts })).color])));
 }"""
 
 
@@ -1549,8 +1556,12 @@ def basics(page, api, load, picture, model):
     assert page.locator("#tree .part").count() >= 3, "the tree lacks parts"
     readable(page)
     plain, grouped = page.evaluate(COLORED)
-    assert grouped[0] != grouped[1] and grouped[:2] != plain[:2], ("no color of its own", plain, grouped)
-    assert plain[2:] == grouped[2:] == ["#2c2e33", "#ff0000"], ("a screw or a chosen color changed", plain, grouped)
+    stays = ["Socket Head Cap Screw ISO 4762", "red", "Motor", "Lead"]
+    assert grouped["shaft"] != grouped["plate"] != plain["plate"], ("no color of its own", plain, grouped)
+    assert [grouped[n] for n in stays] == [plain[n] for n in stays], ("a bought part or a chosen color changed", plain, grouped)
+    assert plain["Socket Head Cap Screw ISO 4762"] == "#2c2e33" and plain["red"] == "#ff0000", plain
+    assert plain["saved by 0.6.0"] == plain["built now"] == "#d4d7db", ("an old gray counts as chosen", plain)
+    assert {grouped[n] for n in ("saved by 0.6.0", "built now", "Bearing Block", "Lead Screw Mount")} == {grouped["plate"]}, grouped
 
     run_tool(page, "Properties panel")
     box = page.locator("#gl").bounding_box()

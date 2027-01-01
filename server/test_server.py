@@ -793,6 +793,13 @@ result = Box(1, 1, 1)
     def test_6b_look_mass_and_materials(self):
         script = ("from build123d import *\nbox = Box(20, 20, 10)\n{turn}"
                   "peg = Pos({x}, 0, 0) * Box(10, 10, 10)\npeg.material = 'aluminum'\n")
+        # The build says whether the script chose a color, and which parts are a library's.
+        said = self.parts(self.open("painted.py", "from build123d import *\nfrom bd_warehouse.fastener import SocketHeadCapScrew\n"
+                                    "lid = Box(5, 5, 5)\nlid.material, lid.color = 'aluminum', Color('red')\n"
+                                    "pin = Pos(20) * Box(5, 5, 5)\npin.material = 'aluminum'\n"
+                                    "screw = Pos(40) * SocketHeadCapScrew('M5-0.8', 12, 'iso4762', simple=True)\nscrew.label = 'screw'\n"))
+        self.assertEqual([(said[n]["painted"], "catalog" in said[n]) for n in ("lid", "pin")], [(True, False), (False, False)])
+        self.assertTrue(said["screw"]["catalog"])
         state = self.open("look.py", script.format(turn="", x=40))
         build = state["build"]
         parts = self.parts(state)
@@ -810,7 +817,7 @@ result = Box(1, 1, 1)
         colors = {m["name"]: m["color"] for m in catalog}
         self.assertEqual([colors[n] for n in ("mildsteel_g1018_cold_drawn", "gold_pure", "silver_pure", "hardwood_oak",
                                               "engineeredwood_mdf", "hardwood_beech")],
-                         ["#4e586a", "#f2cc6c", "#eeeeec", "#b8925f", "#b29370", "#c79e73"])
+                         ["#565a61", "#f2cc6c", "#eeeeec", "#b8925f", "#b29370", "#c79e73"])
         petg = next(m for m in catalog if m["name"] == "petg_generic")
         self.assertEqual((petg["group"], petg["density"]), ("plastics", 1.27))
         for refs, values in ((["box"], {"material": "unobtainium"}), (["box"], {"density": 0}),

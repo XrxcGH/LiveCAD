@@ -356,6 +356,13 @@ def parts_of(roots):
                 extra.pop("order", None)  # what comes in one piece is ordered as one
                 if sold:
                     extra["order"] = sold
+            # for the window: whether the script chose the color (else it is the material's, which the window knows
+            # better), and whether the part is out of a library of bought parts
+            own_material = shape.material
+            extra["painted"] = color is not None and not (own_material is not None and own_material.pbr and not own_material.finish
+                                                          and not own_material.color and stands_in(color, own_material))
+            if type(shape).__module__ in CATALOG:
+                extra["catalog"] = True
             if carrier is not None:
                 extra["joint"] = carrier
             if counts:
