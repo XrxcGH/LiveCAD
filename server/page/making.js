@@ -45,9 +45,9 @@ export function finishMaking(keep) {
 // The build before this one was still playing: what it had not shown goes on with the next, with its time and as far
 // as it came. Answers { parts: ref -> that, camera: where the view was before it moved in, or null }.
 export function carryMaking() {
-  const me = queue, parts = new Map(), now = performance.now();
+  const me = queue, parts = new Map();
   for (const item of me?.items ?? []) {
-    const done = item.began === undefined ? item.from ?? 0 : (now - item.began) / 1000 * item.rate;
+    const done = item.at ?? item.from ?? 0; // as far as it was seen to come, not as far as the clock says
     for (const part of item.parts) {
       if (me.held.has(part.ref)) parts.set(part.ref, { old: item.old.get(part.ref) ?? null, mesh: part.mesh.hash, deadline: item.deadline, last: item.last, born: item.born, states: item.states ?? undefined, done }); // not found yet: asked again
     }
@@ -75,23 +75,24 @@ const draw = (me, shown) => app.viewer.stage(shown.filter(i => !app.view.hidden.
 // Faces of a changed part that the shape before did not have.
 const newFaces = (part, old) => newFacesOf(part.mesh, old.mesh).map(i => `${part.ref}#face${i + 1}`);
 
-// One item per made shape, with its copies; bought parts come with the nearest of them.
-function itemsOf(parts, old) {
+// One item per made shape, with its copies; bought parts come with the nearest of them. Parts that were carried over
+// from the build before have items of their own: a new one does not start where they are.
+function itemsOf(parts, old, carried) {
   const items = new Map(), loose = [];
   for (const part of parts) {
     if (!made(part)) { loose.push(part); continue; }
-    const before = old.get(part.ref), key = `${part.mesh.hash} ${before?.mesh.hash}`;
+    const before = old.get(part.ref), key = `${part.mesh.hash} ${before?.mesh.hash} ${carried.has(part.ref)}`;
     if (!items.has(key)) items.set(key, { lead: part, parts: [] });
     items.get(key).parts.push(part);
   }
   const list = [...items.values()];
-  if (!list.length && loose.length) list.push({ lead: loose[0], parts: [] });
   for (const part of loose) {
     let best = null, least = Infinity;
     for (const item of list) {
       const far = item.lead.bbox.distanceToPoint(part.center);
-      if (far < least) [best, least] = [item, far];
+      if (far < least && carried.has(item.lead.ref) === carried.has(part.ref)) [best, least] = [item, far];
     }
+    if (!best) list.push(best = { lead: part, parts: [] });
     best.parts.push(part);
   }
   return list.map(item => ({ ...item, old: new Map(item.parts.flatMap(p => old.get(p.ref) ? [[p.ref, old.get(p.ref)]] : [])) }));
@@ -110,7 +111,7 @@ export function startMaking(model, before, change, left) {
     if (left.camera) app.animate(left.camera, null, 400);
     return false;
   }
-  const items = itemsOf(parts, old), at = performance.now();
+  const items = itemsOf(parts, old, left.parts), at = performance.now();
   for (const item of items) {
     // A carried part keeps its first deadline, and its progress while its shape is the same.
     item.deadline = Math.min(at + BEHIND * 1000, ...item.parts.flatMap(p => left.parts.get(p.ref)?.deadline ?? []));
@@ -161,7 +162,7 @@ function searching(me, mesh) {
 function prepare(me, item) {
   if (item.states !== undefined) return true;
   const part = item.lead, mesh = part.mesh.hash, was = item.old.get(part.ref);
-  const none = () => { item.states = null; };
+  const none = () => { if (item.states === undefined) item.states = null; };
   if (!made(part) || was?.mesh.hash === mesh) return none(), true;
   if (searching(me, mesh)) return false;
   // Also a part of an earlier build may have them.
@@ -169,6 +170,7 @@ function prepare(me, item) {
     item.asked = true;
     stepsFor(me, mesh).then(steps => tracksOf([part], steps)).then(([track]) => {
       // An answer from before a save ended the search is not the last word.
+      if (item.states !== undefined) return; // it was given up, and glides: an answer this late does not restart it
       if (!track) return searching(me, mesh) ? item.asked = false : none();
       const states = statesSince(track.states, part, was);
       item.states = states && states.length > 1 ? states : null;
@@ -215,9 +217,10 @@ function scene(me, item, s, whole, still) {
       // The old shape stays until the new one takes its place.
       if (s < whole / 2) add(before, before.mesh, AS_BUILT);
       else add(part, part.mesh, AS_BUILT);
-    } else if (!still && (part.mesh === lead.mesh && item.states ? s > whole - GLIDE : true)) {
-      // Copies and bought parts come in as the part that they belong to is finished.
-      const long = Math.min(GLIDE, whole);
+    } else if (!still) {
+      // Copies and bought parts come in as the part that they belong to is finished, for as long as one glide takes
+      // however fast that part is made.
+      const long = Math.min(GLIDE * item.rate, whole);
       if (!item.states || s > whole - long) add(part, part.mesh, gliding(part, model, Math.max(0, Math.min(1, (s - whole + long) / long))));
     }
     // A copy that waits for the end of its part does not go away again.
@@ -282,9 +285,6 @@ function step(now) {
       if (now < item.last) item.deadline = Math.max(item.deadline, Math.min(item.last, now + 3000));
       else [item.states, item.deadline] = [null, now + 3000];
     }
-    // A safety only: what has had its turn and is past its time shows at once. The others that play with it go on.
-    const over = item => item?.began !== undefined && item.deadline < now;
-    for (; over(me.items[me.at]); me.at++, me.size = Math.max(0, me.size - 1)) me.held = without(me.held, me.items[me.at].parts);
     const rest = me.items.slice(me.at);
     if (!rest.length) return finishMaking();
     me.next = requestAnimationFrame(step);
@@ -303,7 +303,8 @@ function step(now) {
     let open = null, more = -1, phase = '';
     for (const item of batch) {
       if (item.done) continue;
-      const s = (now - item.began) / 1000 * item.rate, { whole } = item, was = item.old.get(item.lead.ref);
+      // No frame goes further than half a glide: however long the page was busy, every part is seen to move.
+      const s = Math.min((now - item.began) / 1000 * item.rate, (item.at ?? item.from ?? 0) + GLIDE / 2 * item.rate), { whole } = item, was = item.old.get(item.lead.ref);
       // A changed part lights up where it changed as the new shape takes over.
       const swapped = !item.states && was && s >= whole / 2 && me.held.has(item.lead.ref);
       if (s >= whole || swapped) {
@@ -315,6 +316,7 @@ function step(now) {
         item.done = true;
         continue;
       }
+      item.at = s;
       const seen = scene(me, item, s, whole, still);
       shown.push(...seen.shown);
       more++;

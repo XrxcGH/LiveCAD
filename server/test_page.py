@@ -1825,6 +1825,17 @@ def slow(page, api, load, base, folder, errors):
     page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
     wait_until(page, "window.app")
     over()
+    # The page is busy for longer than the making had, just as parts begin to be made: its copies still move.
+    page.evaluate(WATCH)
+    page.evaluate("""() => { const look = () => { if (!app.viewer.staged()?.items.some(i => !i.quiet)) return requestAnimationFrame(look);
+      const t = performance.now(); while (performance.now() - t < 13000); }; look(); }""")
+    copies = "".join(f"c{i} = Pos({i * 30}, -60, 0) * (Box(20, 20, 6) - Cylinder(4, 6))\nc{i}.label = 'c{i}'\n" for i in range(5))
+    model.write_text("from build123d import *\n" + part(0) + copies + "show(p0, c0, c1, c2, c3, c4)\n", "utf-8")
+    assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+    over()
+    check([f"c{i}" for i in range(5)], "a busy page")
+    save(1)
+    over()
     # One new part whose search takes seconds, a second save at once, and that build takes 40 s.
     big = "import gears\nbig = Pos(200, 0, 0) * gears.spur(2, 150, 10, bore=20, keyway=(6, 2.8))\nbig.label = 'big'\n"
     page.evaluate(WATCH)
