@@ -6,6 +6,7 @@ What changed for you in each version.
 
 ### New
 
+- **Says when a newer version is out.** The CAD panel has one line for it, with a button or the commands to update. It asks GitHub at most once a day, and an option turns it off.
 - **Watch parts being made.** After each build, every new or changed part is made in front of you: the outline of its sketch, the blank it grows to, and then its features, one part after another. It is a playback of the operations that ran, a few seconds later, and never more than about 10 seconds behind. A click or Escape shows everything at once, and "Show parts being made" in the menu turns it off. Right-click a part and choose "Show how it was made" to see it again, or end a video with it; for that the script runs once more. A part that a `@kept` function made earlier was not made again: a plate or another prism still shows its outline and holes, and any other such part glides in. For a plate drawn as a sketch, the order is worked out from its shape and is not the script's.
 - **Drag a part that moves.** A part on a hinge or a slide follows the mouse in the view, stops at its limits, and takes along what hangs on it. Escape puts it back. A hinge without limits turns as far as you like. The right-click menu has "Turn or slide…" for the same by slider and number.
 - **Cut where you point.** The section goes through the face, edge, or part that is selected, and through the center of a hole. While the Section dialog is open, an arrow in the view pulls the cut.

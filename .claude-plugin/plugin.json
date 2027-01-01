@@ -6,5 +6,13 @@
   "repository": "https://github.com/XrxcGH/LiveCAD",
   "license": "Apache-2.0",
   "keywords": ["cad", "3d", "build123d", "step", "viewer"],
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "updateNotice": {
+      "type": "boolean",
+      "title": "Say when a newer version is out",
+      "description": "Asks GitHub for the latest Live CAD release, at most once a day, and sends nothing about you.",
+      "default": true
+    }
+  }
 }
