@@ -798,6 +798,8 @@ def window_faults(page, api, load, folder, errors):
         page.set_viewport_size({"width": 850, "height": 1290})
         fault(page, api, load, folder, errors)
     page.set_viewport_size({"width": 850, "height": 1290})
+    if page.locator("#dock").is_visible():  # which the window would open again
+        page.locator("#dockClose").click()
 
 # A film made with an encoder that fails after its first picture, as one does while the next build loads, or that takes
 # pictures and never finishes one. What the film then says.

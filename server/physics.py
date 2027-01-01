@@ -581,6 +581,7 @@ def simulate(machine, control, seconds, last, keep):
                     raise ValueError(f"control gives {name} a duty that is not a number.")
         mujoco.mj_fullM(model, state, inertia)
         applied, before = np.zeros(len(motored)), np.zeros(len(motored))
+        held_back = np.zeros(len(motored), bool)
         for n, name in enumerate(motored):
             motor, k = script.motors[name], names.index(name)
             position, rate = state.qpos[qadr[k]], state.qvel[dofs[k]]
@@ -613,6 +614,9 @@ def simulate(machine, control, seconds, last, keep):
                 u = max(-1.0, min(1.0, (effort + motor.slope * rate) / motor.stall))
             raw = u * motor.stall - motor.slope * rate  # the motor's straight line, never more than stall or its limit
             state.qfrc_applied[dofs[k]] = applied[n] = max(-motor.top, min(motor.top, raw))
+            if motor.top < motor.stall:  # at its current limit the torque does not fall with speed, so no back EMF then
+                held_back[n] = abs(raw) >= motor.top
+                model.dof_armature[dofs[k]] = motor.armature + (0 if held_back[n] else step * motor.slope)
             before[n] = rate
         state.xfrc_applied[:] = 0
         for body, local, push, start, end in pushes:
@@ -650,7 +654,7 @@ def simulate(machine, control, seconds, last, keep):
         for n, name in enumerate(motored):
             k = names.index(name)
             motor = script.motors[name]
-            got = applied[n] - motor.slope * (state.qvel[dofs[k]] - before[n])  # with the speed it ended at
+            got = applied[n] - (0 if held_back[n] else motor.slope * (state.qvel[dofs[k]] - before[n]))  # with its end speed
             torque[i + 1, n] = max(-motor.top, min(motor.top, got))
         if names:
             mujoco.mj_rnePostConstraint(model, state)
