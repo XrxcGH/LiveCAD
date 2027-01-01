@@ -309,11 +309,12 @@ async function open($: EngineInterface, path: string, wait: number): Promise<str
   const [key, file] = [keyOf(path), absolute(path)]
   if (!(await $.fs.exists(file))) throw new Error(`There is no file ${file}`)
   await patch($, key, { path: file })
-  await update($, current, () => key)
-  await update($, last, () => file, { lasts: 'transcript' })
   // shortcut: a server lives until the session ends, close it when dozens of open models take too much memory
   for (const other of running.keys()) if (other !== key) void call($, other, 'rest', {}).catch(() => undefined)
   await call($, key, 'open', { path: file, wait: 0 })
+  // Only now: a file that the server refuses takes neither the next question nor the button for the model opened last.
+  await update($, current, () => key)
+  await update($, last, () => file, { lasts: 'transcript' })
   const isShown = await showPage($, key) // before the build ends, so that the person sees it progress
   const state = await keep($, key, await call($, key, `state?wait=${wait}`))
   if (isShown) return describe({ ...state, pages: 1 })

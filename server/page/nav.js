@@ -90,11 +90,12 @@ export function createNav(canvas, viewer, { preset, camera, setCamera, hover, cl
     zoomAt(Math.exp(Math.max(-100, Math.min(100, delta)) * 0.002), at(e));
   }, { passive: false });
 
-  // A part in the hand goes back to where it was, and the drag is over. False when none is.
+  // A part in the hand, also one that has not moved yet, goes back to where it was, and the drag is over. False when none is.
   function putBack() {
-    if (!drag?.moved || !drag.action?.back) return false;
+    if (!drag?.action?.back) return false;
     drag.action.back();
     drag.action = null;
+    drag.moved = true; // letting go is not a click
     return true;
   }
 

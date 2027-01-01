@@ -186,12 +186,13 @@ function relight(entry) {
   app.update(changes);
 }
 
-// Before keys.js, so that Escape first puts the view back.
+// Before keys.js, so that Escape first puts the view back. A note to place and a part in the hand come before that.
 document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape' || !(lit || app.view.stress) || !$('menu').hidden || !$('dialog').hidden
+  if (e.key !== 'Escape' || !(lit || app.view.stress) || app.placing || !$('menu').hidden || !$('dialog').hidden
     || e.target.closest?.('input[type=search], #dockBody input, #finder')) return;
   e.preventDefault();
   e.stopImmediatePropagation();
+  if (app.nav.putBack()) return;
   release();
   redraw?.();
 }, true);
