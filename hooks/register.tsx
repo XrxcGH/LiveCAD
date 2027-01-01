@@ -134,7 +134,7 @@ function describe(s: CadState): string {
 }
 
 // What a simulation gave: each joint in a line, the forces in the axes of the model as built.
-function describeSimulation({ build, seconds, running, done, output, summary }: Simulation): string {
+function describeSimulation({ build, seconds, running, done, output, summary, name }: Simulation): string {
   if (running || !summary) return `Still running, ${Math.round(done * 100)}% done. \`inspect\` tells when it is over.`
   const loads = ([values, t]: [number[], number]) => `(${values.map(round).join(', ')}) at ${round(t)} s`
   const joints = Object.entries(summary.joints).map(([name, joint]) => [
@@ -149,6 +149,7 @@ function describeSimulation({ build, seconds, running, done, output, summary }: 
     ...joints,
     ...(summary.contacts ?? []).map(({ a, b, force, t }) => `- ${short(a)} and ${short(b)} press with at most ${round(force)} N, at ${round(t)} s`),
     ...Object.entries(summary.loose ?? {}).map(([ref, one]) => `- ${short(ref)} ends at ${at(one.at)}${one.moving ? ', STILL MOVING' : ', at rest'}`),
+    ...(name ? [`Loads kept as "${name}" for from_run.`] : []),
     ...(summary.notes ?? []),
     ...(output.trim() ? [output.trim()] : []),
   ].join('\n')
@@ -416,7 +417,7 @@ export const register: Register = on => {
         'Take motor data from its data sheet. Answers with the end, speed, motor load, and forces of each joint, for `strength` studies and motor choice.',
       inputSchema: {
         type: 'object',
-        properties: { model, code: { type: 'string' }, seconds: { type: 'number', description: 'Up to 120, 3 by default' } },
+        properties: { model, code: { type: 'string' }, seconds: { type: 'number', description: 'Up to 120, 3 by default' }, name: { type: 'string', description: 'Keeps the loads for `strength.from_run`, such as "Lift"' } },
         required: ['code'],
       },
       runsCode: true,
@@ -655,7 +656,7 @@ export const register: Register = on => {
   on('tool.run', { tool: 'mcp__live-cad__simulate' }, async ($, e) => {
     const key = await pick($, e.model)
     const { older } = await settled($, key)
-    const { simulation } = await keep($, key, await call($, key, 'simulate', { code: e.code, seconds: Number(e.seconds ?? 3), wait: 570 }))
+    const { simulation } = await keep($, key, await call($, key, 'simulate', { code: e.code, seconds: Number(e.seconds ?? 3), ...(e.name ? { name: e.name } : {}), wait: 570 }))
     if (!simulation || simulation.error) return { deny: older + [simulation?.output.trim(), simulation?.error ?? 'The simulation did not start.'].filter(Boolean).join('\n') }
     return { result: older + describeSimulation(simulation) }
   }).catch(refuse)

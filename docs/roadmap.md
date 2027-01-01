@@ -57,4 +57,4 @@ It covers only the loads you give it. Fatigue, impact, and vibration need a marg
 - Physics with MuJoCo: motors with their real torque and speed, gears, friction, loads, gravity, contact, and loose parts. Each run plays in the window and can end a film (built).
 - Your own control code driving the motors in the simulation (built).
 - Vibration and heat. The strength study already gives the lowest natural frequency, not the response to shaking.
-- Loads from a simulation, used in a stress study or for lightening. Claude does that by hand for now.
+- Loads from a simulation in a stress study, taken by the name of the run (built). For lightening, Claude still copies them by hand.

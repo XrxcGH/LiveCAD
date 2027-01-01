@@ -32,6 +32,28 @@ strength.study(arm, ends[0], [strength.force(ends[-1], (0, 0, -100))])
 result = Compound(label="CHK-100 Check", children=[plate, post, far, arm])
 '''
 
+# An upper arm that carries a forearm of the same length, in a group with a place of its own. Friction holds both level.
+ARM = '''
+from build123d import *
+from motion import hinge
+from strength import from_run, study
+
+END = (Align.MIN, Align.CENTER, Align.CENTER)
+fore = Pos(100, 0, 0) * Box(100, 10, {thick}, align=END)
+arm = Box(100, 10, 10, align=END)
+fore.label, arm.label = "Fore", "Arm"
+fore.material = arm.material = "alu_g6061_t6"
+hinge(fore, Axis((100, 0, 0), (0, 1, 0)), "Elbow")
+half = Pos(0, 0, 30) * Compound(label="Half", children=[arm, fore])
+arm, fore = half.children
+hinge(half, Axis((0, 0, 30), (0, 1, 0)), "Shoulder")
+ends = arm.faces().sort_by(Axis.X)
+{study}
+result = Compound(label="M", children=[half])
+'''
+STUDY = 'study(arm, ends[0], from_run("Lift", "Shoulder", {"Elbow": ends[-1]}))'
+HELD = 'friction("Shoulder", 5)\nfriction("Elbow", 5)\nload("M/Half/Fore", 1)'
+
 
 class Tests(unittest.TestCase):
     def test_what_a_check_finds_and_what_it_exports(self):
@@ -134,6 +156,66 @@ class Tests(unittest.TestCase):
             server.ok("/api/rebuild", {"wait": 600})
             checks = server.ok("/api/check", {"wait": 600})["checks"]
             self.assertEqual({f["rule"] for m in checks["making"] for f in m["findings"]}, {"thickness"})
+
+    def test_a_study_takes_its_loads_from_a_simulation(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            server = Server("--data", str(Path(folder, "data")))
+            self.addCleanup(server.close)
+            file, kept = Path(folder, "arm.py"), Path(folder, "arm.loads.json")
+
+            def saved(thick, study=STUDY):
+                file.write_text(ARM.format(thick=thick, study=study), "utf-8")
+                state = server.ok("/api/open", {"path": str(file), "wait": 600})
+                self.assertEqual(state["build"]["status"], "ok", state["build"]["error"])
+
+            def simulated(**more):
+                run = server.ok("/api/simulate", {"code": HELD, "seconds": 0.5, "wait": 600, **more})["simulation"]
+                self.assertEqual((run["error"], run["name"]), (None, more.get("name")), run)
+
+            def strong():
+                checks = server.ok("/api/check", {"wait": 600})["checks"]
+                self.assertIsNone(checks["error"])
+                [found] = checks["strength"]
+                return found["ok"], found, " ".join(found["notes"])
+
+            saved(10, study="")
+            simulated()
+            self.assertFalse(kept.exists())  # without a name nothing is saved
+            simulated(name="Lift")
+            self.assertEqual(list(json.loads(kept.read_text("utf-8"))), ["Lift"])
+            saved(10)
+            ok, found, notes = strong()
+            self.assertTrue(ok, notes)
+            # Level, by hand: 27 g at 50 mm and 1.027 kg at 150 mm bend the root with 1524 N mm, over 10^3 / 6 mm^3.
+            self.assertAlmostEqual(found["stress"], 9.15, delta=1.3)
+            self.assertNotRegex(notes, "Lift|fixed faces hold|raw peak")  # the fixed faces hold what the joint does
+            # code that is run finds the file of the model too
+            ran = server.ok("/api/run", {"code": "from strength import from_run\nlen(from_run('Lift', 'Shoulder', {}))", "timeout": 120})
+            self.assertEqual((ran["error"], ran["output"]), (None, "1\n"))
+
+            # A heavier forearm, by its material in the window or by its shape, needs a new run.
+            old = r"Elbow moved 0\.027\d* kg in the simulation and moves 0\.054\d* kg now: simulate Lift again\."
+            server.ok("/api/look", {"refs": ["M/Half/Fore"], "density": 5.4})
+            ok, _, notes = strong()
+            self.assertFalse(ok)
+            self.assertRegex(notes, old)
+            server.ok("/api/look", {"refs": ["M/Half/Fore"], "density": None})
+            self.assertTrue(strong()[0])
+            saved(20)
+            ok, _, notes = strong()
+            self.assertFalse(ok)
+            self.assertRegex(notes, old)
+
+            # The new run has other loads than the study, until the script is saved again.
+            simulated(name="Lift")
+            ok, _, notes = strong()
+            self.assertFalse(ok)
+            self.assertIn("Lift was simulated again after this build. Save the script again", notes)
+            saved(20)
+            ok, _, notes = strong()
+            self.assertTrue(ok, notes)
+            server.ok("/api/history/clear", {})
+            self.assertTrue(kept.exists())  # it is the person's, like the script
 
     def test_one_stock_for_plates_with_counterbores(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:

@@ -51,7 +51,7 @@ LIBRARY = os.path.normcase(os.path.dirname(os.path.abspath(__file__))) + os.sep
 INSTALLED = tuple(os.path.normcase(os.path.abspath(p)) + os.sep for p in {sys.prefix, sys.base_prefix})
 CAD = ("build123d", "bd_warehouse", "bd_materials")
 # Names that reach values the key cannot see, or that show a part, which a kept call would not do again.
-HIDDEN = {"globals", "eval", "exec", "__import__", "import_module", "show", "show_object"}
+HIDDEN = {"globals", "eval", "exec", "__import__", "import_module", "show", "show_object", "from_run"}
 ATOMS = (type(None), bool, int, float, complex, str, bytes, range, slice, type(...))
 
 # on sys, because a worker imports this module again for the next build

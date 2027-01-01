@@ -79,7 +79,10 @@ class Routes:
         code, seconds, wait, app = body.get("code"), body.get("seconds", 3), self.seconds(body), self.app
         need(type(code) is str and len(code) <= 200_000, "code must be a string")
         need(number(seconds) and 0 < seconds <= 120, "seconds must be up to 120")
-        run = app.simulate(code, seconds)
+        name = body.get("name")
+        need(name is None or type(name) is str and re.fullmatch(r"[\w-][\w -]{0,59}", name),
+             "name must be 1 to 60 letters, digits, spaces, - or _")
+        run = app.simulate(code, seconds, name)
         state = app.wait(lambda: app.simulation is not run or not run["running"], wait)
         if app.simulation is not run:
             raise Bad("a newer simulation took its place", 409)

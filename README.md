@@ -63,7 +63,7 @@ The mouse works like Onshape at first. Choose Fusion or SolidWorks in the view's
 
 - **Opening a script runs it**, with your permissions, and saving it, or a local module that it imports, runs it again. Open only scripts that you or Claude wrote, or that you have read. STEP and BREP files do not run code.
 - **Claude checks a model by code**: its `run` and `simulate` tools run Python that Claude writes, with your permissions, whatever kind of file is open. Whether Claude Code asks you first depends on your permission mode.
-- What you or Claude set in the window, such as a color or a material, is saved in `NAME.look.json` beside the model.
+- What you or Claude set in the window, such as a color or a material, is saved in `NAME.look.json` beside the model. The loads of a simulation with a name are saved in `NAME.loads.json` there.
 - The window is served on your own computer only (`127.0.0.1`), and each request needs a random key. Nothing is uploaded, and there is no usage tracking.
 - The build history stays on your computer, in the plugin's data folder, up to 1 GB for each model. The finished shapes of its parts are beside it, up to 2 GB, so that an edit does not make them again. **Clear history** in the window deletes both. When two sessions open the same model at the same time, only the first keeps its history.
 - For the report, the plugin keeps a record beside that history. It holds your requests that worked on the model, your answers to Claude's questions, and the pages and files that Claude opened for it. It also holds the time and tokens. **Clear history** deletes it too.

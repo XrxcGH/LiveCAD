@@ -424,6 +424,143 @@ def control(t, joints):
         # the weight is 200 mm from the joint's point when built, and stays so from the point that moves with it
         self.close(np.linalg.norm(found["joints"]["X"]["moment"][0]), 100**3 * PLA * G * 0.2)
 
+    FORE, UPPER = 150 * 20 * 20 * PLA, 200 * 20 * 30 * PLA  # kg
+
+    def loads(self, path, code, seconds=1):
+        job = {"bodies": path, "code": code, "folder": None, "out": os.path.join(os.path.dirname(path), "out.json"),
+               "seconds": seconds, "loads": True}
+        answer = SOLVER.ask(job)
+        self.assertNotIn("error", answer)
+        return answer
+
+    def folded(self):
+        """A forearm folded back over the upper arm, which a level elbow turns out to the side, and the code for it."""
+        back = dict(align=(b.Align.MAX, b.Align.CENTER, b.Align.CENTER))
+        fore = hinge(box("Fore", (150, 20, 20), (200, 0, 30), **back), b.Axis((200, 0, 30), (0, 0, 1)), "Elbow")
+        upper = b.Compound(label="Upper", children=[box("Link", (200, 20, 30), **FROM_X), fore])
+        hinge(upper, b.Axis((0, 0, 0), (0, 1, 0)), "Shoulder")
+        return self.model(upper), "".join(f'motor("{name}", torque=1, speed=6000, ratio=50)\n' for name in
+                                          ("Shoulder", "Elbow")) + 'goal("Elbow", 90)\n'
+
+    def test_loads_of_an_arm_at_rest(self):
+        path, code = self.folded()
+        # a push on the middle of the forearm once it is there, so that the most goes through both joints at rest
+        answer = self.loads(path, code + 'friction("Shoulder", 50)\npush("M/Upper/Fore", (0, 0, -20), start=1)', 1.5)
+        self.assertEqual((answer["standing"], answer["gravity"]), (False, [0, 0, -1]))
+        down, upper = self.FORE * G + 20, self.UPPER * G
+        for name, read in (("Shoulder", ["Shoulder", "Elbow"]), ("Elbow", ["Elbow"])):
+            instant = answer["loads"][name]["moment"]
+            self.assertGreater(instant["t"], 1)
+            np.testing.assert_allclose(instant["pull"], (0, 0, -1), atol=0.01)
+            self.assertEqual(list(instant["joints"]), read)  # a joint, and those that it carries
+        elbow, shoulder = (answer["loads"]["Shoulder"]["moment"]["joints"][n] for n in ("Elbow", "Shoulder"))
+        self.assertAlmostEqual(elbow["value"], 90, delta=0.2)
+        for value, by_hand, size in (
+                (elbow["force"], (0, 0, down), down),  # what holds the forearm up
+                (elbow["moment"], (0, 0.075 * down, 0), 0.075 * down),  # its middle is at x = -75 in its own axes
+                (shoulder["force"], (0, 0, down + upper), down),
+                (shoulder["moment"], (-0.075 * down, -0.2 * down - 0.1 * upper, 0), 0.2 * down)):
+            np.testing.assert_allclose(value, by_hand, atol=0.01 * size)
+        # seen from the upper arm the forearm hangs over its side, at y = -75, and pulls that side down
+        turn = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
+        np.testing.assert_allclose(-turn @ elbow["moment"], np.cross((0, -0.075, 0), (0, 0, -down)), atol=0.001 * down)
+
+    def test_the_pull_on_an_arm_that_is_held_up(self):
+        code = ('motor("Shoulder", torque=1, speed=6000, ratio=50)\nfriction("Shoulder", 10)\ngoal("Shoulder", -60)\n'
+                'push("M/Arm", (0, 0, -20), start=2)')  # so the most goes through it once it is there
+        instant = self.loads(self.model(self.arm()), code, 2.5)["loads"]["Shoulder"]["force"]
+        self.assertGreater(instant["t"], 2)
+        # its tip points up by 60 degrees, so most of its weight pulls back along it
+        np.testing.assert_allclose(instant["pull"], (-math.sqrt(3) / 2, 0, -0.5), atol=0.01)
+        np.testing.assert_allclose(instant["center"], (100, 0, 0), atol=1e-3)
+
+    def test_a_steady_push_on_a_wheel_that_spins_fast(self):
+        drum = hinge(part(b.Rot(90, 0, 0) * b.Cylinder(50, 100), "Drum"), b.Axis((0, 0, 0), (0, 1, 0)), "Spin")
+        code = ('motor("Spin", torque=5, speed=9000)\npush("M/Drum", (0, 0, -50), start=2)\n'
+                'def control(t, joints): return {"Spin": 1}')  # a turn and a half in 10 ms, once it is at speed
+        down = math.pi * 50**2 * 100 * PLA * G + 50
+        instant = self.loads(self.model(drum), code, 2.5)["loads"]["Spin"]["force"]
+        self.assertGreater(instant["t"], 1.99)
+        np.testing.assert_allclose(instant["turning"], (0, 9000 * math.pi / 30, 0), atol=10)
+        spin = instant["joints"]["Spin"]
+        self.assertLessEqual(abs(spin["value"]), 180)
+        angle = math.radians(spin["value"])
+        turn = np.array([[math.cos(angle), 0, math.sin(angle)], [0, 1, 0], [-math.sin(angle), 0, math.cos(angle)]])
+        np.testing.assert_allclose(turn @ spin["force"], (0, 0, down), atol=0.01 * down)
+        self.close(instant["raw"], 1)
+
+    def test_what_a_belt_gives_is_not_passed_on(self):
+        fore = hinge(box("Fore", (150, 20, 20), (200, 0, 30), align=(b.Align.MAX, b.Align.CENTER, b.Align.CENTER)),
+                     b.Axis((200, 0, 30), (0, 1, 0)), "Elbow", follows=("Shoulder", -1))  # kept level from the frame
+        upper = b.Compound(label="Upper", children=[box("Link", (200, 20, 30), **FROM_X), fore])
+        hinge(upper, b.Axis((0, 0, 0), (0, 1, 0)), "Shoulder")
+        code = ('motor("Shoulder", torque=1, speed=6000, ratio=50)\nfriction("Shoulder", 10)\n'
+                'push("M/Upper/Fore", (0, 0, -20), start=0.5)')
+        instant = self.loads(self.model(upper), code)["loads"]["Shoulder"]["force"]
+        self.assertGreater(instant["t"], 0.5)
+        shoulder, elbow = (instant["joints"][n] for n in ("Shoulder", "Elbow"))
+        down = self.FORE * G + 20
+        # the belt holds all of the forearm's moment, so its weight acts on the upper arm as if it hung from the elbow
+        self.close(elbow["moment"][1], 0.075 * down, 0.02)
+        self.close(elbow["drive"], elbow["moment"][1], 0.02)
+        self.close(shoulder["moment"][1] - shoulder["drive"], -0.2 * down - 0.1 * self.UPPER * G, 0.02)
+
+    def test_loads_of_an_arm_that_swings_are_in_balance(self):
+        path, code = self.folded()
+        # with a weight on the arm, so that its center is not that of the link
+        found = self.loads(path, code + 'load("M/Upper/Link", 0.5, at=(20, 0, 60))\ngoal("Shoulder", -80, at=0.5)', 1.5)["loads"]
+        self.assertEqual({(name, what) for name in found for what in found[name]},
+                         {(name, what) for name in ("Shoulder", "Elbow") for what in ("moment", "force")})
+        # the upper arm in small pieces, m and kg
+        link = np.stack(np.meshgrid(*[((np.arange(20) + 0.5) / 20 - 0.5) * size for size in (0.2, 0.02, 0.03)]), -1)
+        at = np.vstack([link.reshape(-1, 3) + (0.1, 0, 0), (0.02, 0, 0.06)])
+        mass = np.append(np.full(len(at) - 1, self.UPPER / (len(at) - 1)), 0.5)
+        for what, instant in found["Shoulder"].items():
+            elbow, shoulder = (instant["joints"][n] for n in ("Elbow", "Shoulder"))
+            self.assertGreaterEqual(instant["raw"], 0.999)
+            angle = math.radians(elbow["value"])
+            turn = np.array([[math.cos(angle), -math.sin(angle), 0], [math.sin(angle), math.cos(angle), 0], [0, 0, 1]])
+            out, turning = at - np.array(instant["center"]) / 1000, instant["turning"]
+            felt = mass[:, None] * (G * np.array(instant["pull"]) - np.cross(instant["speeding"], out)
+                                    - np.cross(turning, np.cross(turning, out)))
+            carried = turn @ elbow["force"]
+            force = carried - felt.sum(0)
+            moment = turn @ elbow["moment"] + np.cross((0.2, 0, 0.03), carried) - np.cross(at, felt).sum(0)
+            np.testing.assert_allclose(shoulder["force"], force, atol=0.01 * np.linalg.norm(force), err_msg=what)
+            np.testing.assert_allclose(shoulder["moment"], moment, atol=0.01 * np.linalg.norm(moment), err_msg=what)
+        # else the swing was too slow to tell
+        self.assertGreater(np.linalg.norm(found["Shoulder"]["moment"]["speeding"]), 100)
+
+    def test_loads_of_a_slide_off_its_start(self):
+        carriage = slide(box("Weight", (100, 100, 100), (200, 0, 0)), b.Axis((0, 0, 0), (1, 0, 0)), "X")
+        code = ('motor("X", torque=1, speed=600, radius=20)\ngoal("X", 300)\n'
+                'push("M/Weight", (0, 0, -50), start=1.5)')  # so the most goes through it once it is there
+        then = self.loads(self.model(carriage), code, 2)["loads"]["X"]["moment"]
+        self.assertGreater(then["t"], 1.5)
+        found, down = then["joints"]["X"], 100**3 * PLA * G + 50
+        self.close(found["value"], 300)
+        np.testing.assert_allclose(found["force"], (0, 0, down), atol=0.01 * down)
+        np.testing.assert_allclose(found["moment"], (0, -0.2 * down, 0), atol=0.002 * down)
+
+    def test_the_blow_at_a_stop_is_the_same_with_smaller_steps(self):
+        path = self.model(self.arm(limits=(-10, 30)))  # it falls onto its stop
+        job = {"bodies": path, "code": "", "folder": None, "out": os.path.join(os.path.dirname(path), "out.json"),
+               "seconds": 0.5, "loads": True}
+        code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import physics\n"
+                "for step in (0.001, 0.00025):\n"
+                "    physics.STEPS = (step,) * 3\n"
+                "    physics.send(physics.answer(json.loads(sys.argv[2])))")
+        needs = [word for one in ("mujoco-core==4.2.0", "coacd==1.0.14", "manifold3d==4.*", "numpy") for word in ("--with", one)]
+        done = subprocess.run(["uv", "run", "--quiet", "--no-project", *needs, "python", "-c", code, str(SERVER.parent),
+                               json.dumps(job)], capture_output=True, text=True, encoding="utf-8")
+        peaks = [message["loads"]["Shoulder"]["force"] for line in done.stdout.splitlines()
+                 if "loads" in (message := json.loads(line))]
+        self.assertEqual(len(peaks), 2, done.stderr)
+        sizes = [np.linalg.norm(one["joints"]["Shoulder"]["force"]) for one in peaks]
+        self.assertGreater(sizes[0], 3 * self.ARM * G)
+        self.close(sizes[1], sizes[0], 0.1)
+        self.assertGreater(peaks[1]["raw"], 2 * peaks[0]["raw"])  # which that of a single step is not
+
     def test_what_is_printed_survives_an_error_and_an_exit(self):
         path = self.model(self.arm())
         for code, said in (('print("five")\nmotor("X", torque=1, speed=1)', "Line 2: There is no joint X"),

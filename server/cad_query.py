@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import traceback
+import types
 from collections import Counter, OrderedDict
 from collections.abc import Mapping
 from pathlib import Path
@@ -228,6 +229,9 @@ def run(job):
     # Beside a STEP or BREP file, Python files are not run. The server's own folder has modules named as in the library.
     sys.path[0] = job["folder"] if job["script"] else LIBRARY
     sys.path.append(LIBRARY)
+    if job["script"]:  # its modules find the model as in a build, as strength.from_run does; the worker puts this back
+        main = sys.modules["__main__"] = types.ModuleType("__main__")
+        main.__file__ = job["path"]
     with captured(job["log"]):
         try:
             tree = ast.parse(job["code"], "<run>")

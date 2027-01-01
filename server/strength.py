@@ -248,6 +248,20 @@ def lever(mesh, space, region, point, force):
     return mean, turn, unit, (swing + swing.T) / 2        # symmetric but for rounding
 
 
+def pulled(item, point, vector=np.asarray, cross=np.cross):
+    """What an acceleration does to a mass at a point, in mm/s2. In a body that turns (turning in rad/s, speeding in
+    rad/s2) it is as given only at the point about: a mass further out is thrown outward, and lags as the turning
+    speeds up. With ngsolve's vector and cross it is a field over the part.
+
+    shortcut: a part that bends is not thrown out more for it, which counts close to the speed at which it whirls.
+    """
+    pull = vector(np.asarray(item["acceleration"], float) * G)
+    if "about" not in item:
+        return pull
+    out, turning, speeding = (point - vector(item["about"]), *(vector(item[key]) for key in ("turning", "speeding")))
+    return pull - cross(speeding, out) - cross(turning, cross(turning, out))
+
+
 def solve(mesh, space, study, count, fixed):
     """Displacement and load vector, the force of the fixtures on the part, and what buckling and frequency need."""
     E, nu = study["E"], study["nu"]
@@ -265,9 +279,11 @@ def solve(mesh, space, study, count, fixed):
     mass += study["density"] * 1e-9 * ngs.InnerProduct(u, v) * ngs.dx     # tonnes
     carried = []                                          # tonnes per mm2, and where
     free = np.array(space.FreeDofs(), bool)
-    # mm/s2, on every mass
-    fall = sum((np.asarray(item["acceleration"], float) * G for item in study["loads"] if "acceleration" in item),
-               np.zeros(3))
+
+    def fall(at):
+        """mm/s2, on a mass at a point."""
+        return sum((pulled(item, np.asarray(at, float)) for item in study["loads"] if "acceleration" in item), np.zeros(3))
+
     # what acts at a point away from its faces: the load of it all, and what it adds to the matrices push and mass
     away, to_push, to_mass = np.zeros(space.ndof), [], []
     for item in study["loads"]:
@@ -279,7 +295,7 @@ def solve(mesh, space, study, count, fixed):
             if "at" not in item:                          # one at a point is pulled on there, below
                 carried.append((thin, ngs.ds(definedon=region)))
         if "at" in item:
-            acting = tonnes * fall if "mass" in item else np.asarray(item["force"], float)
+            acting = tonnes * fall(item["at"]) if "mass" in item else np.asarray(item["force"], float)
             mean, turn, unit, swing = lever(mesh, space, mesh.Boundaries(names(item["faces"], count)), item["at"],
                                             acting)
             away += acting @ unit
@@ -292,9 +308,9 @@ def solve(mesh, space, study, count, fixed):
         if "mass" in item or "at" in item:
             continue
         if "acceleration" in item:
-            pull = np.asarray(item["acceleration"], float) * G
+            pull = pulled(item, position, lambda v: ngs.CF(tuple(map(float, v))), ngs.Cross)    # on every mass
             for heavy, there in [(study["density"] * 1e-9, ngs.dx), *carried]:
-                load += ngs.InnerProduct(ngs.CF(tuple((pull * heavy).tolist())), v) * there
+                load += heavy * ngs.InnerProduct(pull, v) * there
             continue
         region = mesh.Boundaries(names(item["faces"], count))
         on = ngs.ds(definedon=region)

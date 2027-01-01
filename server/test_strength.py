@@ -113,6 +113,23 @@ class Strength(unittest.TestCase):
         self.assertAlmostEqual(at[1, 0], weight / 100 / 2, delta=0.05 * weight / 200)
         np.testing.assert_allclose(answer["reactions"], [0, 0, weight], atol=1e-6)
 
+    def test_a_part_that_turns(self):
+        """As from_run gives it: the pull at one point, and how fast the part turns about Z at its clamped end."""
+        bar = Box(100, 10, 10, align=(Align.MIN, Align.CENTER, Align.CENTER))
+        wall, tip = ends(bar, Axis.X)
+        own, still = 100 * 100 * RHO * 1e-9, (0, 0, 0)    # tonnes
+        spin = {**acceleration(still), "about": still, "turning": (0, 0, 1000), "speeding": still}
+        study(bar, wall, [spin, carried(tip, 0.1, at=(120, 0, 0))], material=ALU)
+        thrown = 1000**2 * (own * 50 + 1e-4 * 120)
+        np.testing.assert_allclose(solve(bar).reactions, (-thrown, 0, 0), atol=1e-3 * thrown)
+        # speeding up, every piece lags in proportion to how far out it is, which bends the bar more than one even pull
+        start = {**acceleration((0, -1e5 * 50 / 9806.65, 0)), "about": (50, 0, 0), "turning": still, "speeding": (0, 0, 1e5)}
+        answer = solve(study(bar, wall, [start], material=ALU))
+        np.testing.assert_allclose(answer.reactions, (0, 1e5 * own * 50, 0), atol=1e-3 * 1e5 * own * 50)
+        most = 1e5 * own    # N/mm at the tip
+        sag = 11 * most * 100**4 / (120 * E * 10**4 / 12) + most * 100**2 / (3 * 5 / 6 * E / (2 * (1 + NU)) * 100)
+        self.assertAlmostEqual(answer.deflection, sag, delta=0.03 * sag)    # 0.44 mm, 0.30 under an even pull
+
     def test_torque_on_a_shaft(self):
         shaft = Cylinder(10, 80)
         base, top = ends(shaft, Axis.Z)

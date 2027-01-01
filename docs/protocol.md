@@ -102,7 +102,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `POST /api/rebuild` | `{ "wait": 60 }` | Builds again in a new process, then answers the state. |
 | `POST /api/check` | `{ "wait": 60 }` | Waits up to `wait` seconds for the checks of the newest build, then answers the state. |
 | `POST /api/run` | `{ "code": "...", "timeout": 30 }` | Runs Python on the shown shapes, see Asking by code. |
-| `POST /api/simulate` | `{ "code": "...", "seconds": 3, "wait": 60 }` | Runs the shown build by real physics, then answers the state, see Simulation. It takes the place of one that still runs. |
+| `POST /api/simulate` | `{ "code": "...", "seconds": 3, "name"?: "Lift", "wait": 60 }` | Runs the shown build by real physics, then answers the state, see Simulation. It takes the place of one that still runs. With `name`, its loads are kept beside the script. |
 | `GET /api/simulation?id=ID` | | How everything moved, see Simulation. |
 | `POST /api/export` | `{ "path", "refs"?, "each"?, "format"?, "sheets"?, "overwrite"? }` | Writes a file, see Exporting. |
 | `GET /api/export?format=step&ref=..` | | The same as a download. `ref` may repeat; none means everything. With `each=1`, one `.zip` with a file per different part, named as `each` names them, and with `sheets=1` as well, a file per stock sheet. The header `X-Left` names what a file lacks. |
@@ -203,7 +203,7 @@ A script says on the part itself how it is made and loaded. Set these last: a bo
 | `part.k` | The K-factor of a bent part, for its flat pattern, 0.44 when it sets none. `library/sheet_metal.py` sets it. |
 | `part.wire` | From `library/wiring.py`: name, gauge, color, ends, and cut length, for the cut list. |
 | `part.order` | Where a bought part comes from: `{ "vendor", "number", "price", "pack", "currency", "link" }`, of which only `vendor` is needed. `price` is for one pack, in `currency` (three capital letters, `USD` when not given), `pack` is a whole number of at least 1 (1 when not given), no number is above a billion, and `link` starts with `https://`. `name` is what the line of the order list is called, else the label of its first part. For material cut from a length, `stock` (the length that is sold, mm) and `cut` (the length this part takes, mm, not longer than `stock`) come together: `price` is then for one length, and there is no `pack`. Such an order may stand on a part that is made, for its raw material. Any other key, or an order without `stock` on a part that is not bought, fails the build. |
-| `part.study` | From `strength.study(...)` in `library/`. Solved by `server/strength.py`, in a process of its own. A load with `force` or `mass` may have `at`, the point where it acts, in the part's own frame like every vector there: its faces then hold it as the end of a rigid arm without weight, which turns with them. Without `at` it is spread over the faces. |
+| `part.study` | From `strength.study(...)` in `library/`. Solved by `server/strength.py`, in a process of its own. A load with `force` or `mass` may have `at`, the point where it acts, in the part's own frame like every vector there: its faces then hold it as the end of a rigid arm without weight, which turns with them. Without `at` it is spread over the faces. A load from `strength.from_run(...)` also has `from`: the `run` and its `id`, the `holder` and the `carried` joints, `raw`, `held` (the force in N through the holder), and the `place` of the part in the whole model when `study` was called. `from` changes nothing in the answer. Its `acceleration` is at the point `about` of a part that turns with `turning` (rad/s) and `speeding` (rad/s²): away from that point the solver adds what these two do. The checks compare it with `NAME.loads.json` and the joints and masses of now, and the study fails with a note when they no longer agree. |
 | `part.drawing` | What its drawing says that no shape shows, see Drawings. |
 
 They stand in `model.json` as `process`, `study`, `wire`, and `order`. An assembly that is `bought`, such as a bearing, comes in one piece: its parts carry `unit`, the ref of that assembly, and count as one in lists and checks; the assembly carries their `order`, and an order inside it while it has none fails the build. Screws, nuts, washers, and bearings of `bd_warehouse` are `bought` by themselves. Your own shop's limits go into `shop.json` beside the model, by process: `{ "laser": { "max_thickness": 10 } }`.
@@ -265,11 +265,14 @@ The server keeps its data in `--data`: every build, the activity, and how the vi
   "id": "9f2c…", "build": 7, "seconds": 3, "running": false, "done": 1,
   "error": null,                   // or why it stopped, with the line of the code
   "output": "",                    // what the code printed, the last 4,000 characters
+  "name": null,                    // or the name under which its loads were kept
   "summary": {
     "joints": { "Shoulder": {      // degrees or mm, N, N·m, seconds
       "end": 35, "speed": 327,     // where it ends, and its highest speed
-      "force": [[x,y,z], t], "moment": [[x,y,z], t],   // the largest through the joint, in the axes of the model as built, and when;
-                                   // the moment is about the joint's point, which goes along on a slide
+      "force": [[x,y,z], t], "moment": [[x,y,z], t],   // the largest through the joint, and when: what acts ON the part that the joint moves,
+                                   // in the axes of the model as built, as that part stood then. The part that holds the joint
+                                   // gets the opposite, turned by the joint's value at that time.
+                                   // The moment is about the joint's point, which goes along on a slide
       "drive": [0.5, 1.8],         // of a joint that follows another: the most that it gets from it, N·m or N
       "torque": [1.67, 1.8], "power": 3.5, "stall": 0.93,   // with a motor: the largest at the joint, in W, and its share of the stall torque
       "goals": [ { "target": 35, "settled": 0.47, "overshoot": 0.66 } ] } },   // settled: seconds to within 2%, or "never"
@@ -281,6 +284,27 @@ The server keeps its data in `--data`: every build, the activity, and how the vi
 ```
 
 `GET /api/simulation?id=ID` answers `{ "seconds", "fps": 60, "joints": { "Shoulder": [0, …] }, "free": { ref: [[16 numbers], …] }, "base": [[16 numbers], …] or null, "torque": { "Shoulder": [0, …] } }`, one value per frame. The matrices are column-major and multiply the place as built from the left. The page plays a new run once, and the **Motion** panel plays it again. It never changes `view.pose`. The last 20 runs are kept.
+
+A run with a `name` (1 to 60 letters, digits, spaces, `-`, or `_`) also writes its loads to `NAME.loads.json` beside the script, for `strength.from_run` in `library/`. Only a script can have one. A run with the same name takes the place of the one before, and the file keeps 20: the oldest that no study uses goes first. It is part of the project: **Clear history** leaves it, and writing it starts no build. When it cannot be written, `summary.notes` says why, and `name` stays `null`.
+
+```jsonc
+{ "Lift": {
+  "id": "9f2c…", "build": 7, "seconds": 3, "standing": false,   // standing: with stand()
+  "gravity": [0, 0, -1],           // the pull in g on what stands still
+  "mass": { "Shoulder": 3.2 },     // kg of everything that the joint moves, also through other joints
+  "joints": { "Shoulder": { "kind": "hinge", "point": [x,y,z], "direction": [x,y,z], "on": null } },   // as they were
+  "loads": { "Shoulder": {         // for each joint, the instant when the most goes through it
+    "moment": { "t": 0.41, "raw": 1.1,   // raw: the peak of a single step, divided by the mean over 10 ms that is given here,
+                                   // which is taken in the axes of the part that holds the joint
+      "center": [x,y,z],           // the center of mass of what the joint moves, without what it carries, mm, as built
+      "pull": [x,y,z],             // in g at that center, in the axes of that part, like the vector of strength.acceleration
+      "turning": [x,y,z], "speeding": [x,y,z],   // how fast it turns, in rad/s, and how that changes, in rad/s²
+      "joints": { "Shoulder": {    // the joint itself and those it carries, and for one on the fixed frame the others there
+        "value": 35, "force": [x,y,z], "moment": [x,y,z],   // degrees (-180 to 180) or mm, N, and N·m, as in the summary
+        "drive": 0 } } },          // what gears, belts, or others that follow give it along its axis, N·m or N: in force and
+                                   // moment too, but the part that holds the joint does not feel it
+    "force": { … } } } } }         // the same for the largest force
+```
 
 ### Films
 

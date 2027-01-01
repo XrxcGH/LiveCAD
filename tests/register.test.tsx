@@ -314,6 +314,11 @@ test('simulate runs the code and says what each joint did, or why it stopped', a
   expect(said).toContain('goal 120 NEVER REACHED')
   expect(said).toContain('- line/box and floor press with at most 20 N, at 1 s\n- line/box ends at (1, 2, 3), STILL MOVING\nThe pull of the belt is not in it.\nnote')
   expect(said).toContain('- Gear: ends at 45, fastest 100/s; driven with at most 0.5 at 1.8 s; force')
+  expect(said).not.toContain('Loads kept')
+  simulation.name = 'Lift 2'
+  const named = await $.tool.call({ tool: 'mcp__live-cad__simulate', code: '', name: 'Lift 2', agentId: 'a1' } as any)
+  expect(sent.filter(one => one.path === 'simulate')[1]?.body).toEqual({ code: '', seconds: 3, name: 'Lift 2', wait: 570 })
+  expect(String(named.result)).toContain('Loads kept as "Lift 2" for from_run.')
   Object.assign(simulation, { error: 'Line 1: There is no joint Lift.', summary: null })
   expect(JSON.stringify(await simulate())).toContain('Line 1: There is no joint Lift.')
 })

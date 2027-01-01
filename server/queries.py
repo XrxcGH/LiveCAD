@@ -49,7 +49,7 @@ class Queries:
             need(self.model, "no model is open")
             path = self.shown_path or self.model["path"]  # a new project can already look things up
             job = {"job": "run", "data": str(self.data), "build": self.build["shown"], "code": code, "log": str(log),
-                   "folder": os.path.dirname(path), "script": path.lower().endswith(".py")}
+                   "folder": os.path.dirname(path), "script": path.lower().endswith(".py"), "path": path}
         try:
             reply = self.query(job, timeout)
             error, actions = reply["ran"], reply["actions"]

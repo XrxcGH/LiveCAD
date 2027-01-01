@@ -390,6 +390,7 @@ class Changes(Project):
     def test_not_kept_context_globals_and_results(self):
         for body, call in (("return Box(1, 1, 1)", "\nwith BuildPart():\n    part(); part()"),
                            ("return Box(globals()['x'], 1, 1)", "x = 1; part(); part()"),
+                           ("from_run(''); return Box(1, 1, 1)", "from_run = len; part(); part()"),  # the key cannot see its file
                            ("global x; x = 1; return Box(1, 1, 1)", "part(); part()"),
                            ("return lambda: 1", "part(); part()"),
                            ("\n    with BuildPart() as p:\n        Box(1, 1, 1)\n    return p", "part(); part()")):

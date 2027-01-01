@@ -2,6 +2,16 @@
 
 What changed for you in each version.
 
+## 0.6.0
+
+### New
+
+- **Loads from a simulation.** Claude can give a simulation a name, such as "Lift", and the strength study of a part then takes its loads from that run: what the joints on the part push and turn, and the weight and the speeding up of the part itself, all at the moment when they are largest. The Checks panel says when the run is out of date, such as after a part got heavier or a joint moved. The loads are in `NAME.loads.json` beside the model.
+
+### Fixed
+
+- Claude was told to use the forces in a joint for the parts on both sides of it. They are right for the part that the joint moves. The part that holds the joint gets the opposite, turned with the joint. When a strength study in your model has loads that were copied from a simulation, ask Claude to take them from a run with a name instead.
+
 ## 0.5.0
 
 ### New

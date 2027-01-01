@@ -47,6 +47,7 @@ export type Simulation = {
   done: number
   error: string | null
   output: string
+  name?: string | null  // under which its loads were kept
   summary: {
     joints: Record<string, {
       end: number; speed: number; force: [number[], number]; moment: [number[], number]

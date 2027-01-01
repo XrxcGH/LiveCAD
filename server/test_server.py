@@ -1108,7 +1108,8 @@ post.material = bar.material = "alu_g6061_t6"
 hinge(bar, Axis.Y, "Swing", limits=(-90, 90))
 result = Compound(label="M", children=[post, bar])
 ''')
-        for body in ({}, {"code": 1}, {"code": "", "seconds": 0}, {"code": "", "seconds": 121}, {"code": "", "wait": -1}):
+        for body in ({}, {"code": 1}, {"code": "", "seconds": 0}, {"code": "", "seconds": 121}, {"code": "", "wait": -1},
+                     {"code": "", "name": ""}, {"code": "", "name": 5}, {"code": "", "name": "../a"}, {"code": "", "name": "a" * 61}):
             self.assertEqual(self.server.request("/api/simulate", body)[0], 400, body)
         film = {"path": str(self.folder / "swing.mp4"), "wait": 0, "motion": "simulation"}
         self.assertEqual(self.server.request("/api/film", film)[0], 400)  # nothing was simulated yet
@@ -1406,6 +1407,73 @@ class Units(unittest.TestCase):
         self.assertEqual([(r["name"], r["level"], r["parts"], r["mass"], r.get("max"), r.get("over"), r.get("unknown")) for r in rows], [
             ("M", 0, 3, 2, 9, False, 1), ("Unit", 1, 2, 2, 1, True, 0), ("Ring", 2, 1, 1, 1, False, 0),
             ("Deep", 0, 1, 1, None, None, None), ("Rod", 2, 1, 1, 5, False, 0)])
+
+    def test_loads_of_named_runs_are_kept_beside_the_script(self):
+        app, file = self.app, self.folder / "a.loads.json"
+
+        def keep(name):
+            run = {"id": "x", "build": 1, "seconds": 1, "name": None}
+            reply = {"standing": False, "gravity": [0, 0, -1], "loads": {}, "summary": {}}
+            app.keep_loads(run, reply, name, str(self.folder / "a.py"), {}, {})
+            return run["name"], reply["summary"].get("notes")
+
+        for n in range(21):
+            self.assertEqual(keep(f"Run {n}"), (f"Run {n}", None))
+        keep("Run 1")  # again, so it is the newest
+        self.assertEqual(list(json.loads(file.read_text("utf-8"))), [f"Run {n}" for n in [*range(2, 21), 1]])
+        app.parts = {"M/Arm": {"study": {"loads": [{"from": {"run": "Run 2"}}]}}}
+        keep("New")  # the oldest that no study uses goes
+        self.assertEqual(list(json.loads(file.read_text("utf-8"))), ["Run 2", *(f"Run {n}" for n in [*range(4, 21), 1]), "New"])
+        app.parts = {}
+        with mock.patch.object(os, "replace", side_effect=[PermissionError(13, "a build reads it")] * 5 + [None]):
+            self.assertRegex(keep("New")[1][0], "^The loads were not kept: .*a build reads it")  # after three tries
+            self.assertEqual(keep("New"), ("New", None))
+        self.assertEqual(list(self.folder.glob("*.tmp")), [])
+        file.write_text("{", "utf-8")
+        name, [note] = keep("Run 1")
+        self.assertIsNone(name)
+        self.assertRegex(note, r"^The loads were not kept: a\.loads\.json cannot be read")
+        self.assertEqual(file.read_text("utf-8"), "{")
+        self.show(path=str(self.folder / "a.step"))
+        with self.assertRaisesRegex(Exception, "only a script"):
+            app.simulate("", 1, "Lift")
+
+    def test_loads_of_a_study_are_compared_with_their_run(self):
+        app, still = self.app, [float(i % 5 == 0) for i in range(16)]
+        elbow = {"kind": "hinge", "point": [100, 0, 0], "direction": [0, 1, 0], "on": "Shoulder"}
+        joints = {"Shoulder": {**elbow, "point": [0, 0, 0], "on": None}, "Elbow": elbow}
+        source = {"run": "Lift", "id": "one", "holder": "Shoulder", "carried": ["Elbow"], "raw": 1.2, "held": 50, "place": still}
+
+        def compare(change=None, run=None, elbow=elbow, part=None, fore=1, reactions=(0, 30, 40)):
+            app.joints = {"Shoulder": joints["Shoulder"], **({"Elbow": elbow} if elbow else {})}
+            app.parts = {"M/Arm": {"mesh": "arm", "matrix": None, "density": 1, "joint": "Shoulder", **(part or {})},
+                         "M/Fore": {"mesh": "fore", "matrix": None, "density": fore, "joint": "Elbow" if elbow else None}}
+            kept = {"id": "one", "joints": joints, "mass": {"Shoulder": 2, "Elbow": 1}}
+            with mock.patch.object(app, "mesh", return_value={"volume": 1e6}):
+                wrong, told = app.against_run({**source, **(change or {})}, kept if run is None else run, ["M/Arm"], reactions)
+            return " ".join(wrong), " ".join(told)
+
+        self.assertEqual(compare(), ("", ""))
+        self.assertEqual(compare(fore=1.04), ("", ""))
+        for said, change in (
+                ("The run Lift is gone", dict(run={})),
+                ("The run Lift is gone", dict(run=[])),
+                ("The run Lift is gone", dict(run={"id": "one", "joints": joints})),  # a damaged entry
+                ("Lift was simulated again after this build. Save the script again", dict(run={"id": "two", "joints": joints, "mass": {}})),
+                ("There is no joint Elbow now", dict(elbow=None)),
+                ("Elbow is not as it was", dict(elbow={**elbow, "point": [100, 0.02, 0]})),
+                ("Elbow is not as it was", dict(elbow={**elbow, "direction": [0, -1, 0]})),
+                ("Elbow moved 1 kg in the simulation and moves 1.5 kg now: simulate Lift again.", dict(fore=1.5)),
+                ("A part that Shoulder moves has no mass: set its material, and simulate Lift again. A part that Elbow", dict(fore=None)),
+                ("Call study after the part is in its place.", dict(part={"matrix": [*still[:12], 0, 0.02, 0, 1]})),
+                ("Call study after the part is in its place.", dict(part={"matrix": [0, 1, 0, 0, -1, 0, 0, 0, *still[8:]]})),
+                ("from_run was given 'Shoulder' as the joint that holds this part, and it is 'Elbow'.", dict(part={"joint": "Elbow"})),
+                ("from_run was given None as the joint that holds this part", dict(change={"holder": None, "carried": ["Shoulder"], "held": None}))):
+            self.assertIn(said, compare(**change)[0])
+        wrong, told = compare({"raw": 2.34}, reactions=(0, 0, 40))
+        self.assertEqual(wrong, "")
+        self.assertRegex(told, r"^The raw peak was 2\.3 times .* The fixed faces hold 40 N, and the simulation has 50 N at Shoulder")
+        self.assertEqual(compare(reactions=None), ("", ""))  # an answer that was kept without them
 
     def test_checker_outlives_anything_and_rests(self):
         app = self.app
