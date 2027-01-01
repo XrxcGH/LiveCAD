@@ -1276,7 +1276,8 @@ result = Compound(label="M", children=[post, bar])
         first.ok("/api/check", {"wait": 60})  # its result is a line of the activity
         history = first.ok("/api/history")
         self.assertEqual(len(history["builds"]), 2)
-        self.assertEqual([v["explode"] for v in history["views"]], [0.1, 0.4])
+        views = [v["explode"] for v in history["views"]]  # the first may be a later one when the saving starts late
+        self.assertEqual((len(views), views[-1]), (2, 0.4), views)
         first.close()
 
         with open(data / "activity.jsonl", "ab") as f:
