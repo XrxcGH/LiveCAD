@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [basics by_hand stressed, fixed, findings others, spaced]
+        part: [basics by_hand stressed, fixed, findings others, spaced shading]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

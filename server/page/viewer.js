@@ -128,15 +128,16 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     shade();
     place(w, h);
     fade(h);
-    refiner.quick(() => scenery(w, h, null), v.triangles <= HEAVY);
+    refiner.quick(() => scenery(w, h, null), v.triangles <= HEAVY, camera, reach());
   }
   function sample(n) {
     const [w, h] = pixelsOf();
     refiner.size(w, h);
     if (!n) { shade(); place(w, h); fade(h); }
-    // Where parts meet: about a hundredth of the view, less when zoomed far out.
-    refiner.add(() => scenery(w, h, n), n, camera, Math.min(v.cam.height * 0.018, radius * 0.07));
+    refiner.add(() => scenery(w, h, n), n, camera, reach());
   }
+  // Where parts meet: about a hundredth of the view, less when zoomed far out.
+  const reach = () => Math.min(v.cam.height * 0.018, radius * 0.07);
   // The finished picture, all at once: for shots and films, which cannot wait for animation frames.
   function still(samples) {
     for (let n = 0; n < samples; n++) sample(n);
