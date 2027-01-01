@@ -7,6 +7,7 @@ import { frame } from './camera.js';
 import { keyCamera } from './nav.js';
 import { $, say, dialogId } from './ui.js';
 import { nameOf } from './refs.js';
+import { finishMaking } from './making.js';
 import { app } from './store.js';
 
 const MOST = 12, OUTLINE = 0.7, GROW = 0.5, EACH = 0.7, STILL = 1.2;
@@ -31,6 +32,12 @@ export async function tracksOf(parts, steps) {
     for (const state of states) box.union(state.mesh.box.clone().applyMatrix4(state.matrix));
     return { part, states, box };
   }));
+}
+
+// A changed part starts from what was there, when that is one of its states; null when it is not.
+export function statesSince(states, hash) {
+  const from = hash ? states.findIndex(s => s.mesh.hash === hash) : 0;
+  return from < 0 ? null : states.slice(from);
 }
 
 // `still`: for reduced motion, each state is a cut of its own, and nothing grows.
@@ -72,12 +79,14 @@ export async function findSteps(build, meshes, { alive = () => true, tick } = {}
     const { steps: job, rev, build: { shown } } = app.state;
     // `since`: the state from which on it knows that we asked.
     const heard = since === null || rev >= since;
+    // The build may still be telling how its parts were made: a second run only for what that did not find.
+    const telling = app.state.tracing?.build === build && app.state.tracing.running;
     if (heard && job?.build === build && !job.running && (since !== null || !job.error && !job.left)) return { steps: await get(), job, waited };
     if (shown !== build || rev < seen || since !== null && heard && !job) return { steps, job: null, waited };
     seen = rev;
     waited = true;
     await tick?.();
-    if (heard && !job?.running) {
+    if (heard && !job?.running && !telling) {
       try { since = (await (await api('steps', {})).json()).rev; }
       // One job at a time: ask again when that one has ended.
       catch (error) { if (error.status !== 409) throw error; await wait(500); }
@@ -137,6 +146,7 @@ export async function showSteps(refs) {
 
 function start(tracks) {
   stopSteps();
+  finishMaking(); // what the person asked for takes the stage
   const { viewer } = app, still = reduced.matches, length = lengthOf(tracks, still), refs = tracks.map(t => t.part.ref);
   const saved = app.heading(), keep = new Set(), box = new THREE.Box3();
   const me = play = { saved, tracks };

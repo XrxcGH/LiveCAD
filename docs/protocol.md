@@ -481,7 +481,7 @@ Each state is a mesh and where it stood in the coordinates of the part's mesh; a
 
 The window then plays those parts by itself, a few seconds after the operations ran: each new part shows its outline, blank, and features at its place, and until its turn it does not show. The other parts stay. A changed part goes on from its old shape when that is one of its states, and otherwise the old shape stays until the new one takes its place, with the changed faces lit. A part without steps glides in, and copies and bought parts come in with the part they belong to. A removed part is gone at once. Everything shows at most about 10 s after its build: the rest is shortened as needed. A click, Escape, any other key but those of the camera, or anything outside the view shows everything at once; so do a hidden page and an old build. A page opened later does not play what it did not see come. The camera moves only for a part that is out of view or very small, never after the person or Claude aimed it. With reduced motion the states are cuts. "Show parts being made" in the menu turns it off.
 
-The window also asks for the steps when a person chooses Show how it was made, or when a film has `steps`; those run the script once more, as above.
+The window also asks for the steps when a person chooses Show how it was made, or when a film has `steps`. It waits for `tracing` of that build first, and runs the script once more, as above, only for the parts that have no steps yet. A play that the person asks for ends the parts being made, and a new build ends both.
 
 ## Scripts
 

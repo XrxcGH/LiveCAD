@@ -5,7 +5,7 @@ import { api } from './net.js';
 import { basis, frame, vec } from './camera.js';
 import { keyCamera } from './nav.js';
 import { insertion } from './replay.js';
-import { made, secondsOf, stateAt, tracksOf } from './steps.js';
+import { made, secondsOf, stateAt, statesSince, tracksOf } from './steps.js';
 import { changes } from './timeline.js';
 import { $, store } from './ui.js';
 import { app } from './store.js';
@@ -105,11 +105,7 @@ function prepare(me, item) {
     item.asked = true;
     api(`steps?b=${me.build}`).then(r => r.json()).then(steps => tracksOf([part], steps)).then(([track]) => {
       if (!track) return none();
-      let { states } = track;
-      if (was) {
-        const from = states.findIndex(s => s.mesh.hash === was.mesh.hash);
-        states = from < 0 ? null : states.slice(from);
-      }
+      const states = statesSince(track.states, was?.mesh.hash);
       item.states = states && states.length > 1 ? states : null;
     }).catch(none);
   }

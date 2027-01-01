@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { api } from './net.js';
 import { loadBuild } from './meshes.js';
 import { changes } from './timeline.js';
-import { made, secondsOf, stageAt, tracksOf } from './steps.js';
+import { made, secondsOf, stageAt, statesSince, tracksOf } from './steps.js';
 
 const MAKING = 10; // seconds: the most that making the parts of one build takes
 const ALONE = new Set(); // while steps play, no part of the model shows
@@ -29,10 +29,7 @@ async function turnsOf(before, now) {
   for (const part of fresh) {
     if (!turns.has(part.mesh.hash)) {
       const [track] = await tracksOf([part], steps);
-      // A changed part starts from what was there, when that is one of its states.
-      const was = before?.byRef.get(part.ref)?.mesh.hash;
-      const from = was ? track?.states.findIndex(s => s.mesh.hash === was) : 0;
-      turns.set(part.mesh.hash, { states: from >= 0 ? track?.states.slice(from) : null, parts: [] });
+      turns.set(part.mesh.hash, { states: track && statesSince(track.states, before?.byRef.get(part.ref)?.mesh.hash), parts: [] });
     }
     turns.get(part.mesh.hash).parts.push(part);
   }

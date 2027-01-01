@@ -1331,6 +1331,14 @@ def being_made(page, api, load, base, folder, errors):
     page.locator("#gl").click(position={"x": 60, "y": 400})
     assert page.evaluate("!app.viewer.staged() && app.viewer.model.parts.every(p => p.visible)"), "a click does not show all"
 
+    # A play that the person asks for ends the parts being made.
+    restart()
+    page.evaluate("import('/static/steps.js').then(m => m.showSteps(['post']))")
+    wait_until(page, "app.viewer.staged()?.items.length && app.viewer.model.parts.every(p => !p.visible)", 60)
+    assert page.evaluate("import('/static/making.js').then(m => !m.heldMaking())"), "parts are still made behind the play"
+    page.keyboard.press("Escape")
+    assert page.evaluate("!app.viewer.staged() && app.viewer.model.parts.every(p => p.visible)")
+
     # Claude's picture is of the finished model, and the play goes on.
     def picture():
         file = folder / "parts.png"
@@ -1494,6 +1502,178 @@ def spaced(page, api, load, model):
     page.locator("#sFailed").wait_for(timeout=60_000)
     measure("failed build")
     assert not faults, "\n".join(faults)
+
+
+def made(page, api, load, folder, errors):
+    """A part shows how it was made, in the window and in a film."""
+    def until(js, seconds=240):
+        """What the page answers once it is not false. wait_for_function would need eval, which the page refuses."""
+        for _ in range(seconds * 20):
+            if answer := page.evaluate(js):
+                return answer
+            page.wait_for_timeout(50)
+        raise AssertionError(f"never: {js}")
+
+    model = folder / "made.py"
+    model.write_text(MADE, "utf-8")
+
+    def build(path):
+        assert api("open", {"path": str(path), "wait": 240})["build"]["status"] == "ok"
+
+    build(model)
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    until("!!window.app")
+    posts = []
+    page.on("request", lambda r: r.method == "POST" and r.url.endswith("/api/steps") and posts.append(r.url))
+    entry = page.get_by_role("menuitem", name="Show how it was made")
+
+    staged = "app.viewer.staged()?.items.length"
+    camera = lambda: page.evaluate("app.viewer.cam")
+    selection = lambda: api("state")["view"]["selection"]
+
+    def menu(name):
+        page.locator("#tree .node.part", has_text=name).click(button="right")
+        entry.wait_for()
+
+    def play(name="plate"):
+        menu(name)
+        entry.click()
+        until(staged)
+
+    def says(text, timeout=240_000):
+        page.locator("#now", has_text=text).wait_for(timeout=timeout)
+
+    def over():
+        until("!app.viewer.staged()", 60)
+        page.wait_for_timeout(700)  # the camera glides back
+
+    shown = page.evaluate(STAGES)
+    flat, early, late, holes, done = shown["states"]
+    assert flat == ["blank", True, 0] and early[:2] == ["blank", False] and 0 < early[2] < 1, shown
+    assert (late, holes, done) == (["blank", False, 1], ["holes", False, 1], ["done", False, 1]), shown
+    assert abs(shown["length"] - 2.6) < 1e-9 and shown["still"] == ["blank", False, 1], shown
+
+    menu("pin")
+    assert entry.is_disabled(), "a bought part shows how it was made"
+    page.keyboard.press("Escape")
+    page.evaluate("app.enterPast()")
+    menu("plate")
+    assert entry.is_disabled(), "an old build shows how it was made"
+    page.keyboard.press("Escape")
+    page.evaluate("app.past = null, app.showLive()")
+
+    page.wait_for_timeout(700)
+    before, server = camera(), api("state")["view"]["camera"]
+    menu("plate")
+    entry.click()
+    first = until("""app.viewer.staged()?.items.length && {
+      flat: app.viewer.staged().items.map(i => i.flat), visible: app.viewer.model.parts.filter(p => p.visible).length }""")
+    assert first == {"flat": [True], "visible": 0}, first
+    says("Showing how plate was made. Escape stops.")
+    over()
+    says("Back to the model.")
+    assert page.evaluate("app.viewer.model.parts.every(p => p.visible)"), "not every part came back"
+    assert camera() == before and api("state")["view"]["camera"] == server, "the camera is not where it was"
+
+    del posts[:]
+    play()
+    assert not posts, "a second look starts a job"
+    kept = selection()
+    page.locator("#gl").click(position={"x": 60, "y": 400})
+    page.wait_for_timeout(500)
+    assert not page.evaluate(staged) and selection() == kept, "a click does not only end it"
+    play()
+    kept = selection()
+    page.keyboard.press("Escape")
+    assert page.evaluate("!app.viewer.staged()"), "Escape does not end it"
+    page.wait_for_timeout(500)
+    assert selection() == kept and kept, "Escape clears the selection"
+    before = camera()
+    play()
+    page.keyboard.press("Escape")
+    assert camera() == before, "Escape during the glide leaves the camera elsewhere"
+
+    def picture():
+        file = folder / "made.png"
+        api("shot", {"width": 400, "height": 300, "path": str(file), "overwrite": True})
+        return file.read_bytes()
+
+    page.wait_for_timeout(2000)  # the glow of the build
+    still = picture()
+    play()
+    assert picture() == still, "a picture during a play shows the play"
+    assert page.evaluate(staged) is not None, "a picture ends the play"
+    over()
+
+    play()
+    api("view", {"section": {"axis": "x", "offset": 0, "flip": False}, "by": "claude"})
+    until("!app.viewer.staged()", 2)
+    assert "Claude changed the view" in page.locator("#now").inner_text(), "a section does not end it"
+    api("view", {"section": None, "by": "claude"})
+
+    page.emulate_media(reduced_motion="reduce")
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    until("!!window.app")
+    page.evaluate("""() => { window.seen = []; const look = () => {
+      for (const item of app.viewer.staged()?.items ?? []) seen.push(Math.abs(item.matrix.determinant()));
+      requestAnimationFrame(look); }; look(); }""")
+    play()
+    over()
+    seen = page.evaluate("window.seen")
+    assert seen and all(d < 1e-6 or abs(d - 1) < 1e-6 for d in seen), "reduced motion still grows"
+    page.emulate_media(reduced_motion="no-preference")
+
+    def variant(text):
+        old = page.evaluate("app.state.build.shown")
+        model.write_text(text, "utf-8")
+        until(f"app.viewer.model.id !== {old} && app.viewer.model.id === app.state.build.shown", 120)
+        page.wait_for_timeout(700)
+
+    play()
+    variant(MADE.replace(", 6)", ", 7)"))
+    assert not page.evaluate(staged), "a new build does not end it"
+    assert camera() == page.evaluate("app.view.camera"), "the camera of the play stays after a build"
+
+    menu("plate")
+    entry.click()
+    page.keyboard.press("Shift")
+    says("The steps of plate are ready. Choose Show how it was made again.")
+    assert not page.evaluate(staged), "it starts although a key was pressed"
+
+    variant('import sys\nassert "_live_cad_again" not in sys.__dict__\n' + MADE.replace(", 6)", ", 8)"))
+    menu("plate")
+    entry.click()
+    says("Could not find how it was made: AssertionError")
+
+    variant(MADE)
+    film = folder / "made.mp4"
+    page.evaluate(NOTE_TEXT)
+    answer = api("film", {"path": str(film), "seconds": 1, "size": [320, 240], "fps": 10, "steps": True, "wait": 240})["film"]
+    assert answer["done"] == 1 and not answer["error"], answer
+    assert "How the parts were made" in page.evaluate("[...window.drawn]"), "the film does not show how the parts were made"
+    length = page.evaluate("""async () => {
+      const [{ lengthOf, tracksOf }, { api }] = await Promise.all([import('/static/steps.js'), import('/static/net.js')]);
+      const steps = await (await api(`steps?b=${app.state.build.shown}`)).json();
+      return lengthOf(await tracksOf(app.viewer.model.parts, steps));
+    }""")
+    player = page.context.browser.new_page()
+    player.set_content("<video muted></video>")
+    seconds = player.evaluate(PLAY, "data:video/mp4;base64," + base64.b64encode(film.read_bytes()).decode())[0]
+    player.close()
+    assert length >= 2.6 - 1e-9 and abs(seconds - 1 - length - 1) < 0.15, (seconds, length)
+
+    step = folder / "made.step"
+    api("export", {"path": str(step)})
+    build(step)
+    until("app.state.model.path.endsWith('.step') && app.viewer.model.id === app.state.build.shown", 120)
+    assert not errors, errors
+    answer = api("film", {"path": str(film), "seconds": 1, "size": [320, 240], "fps": 5, "steps": True, "overwrite": True, "wait": 120})["film"]
+    assert "only a script has steps" in (answer["error"] or ""), answer
+    page.wait_for_timeout(1000)  # the console hears of the refused request only now
+    assert errors and all("400" in e for e in errors), errors
+    errors.clear()
 
 
 def check(ready, model):
