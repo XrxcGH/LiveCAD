@@ -224,9 +224,10 @@ def loose(beside, holders, d, pitch, tip):
     return None
 
 
-def judge(build, ref, beside, told, materials, whole):
+def judge(build, ref, beside, told, materials, whole, tapped):
     """([(rule, part or None, text)], why it is not checked or None) of one screw. Fills `told` with (screw, part),
-    and `whole` with the screw when a tapped hole that says no depth counts over its whole length."""
+    `whole` with the screw when a tapped hole that says no depth counts over its whole length, and `tapped` with
+    (part, hole diameter, screw diameter, pitch) of each hole that the screw holds in."""
     screw = build.part(ref)["fastener"]
     if "thread" not in screw:
         return [], MODELED
@@ -267,6 +268,7 @@ def judge(build, ref, beside, told, materials, whole):
                     wider[other] = wide, full
                     continue
                 what = "thread"
+                tapped.add((other, round(wide, 4), d, pitch))
                 if depth := depth_of(build.part(other), wide):
                     high = min(high, low + depth)
                 else:
@@ -366,12 +368,12 @@ def bolts(build, kept, seconds, materials={}):
     parts = [build.parts[r] for r in refs]
     fasteners = [p.get("fastener") for p in parts]
     screws = np.array([bool(f) and f["kind"] == "screw" for f in fasteners], bool)
-    skipped, findings, told, whole = {}, {}, set(), set()
+    skipped, findings, told, whole, tapped = {}, {}, set(), set(), set()
     # a screw that says nothing about itself, as one of a STEP file
     for ref, part, mine in zip(refs, parts, fasteners):
         if not mine and part.get("process") in (None, "bought") and screwlike(part["label"]):
             skipped.setdefault("not a screw of bd_warehouse", []).append(ref)
-    found = {"findings": [], "checked": 0, "skipped": [], "told": told, "left": 0}
+    found = {"findings": [], "checked": 0, "skipped": [], "told": told, "tapped": tapped, "left": 0}
     waiting, beside = {}, {}
     if screws.any():
         boxes = np.array([p["bbox"] for p in parts], float)
@@ -401,7 +403,7 @@ def bolts(build, kept, seconds, materials={}):
         ref = refs[i]
         if parts[i].get("unit") and "thread" in fasteners[i]:  # what is bought in one piece holds together
             continue
-        made, why = judge(build, ref, [(other, kept[key]) for other, key in beside.get(i, [])], told, materials, whole)
+        made, why = judge(build, ref, [(other, kept[key]) for other, key in beside.get(i, [])], told, materials, whole, tapped)
         if why:
             skipped.setdefault(why, []).append(ref)
         else:

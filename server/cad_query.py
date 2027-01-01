@@ -426,9 +426,12 @@ def standing(shape, limits):
 
 def open_points(model, pages, folder):
     """The gaps of all the drawings of an export."""
+    from cad_bolts import bolts
+    from cad_check import kept_answers
     from cad_gaps import gaps
 
-    return gaps(pages)
+    screwed = bolts(model, kept_answers(folder), 20)  # the answers are not written back: that is the check's work
+    return gaps(pages, screwed["tapped"], screwed["left"] > 0)
 
 
 def export(job):

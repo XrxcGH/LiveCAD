@@ -157,12 +157,13 @@ def unnamed_fit(d, notes):
                 return
 
 
-def part_gaps(item, sheets):
-    """(rule, text) of one made part."""
+def part_gaps(item, sheets, tapped):
+    """(rule, text) of one made part. `tapped` holds (ref, hole, diameter, pitch) of the screws that hold in a hole."""
     drawing, printed = item["drawing"], item.get("process") == "print"
     notes = [str(n) for n in drawing.get("notes") or []]
     first = sheets[0] if sheets else {}
     refs = {ref for group in item.get("refs") or [] for ref in group}
+    mine = sorted({(hole, d, pitch) for ref, hole, d, pitch in tapped if ref in refs})
     for kind, d, long, thread, fit in first.get("met") or []:
         if thread is not None:
             yield from thread_gaps(kind, d, long, str(drawing["threads"][thread].get("text")), notes)
@@ -170,6 +171,12 @@ def part_gaps(item, sheets):
             yield from fit_gaps(d, drawing["fits"][fit])
         if printed or kind == "shaft" or thread is not None:
             continue
+        for hole, screw, pitch in mine:
+            name = f"M{short(screw)}" if (2 * screw).is_integer() else f"{screw:.2f} mm"
+            if (abs(hole - d) < 0.05 and screw - 1.0825 * pitch - 0.05 <= d <= screw - 0.35 * pitch
+                    and not said(notes, *about_threads(name))):
+                yield "thread", (f"{name} screws hold in the {short(d)} mm holes, but the drawing names no thread there. "
+                                 "A shop would leave them plain.")
         if fit is None:
             yield from unnamed_fit(d, notes)
     if not drawing.get("tolerance") and not said(notes, "tolerance", "2768"):
@@ -182,14 +189,14 @@ def part_gaps(item, sheets):
         yield "sizes", "Only the overall sizes could be drawn. Send the CAD file with the drawing."
 
 
-def gaps(pages, unseen=False):
+def gaps(pages, tapped=(), unseen=False):
     """[{"rule", "text", "parts"}] of [(item, sheets)] of all made parts of an export, the worst first. `unseen`: the
     screws were not looked at."""
     found, numbers = {}, {}
     for item, sheets in pages:
         if item.get("number"):
             numbers.setdefault(item["number"], []).append(item["label"])
-        for one in part_gaps(item, sheets):
+        for one in part_gaps(item, sheets, tapped):
             found.setdefault(one, {})[item["label"]] = None
     for value, parts in numbers.items():
         if len(parts) > 1:

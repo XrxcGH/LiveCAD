@@ -3,11 +3,12 @@ import unittest
 from unittest import mock
 
 import build123d as b
+from bd_warehouse.fastener import SocketHeadCapScrew
 
 import cad_drawing
-from cad_bolts import rule
+from cad_bolts import bolts, rule
 from cad_gaps import entry_for, gaps
-from test_bolts import rod
+from test_bolts import Case, cap, plate, rod
 
 TOLERANCE = "±0.1 mm"
 
@@ -22,8 +23,8 @@ def met(kind, d, long=None, thread=None, fit=None):
     return [kind, d, long, thread, fit]
 
 
-def found(part, *met_, open_=None):
-    return [(one["rule"], one["text"]) for one in gaps([(part, [{"met": list(met_), "open": open_}])])]
+def found(part, *met_, open_=None, tapped=()):
+    return [(one["rule"], one["text"]) for one in gaps([(part, [{"met": list(met_), "open": open_}])], tapped)]
 
 
 def rules(*args, **kwargs):
@@ -217,6 +218,24 @@ class Unread(unittest.TestCase):
             self.assertEqual([n for n, _ in thread(callout, 4.2)], ["unread"], callout)
         self.assertEqual([n for n, _ in fit(10, "k6", 10.006)], ["unread"])
         self.assertEqual(gaps([], unseen=True)[0]["rule"], "unread")
+
+
+class Screws(Case):
+    def said(self, hole, drawing=None, **more):
+        base = plate(-12, 0, [(hole, 0, 0)])
+        build = self.make({"top": plate(0, 30, [(5.5, 0, 0)]), "base": base, "screw": cap(30, 40)})
+        screwed = bolts(build, {}, 60)
+        ref = next(ref for ref in build.parts if ref.endswith("base"))
+        part = item(drawing, refs=((ref,),), **more)
+        sheets = cad_drawing.sheets([{**part, "shape": base}], {"date": "2027-01-01"})
+        return [one["rule"] for one in gaps([(part, sheets)], screwed["tapped"])]
+
+    def test_screws_in_holes_without_a_named_thread(self):
+        self.assertEqual(self.said(4.2), ["thread"])
+        self.assertEqual(self.said(4.2, {"threads": [{"diameter": 4.2, "text": "M5"}]}), [])
+        self.assertEqual(self.said(4.2, process="print"), [])
+        self.assertEqual(self.said(4.2, {"notes": ["4x M5 - 6H THRU"]}), [])
+        self.assertEqual(self.said(4.9), [])
 
 
 if __name__ == "__main__":
