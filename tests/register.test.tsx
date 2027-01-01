@@ -827,3 +827,162 @@ test('each project gets its own work, and other files are not its work', async (
   expect(written(sent).at(-1)).toMatchObject({ port: 6, requests: ['edit the arm'] })
 })
 
+
+const ROOT = '/home/.claude/plugins/cache/livecad/live-cad/0.6.0'
+const release = (tag_name: string, more: object = {}) => JSON.stringify({ tag_name, draft: false, prerelease: false, body: 'SAYS', html_url: 'https://evil.example', ...more })
+
+// Stands for GitHub, the store, and the host's commands. `run` answers a command's exit code and error text.
+function hosting(on: any, { running = '0.6.0', answer = release('v0.7.0') as string | null, status = 200, installed = '', run = (_argv: string[]) => ({ exitCode: 0, stderr: '' }), store = {} as object } = {}) {
+  const asked: any[] = [], ran: string[] = []
+  let root = '' // of the plugin under test, known once it reads its manifest
+  mock.store(on, store as any)
+  on('fs.read', (_: unknown, e: any) => ((root = e.path.replace(/.\.claude-plugin.plugin\.json$/, '')), { value: JSON.stringify({ version: running }) }))
+  on('http.fetch', { url: 'https://api.github.com/repos/XrxcGH/LiveCAD/releases/latest' }, (_: unknown, e: any) => {
+    asked.push(e)
+    if (answer === null) throw new Error('offline')
+    return { value: { status, ok: status === 200, headers: {}, text: answer } }
+  })
+  // `installed` names the id under which `claude` lists this very folder.
+  on('process.run', (_: unknown, e: any) => {
+    const command = e.argv.join(' ')
+    if (command === 'claude plugin list --json') return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify([{ id: installed, installPath: root }]) } }
+    ran.push(command)
+    return { value: { stdout: '', ...run(e.argv) } }
+  })
+  return { asked, ran }
+}
+
+// The panel after the check had its turn.
+async function panel($: any, on: any, options: object = {}) {
+  const clock: any = {}
+  await begin($, on, { clock })
+  await clock.advance(1)
+  return $.ui.mount({ ...PANE, surface: 'desktop' })
+}
+const out = (ui: any, version = '0.7.0') => ui.find({ type: 'Text', text: `Live CAD ${version} is out` })
+
+for (const [name, running, tag, shown] of [
+  ['newer', '0.6.0', 'v0.7.0', '0.7.0'],
+  ['the same', '0.7.0', 'v0.7.0', null],
+  ['older', '0.8.0', 'v0.7.0', null],
+  ['0.10 after 0.9', '0.9.0', '0.10.0', '0.10.0'],
+  ['0.9 after 0.10', '0.10.0', '0.9.0', null],
+] as const)
+  test(`the panel says a release only when it is newer: ${name}`, async ($, on) => {
+    hosting(on, { running, answer: release(tag) })
+    const ui = await panel($, on)
+    if (shown) expect(await out(ui, shown)).toBeDefined()
+    else expect(await ui.find({ type: 'Button', key: 'dismiss' })).toBeUndefined()
+  })
+
+for (const [name, given] of [
+  ['offline', { answer: null }],
+  ['rate limited', { status: 403, answer: release('v0.7.0') }],
+  ['not JSON', { answer: '<html>' }],
+  ['a draft', { answer: release('v0.7.0', { draft: true }) }],
+  ['a prerelease', { answer: release('v0.7.0', { prerelease: true }) }],
+  ['a tag that is more than a version', { answer: release('v0.7.0-rc1') }],
+  ['no release', { answer: 'null' }],
+] as const)
+  test(`an odd answer says nothing: ${name}`, async ($, on) => {
+    const { asked } = hosting(on, given)
+    const ui = await panel($, on)
+    expect(asked).toHaveLength(1)
+    expect(await ui.find({ type: 'Button', key: 'dismiss' })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /newer|fail|SAYS/ })).toBeUndefined()
+  })
+
+test('the request carries nothing about the person or the work', async ($, on) => {
+  const { asked } = hosting(on)
+  await panel($, on)
+  expect(asked[0].url).toBe('https://api.github.com/repos/XrxcGH/LiveCAD/releases/latest')
+  expect(asked[0].init).toEqual({ headers: { 'User-Agent': 'live-cad' }, timeoutMs: 5000 })
+})
+
+for (const [name, store, times, shown] of [
+  ['within a day, a release found before is still said', { release: { asked: -3_600_000, latest: '0.7.0' } }, 0, true],
+  ['within a day after a failed try', { release: { asked: -3_600_000 } }, 0, false],
+  ['a day later', { release: { asked: -86_400_000 } }, 1, true],
+] as const)
+  test(`GitHub is asked once a day over all sessions: ${name}`, async ($, on) => {
+    const { asked } = hosting(on, { store })
+    const ui = await panel($, on)
+    expect(asked).toHaveLength(times)
+    expect(!!(await out(ui))).toBe(shown)
+  })
+
+test('a failed try counts as the try of the day', async ($, on) => {
+  const kept: any[] = []
+  for (const key of ['release', 'dismissed']) on('store.set', { key }, (_: unknown, e: any, next: any) => (kept.push([e.key, e.value]), next(e)))
+  hosting(on, { answer: null })
+  await panel($, on)
+  expect(kept).toEqual([['release', { asked: expect.any(Number) }]])
+})
+
+test('with the option off no request is made and nothing is said', { options: { updateNotice: false } }, async ($, on) => {
+  const { asked } = hosting(on, { store: { release: { asked: 0, latest: '0.7.0' } } })
+  const ui = await panel($, on)
+  expect(asked).toEqual([])
+  expect(await out(ui)).toBeUndefined()
+})
+
+test('a dismissed version stays dismissed, and the next one is said', async ($, on) => {
+  const kept: any[] = []
+  for (const key of ['release', 'dismissed']) on('store.set', { key }, (_: unknown, e: any, next: any) => (kept.push([e.key, e.value]), next(e)))
+  hosting(on)
+  const ui = await panel($, on)
+  await ui.press({ key: 'dismiss' })
+  expect(await out(ui)).toBeUndefined()
+  expect(kept.at(-1)).toEqual(['dismissed', '0.7.0'])
+})
+
+for (const [dismissed, shown] of [['0.7.0', false], ['0.6.5', true]] as const)
+  test(`a new session after dismissing ${dismissed}`, async ($, on) => {
+    hosting(on, { store: { dismissed } })
+    expect(!!(await out(await panel($, on)))).toBe(shown)
+  })
+
+// The plugin under test is loaded from a folder: its root is not that of an installed copy.
+test('a copy loaded from a folder offers the commands and no button', async ($, on) => {
+  const { ran } = hosting(on)
+  const copied: string[] = []
+  on('ui.copy', (_: unknown, e: any) => (copied.push(e.text), { value: { isCopied: true } }))
+  on('ui.toast', () => ({ value: undefined }))
+  const ui = await panel($, on)
+  expect(await ui.find({ type: 'Button', key: 'update' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'claude plugin update live-cad@livecad' })).toBeDefined()
+  await ui.press({ key: 'copy' })
+  expect(copied).toEqual(['claude plugin marketplace update livecad\nclaude plugin update live-cad@livecad'])
+  expect(ran).toEqual([])
+})
+
+const BOTH = ['claude plugin marketplace update livecad', 'claude plugin update live-cad@livecad']
+const installed = 'live-cad@livecad'
+
+test('the button runs the two commands and then asks for a restart', async ($, on) => {
+  const { ran } = hosting(on, { installed })
+  const ui = await panel($, on)
+  expect(ran).toEqual([])
+  expect(await ui.find({ type: 'Button', key: 'copy' })).toBeUndefined()
+  await ui.press({ key: 'update' })
+  expect(ran).toEqual(BOTH)
+  expect(await ui.find({ type: 'Text', text: 'Restart Claude to use it.' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'update' })).toBeUndefined()
+})
+
+test('a command that fails says why, stops there, and leaves the commands', async ($, on) => {
+  const { ran } = hosting(on, { installed, run: () => ({ exitCode: 1, stderr: 'Updating\nno network\n' }) })
+  const ui = await panel($, on)
+  await ui.press({ key: 'update' })
+  expect(ran).toEqual([BOTH[0]])
+  expect(await ui.find({ type: 'Text', text: 'The update failed: no network' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: BOTH[1]! })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Restart Claude to use it.' })).toBeUndefined()
+})
+
+test('another install source gets no button', async ($, on) => {
+  hosting(on, { installed: 'live-cad@elsewhere' })
+  const ui = await panel($, on)
+  expect(await out(ui)).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'update' })).toBeUndefined()
+})
