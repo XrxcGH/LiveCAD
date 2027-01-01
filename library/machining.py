@@ -189,6 +189,7 @@ def screw_length(size, grip, hold, kind=None):
         start = made.length_offset() + made.grip_length + made.thread_offset  # where the thread starts
         # no screw has thread in the two pitches under its head, and a thinner grip than that is no plain shank
         if start > max(grip, 2 * made.thread_pitch) + 1e-3:
+            longest = max(longest, min(start + made.thread_length, grip + hold) - max(start, grip))
             continue
         have = start + made.thread_length - max(start, grip)  # all of it past the grip: the screw goes that deep
         if have >= hold - 1e-6:
