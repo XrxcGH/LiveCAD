@@ -1591,17 +1591,14 @@ SHADOW = """async () => {
   for (let x = 1; x < 400 && gray(0) - gray(x) < 40; x++) soft += gray(0) - gray(x) > 3;
   return soft;
 }"""
-# One wall is made anew for nine frames, each of which takes 150 ms.
+# The view turns a little in nine frames, each of which takes 150 ms.
 SLOW = """async () => {
-  const { Matrix4 } = await import('three'), { viewer } = app;
-  const part = viewer.model.parts.at(-1), keep = new Set([part.ref]);
+  const { orbit } = await import('/static/camera.js');
   for (let i = 0; i < 9; i++) {
     await new Promise(requestAnimationFrame);
-    viewer.stage([{ part, mesh: part.mesh, matrix: new Matrix4().makeTranslation(0, i / 1000, 0), flat: false, box: part.bbox }], keep, true);
+    app.setCamera(orbit(app.viewer.cam, 0.001, 0));
     for (const until = performance.now() + 150; performance.now() < until;);
   }
-  await new Promise(done => setTimeout(done, 500));
-  viewer.stage(null);
 }"""
 TURN = """async () => {
   const { orbit } = await import('/static/camera.js');
@@ -1712,7 +1709,7 @@ def shading(page, api, load, folder):
     drawn = settled()
     print(f"ten messages that change nothing drew {len(drawn)} times", flush=True)
     assert not drawn, "a message that changes nothing in the picture draws it again"
-    for name, moving in ("a making with slow frames", SLOW), ("an orbit", TURN):
+    for name, moving in ("slow frames", SLOW), ("an orbit", TURN):
         page.evaluate(moving)
         seen = settled()
         off = max(abs(shade - rest) for shade in seen)

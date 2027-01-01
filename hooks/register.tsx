@@ -240,7 +240,7 @@ function describeChecks({ build, seconds, running, error, overlaps, loose, unclo
     ...list('Loose: these touch nothing else', loose.map(([first, ...rest]) => short(first!) + (rest.length ? `, with ${rest.length} more that hold only to it` : ''))),
     ...list('Overlaps with these can be missed, as built or in motion', unclosed.map(ref => `${short(ref)}, not a closed solid`)),
     ...list('Screwed joints', (screws?.findings ?? []).map(one =>
-      `${short(one.screws[0]!)}${one.parts.length ? ` in ${short(one.parts[0]!)}` : ''}${many(one.count)}: ${one.text}`)),
+      `${short(one.screws[0]!)}${one.parts.length ? ` in ${short(one.parts[0]!)}` : ''}${many(one.count, false)}: ${one.text}`)),
     ...(screws?.whole ? once(WHOLE) : []),
     ...list('Cannot be made as they are', [...wrong].map(([what, where]) => `${what} On: ${some(where)}`)),
     ...list('Strength', strength.map(one => `${parts(one.refs)}: ${one.ok ? 'passes' : 'FAILS'}` +
