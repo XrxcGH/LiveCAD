@@ -957,7 +957,9 @@ result = Box(1, 1, 1)
         answer = run("view(hidden=[])\n1 / 0")
         self.assertIn("ZeroDivisionError", answer["error"])
         self.assertEqual(self.server.ok("/api/state")["view"]["hidden"], ["ball"])  # nothing applied on error
-        self.assertIn("timed out", run("print('a')\nimport time\ntime.sleep(60)", timeout=3)["error"])
+        late = run("print('printed before')\nimport time\ntime.sleep(60)", timeout=3)
+        self.assertIn("timed out", late["error"])
+        self.assertIn("printed before", late["output"])
 
         # saved: builds at once, in a warm process that has forgotten the last script's imports and builtins
         time.sleep(1)
@@ -1064,8 +1066,6 @@ result = Box(1, 1, 1)
         lines = [one for one in self.server.request("/api/state")[1]["activity"] if one["kind"] == "check" and "to settle" in one["text"]]
         self.assertEqual([one["by"] for one in lines], ["claude", "person"])
 
-        # two parts with one number, in one file and in a file for each
-        state = self.open("twice.py", "from build123d import *\na, b = Box(10, 10, 5), Pos(30) * Box(12, 12, 5)\n"
         # a material set in the window colors the file too
         status, looked = self.look(["pin"], material="brass")
         self.assertEqual(status, 200, looked)
@@ -1073,6 +1073,8 @@ result = Box(1, 1, 1)
         red, _, blue = map(float, re.search(r"COLOUR_RGB\('',([^)]+)\)", data)[1].split(","))
         self.assertGreater(red, blue + 0.1)
 
+        # two parts with one number, in one file and in a file for each
+        state = self.open("twice.py", "from build123d import *\na, b = Box(10, 10, 5), Pos(30) * Box(12, 12, 5)\n"
                           "a.label, b.label = 'GBX-101 A', 'GBX-101 B'\nresult = Compound(label='M', children=[a, b])\n")
         self.assertEqual(state["build"]["status"], "ok", state["build"])
         for name, more in (("twice.pdf", {}), ("twice", {"each": True, "format": "pdf"})):

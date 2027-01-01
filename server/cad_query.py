@@ -1,5 +1,6 @@
 """A kept build's exact shapes: measure, run code, export, compare."""
 import ast
+import contextlib
 import csv
 import hashlib
 import json
@@ -174,7 +175,11 @@ class Build:
         if len(picks) == 2:
             (first, _, d1, p1), (second, _, d2, p2) = picks
             def between(x, y):
-                found = BRepExtrema_DistShapeShape(x, y)
+                found = BRepExtrema_DistShapeShape()
+                found.LoadS1(x)
+                found.LoadS2(y)
+                found.SetMultiThread(True)  # toothed and other many-faced parts take half the time or less
+                found.Perform()
                 if not found.IsDone():
                     raise ValueError("the distance could not be computed")
                 return found
@@ -233,6 +238,8 @@ def run(job):
         main = sys.modules["__main__"] = types.ModuleType("__main__")
         main.__file__ = job["path"]
     with captured(job["log"]):
+        with contextlib.suppress(AttributeError, ValueError):
+            sys.stdout.reconfigure(line_buffering=True)  # what was printed stays when the time limit ends the worker
         try:
             tree = ast.parse(job["code"], "<run>")
             last = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None
