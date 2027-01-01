@@ -38,7 +38,7 @@ class Case(unittest.TestCase):
         self.number += 1
         out = os.path.join(self.folder.name, f"b{self.number}")
         os.makedirs(out)
-        worker.save([(ref, ref, None, (None, None), shape.wrapped, extra.get(ref, {})) for ref, shape in shapes.items()], [],
+        worker.save([(ref, ref, None, (None, None), shape.wrapped, extra.get(ref, {})) for ref, shape in shapes.items()], [], [],
                     self.folder.name, out, self.number)
         return Build(self.folder.name, self.number)
 
