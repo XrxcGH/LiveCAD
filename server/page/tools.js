@@ -252,7 +252,9 @@ export function exportDialog(refs) {
       link.remove();
       setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
       const left = decodeURIComponent(res.headers.get('X-Left') ?? '');
-      if (left) say(`Left out: ${left}`, 12_000);
+      const gaps = Number(res.headers.get('X-Gaps'));
+      const told = [left && `Left out: ${left}`, gaps && `${gaps} ${gaps === 1 ? 'thing' : 'things'} to settle on the drawings: see Activity`];
+      if (told.some(Boolean)) say(told.filter(Boolean).join('. '), 12_000);
     } catch (error) {
       say(`Could not export: ${error.message}`, 8000);
     }

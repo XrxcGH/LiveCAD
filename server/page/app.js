@@ -142,8 +142,9 @@ function resized() {
   const shape = viewer.size[0] / viewer.size[1];
   viewer.resize();
   if (viewer.size[0] / viewer.size[1] !== shape && follow && viewer.model && !goto && !nav.busy()) {
-    const to = fitted(animation?.to ?? viewer.cam, follow);
+    const to = fitted(animation?.to ?? viewer.cam, follow), was = view.camera;
     stopAnimation();
+    app.refitted?.(was, to);
     view.camera = viewer.cam = to;
     shareCamera({ camera: viewer.cam });
   }
@@ -253,6 +254,8 @@ function loadModel() {
     modelPath = path;
     liveModel = model;
     if (app.past) return;
+    // These keep what was there before them, which was of the other model.
+    if (opened && ['section', 'explode', 'compare', 'move'].includes(dialogId())) closeDialog(true);
     leave();
     stopSteps(); // it hides the parts that the box is of
     const left = carryMaking();
@@ -359,7 +362,8 @@ function drawStress() {
   showStress(viewer, entry.refs, entry).catch(error => {
     stressed = null;
     complain(error.message);
-    update({ stress: null });
+    unlight();  // what the finding changed is put back
+    if (view.stress) update({ stress: null });
   });
 }
 

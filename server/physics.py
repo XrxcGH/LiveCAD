@@ -7,9 +7,11 @@
 MuJoCo simulates one rigid body per joint, from the bodies file that cad_bodies.py writes. The job's code says what
 drives it:
 
-    motor("Shoulder", torque=2.6, speed=5676, ratio=48, count=1, efficiency=0.9, inertia=0)
+    motor("Shoulder", torque=2.6, speed=5676, ratio=48, count=1, efficiency=0.9, inertia=0, limit=None)
         A DC motor: stall torque in N·m and free speed in rpm at the motor, then the gearing. A slide also takes
         radius=15 (mm of the drum or pinion) or lead=8 (mm per turn of a screw). inertia is in kg·m² at the motor.
+        limit is the largest torque in N·m at the motor, where its controller limits the current. torque and speed stay
+        those of the data sheet, so the speed under a load below the limit stays right.
     goal("Shoulder", 90, at=0.5, kp=None, kd=None)   go there from 0.5 s on; kp in N·m per degree (or N per mm)
     friction("Shoulder", 0.2)                        N·m or N against the motion
     load("lamp/arm", 2.5, at=(0, 0, 200))            kg more, fixed to a part, at a point of the model as built
@@ -120,7 +122,7 @@ class Script:
             raise ValueError(f"There is no part {ref}. Parts and assemblies: {', '.join(every[:20])}{more}.")
         return found
 
-    def motor(self, name, torque, speed, ratio=1, count=1, efficiency=0.9, inertia=0, radius=None, lead=None):
+    def motor(self, name, torque, speed, ratio=1, count=1, efficiency=0.9, inertia=0, radius=None, lead=None, limit=None):
         kind = self.joint(name)["kind"]
         torque, speed, ratio = positive(torque, "torque"), positive(speed, "speed"), positive(ratio, "ratio")
         count, inertia = positive(count, "count"), positive(inertia, "inertia", True)
@@ -134,8 +136,9 @@ class Script:
         elif radius is not None or lead is not None:
             raise ValueError(f"{name} is a hinge: radius and lead are for slides.")
         stall = torque * ratio * count * efficiency / arm
+        top = stall if limit is None else stall * min(1.0, positive(limit, "limit") / torque)
         free = speed * math.pi / 30 / ratio * arm
-        self.motors[name] = SimpleNamespace(stall=stall, slope=stall / free, efficiency=efficiency,
+        self.motors[name] = SimpleNamespace(stall=stall, top=top, slope=stall / free, efficiency=efficiency,
                                             armature=inertia * count * (ratio / arm) ** 2)
 
     def goal(self, name, value, at=0, kp=None, kd=None):
@@ -578,6 +581,7 @@ def simulate(machine, control, seconds, last, keep):
                     raise ValueError(f"control gives {name} a duty that is not a number.")
         mujoco.mj_fullM(model, state, inertia)
         applied, before = np.zeros(len(motored)), np.zeros(len(motored))
+        held_back = np.zeros(len(motored), bool)
         for n, name in enumerate(motored):
             motor, k = script.motors[name], names.index(name)
             position, rate = state.qpos[qadr[k]], state.qvel[dofs[k]]
@@ -594,7 +598,7 @@ def simulate(machine, control, seconds, last, keep):
                 held = sum(r * state.qfrc_bias[d] for d, r in groups[n])  # gravity and the like
                 if kp is None:
                     heavy = sum(r * r * inertia[d, d] for d, r in groups[n])
-                    braking = max(motor.stall - abs(held), 0.1 * motor.stall) / heavy
+                    braking = max(motor.top - abs(held), 0.1 * motor.top) / heavy
                     # as fast as it can still stop, and critically damped near the goal
                     fastest = motor.stall / motor.slope
                     want = math.copysign(min(WN / 2 * abs(error), math.sqrt(braking * abs(error)), fastest), error)
@@ -602,14 +606,17 @@ def simulate(machine, control, seconds, last, keep):
                         integral[n] = 0.0
                     stuck[n] = stuck[n] + step if abs(rate) < 0.2 * abs(want) else 0.0
                     if stuck[n] > STUCK:  # held back, not just starting: push harder, as far as the motor goes
-                        integral[n] += min(4 * motor.stall / (NEAR * unit), heavy * WN ** 3) * error * step
-                        integral[n] = max(-motor.stall, min(motor.stall, integral[n]))
+                        integral[n] += min(4 * motor.top / (NEAR * unit), heavy * WN ** 3) * error * step
+                        integral[n] = max(-motor.top, min(motor.top, integral[n]))
                     effort = 2 * WN * heavy * (want - rate) + integral[n] + held
                 else:
                     effort = (kp * error - kd * rate) / unit + held
                 u = max(-1.0, min(1.0, (effort + motor.slope * rate) / motor.stall))
-            raw = u * motor.stall - motor.slope * rate  # the motor's straight line, never more than stall
-            state.qfrc_applied[dofs[k]] = applied[n] = max(-motor.stall, min(motor.stall, raw))
+            raw = u * motor.stall - motor.slope * rate  # the motor's straight line, never more than stall or its limit
+            state.qfrc_applied[dofs[k]] = applied[n] = max(-motor.top, min(motor.top, raw))
+            if motor.top < motor.stall:  # at its current limit the torque does not fall with speed, so no back EMF then
+                held_back[n] = abs(raw) >= motor.top
+                model.dof_armature[dofs[k]] = motor.armature + (0 if held_back[n] else step * motor.slope)
             before[n] = rate
         state.xfrc_applied[:] = 0
         for body, local, push, start, end in pushes:
@@ -647,8 +654,8 @@ def simulate(machine, control, seconds, last, keep):
         for n, name in enumerate(motored):
             k = names.index(name)
             motor = script.motors[name]
-            got = applied[n] - motor.slope * (state.qvel[dofs[k]] - before[n])  # with the speed it ended at
-            torque[i + 1, n] = max(-motor.stall, min(motor.stall, got))
+            got = applied[n] - (0 if held_back[n] else motor.slope * (state.qvel[dofs[k]] - before[n]))  # with its end speed
+            torque[i + 1, n] = max(-motor.top, min(motor.top, got))
         if names:
             mujoco.mj_rnePostConstraint(model, state)
             turn = state.xmat[moving].reshape(-1, 3, 3)

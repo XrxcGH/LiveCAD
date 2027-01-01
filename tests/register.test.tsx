@@ -388,6 +388,26 @@ test('a finding comes in full once, then as a number, and all lists it again', a
   expect(await check()).toContain('1 listed before is gone.')
 })
 
+test('the note on how deep a tapped hole counts is not a finding that goes', async ($, on) => {
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [], screws: { checked: 1, findings: [], skipped: [], whole: 1 } }
+  const state = { ...OK, checks } as any
+  await begin($, on, { state })
+  const check = async () => String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1' } as any)).result)
+  expect(await check()).toContain('A tapped hole counts as thread')
+  state.checks = { ...checks, screws: { checked: 1, findings: [], skipped: [] } }
+  expect(await check()).not.toContain('listed before')
+})
+
+test('an export of drawings ends with what they leave open', async ($, on) => {
+  const gaps = [{ rule: 'depth', text: 'The depth is not said.', parts: ['GBX-102 Front Plate'] }, { rule: 'unread', text: '"10 k6" was not compared.', parts: [] }]
+  const exported = { files: [{ path: '/a.pdf', refs: [], count: 1, size: 10 }], left: [], gaps }
+  await begin($, on, { exported })
+  const run = async () => String((await $.tool.call({ tool: 'mcp__live-cad__export', path: '/a.pdf', agentId: 'a1' } as any)).result)
+  expect(await run()).toContain('To settle on the drawings:\nGBX-102 Front Plate: The depth is not said.\n"10 k6" was not compared.')
+  exported.gaps = []
+  expect(await run()).not.toContain('To settle')
+})
+
 test('what to do about a screw without its thread is said once, and only with new ones', async ($, on) => {
   const hint = 'If this is a screw in its thread, name the thread.'
   const cut = (b: string) => ({ a: 'asm/base', b, pairs: [], count: 1, volume: 4, depth: 0.4, center: [0, 0, 0], kind: 'overlap', hint })
@@ -465,6 +485,39 @@ test('a build, a check, and a look name the mass limits', async ($, on) => {
   expect(String((await $.tool.call({ tool: 'mcp__live-cad__look', refs: ['asm/post'], density: 2 })).result)).toContain(over)
 })
 
+test('a build, a check, and a look name the requirements that are not kept', async ($, on) => {
+  const one = (name: string, ok: boolean | null, text: string) => ({ name, ref: 'asm', ok, text, refs: ['asm'], pose: {} })
+  const requirements = [one('Height', false, 'Z 2012 mm, at most 2000'), one('Gap', null, 'No time left in this build.'), one('Width', true, 'X 9 mm, at most 10'),
+    ...Array.from({ length: 21 }, (_, n) => one(`Room ${n}`, false, '1 mm between A and B, at least 2'))]
+  const limits = [{ ref: 'asm', name: 'Mass', mass: 5000.004, max: 5000, missing: 0 }, { ref: 'asm/post', name: 'Post mass', mass: 1, max: 2, missing: 3 },
+    { ref: 'asm/pin', name: 'Pin mass', mass: 1, max: 2, missing: 0 }, { ref: 'asm/base', mass: 1, max: 2, missing: 0 }]
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [] }
+  const build = { ...OK.build, summary: { ...OK.build.summary!, requirements, dropped: ['Reach', 'Reduction'] } }
+  await begin($, on, { state: { ...OK, build, checks, mass: { ...OK.mass!, limits } } })
+  const broken = 'REQUIREMENT BROKEN: Height: Z 2012 mm, at most 2000\n'
+  const built = String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)
+  expect(built).toContain(broken)
+  expect(built).toContain('REQUIREMENT BROKEN: Room 18: 1 mm between A and B, at least 2\nand 3 more\n')
+  expect(built).toContain('Requirement not known to be kept: Gap: No time left in this build.\n')
+  expect(built).toContain('Requirement not known to be kept: Post mass: asm/post 1 of 2 g, without 3 parts that have no mass\n')
+  expect(built).toContain('Requirements kept: 2\n')
+  expect(built).toContain('Requirements that are gone since the build before: Reach, Reduction. ')
+  expect(built).toContain('a boolean, a fillet, or a mirror drops it')
+  expect(built).not.toContain('OVER ITS MASS LIMIT')
+  expect(built).toContain('Mass limits kept: asm/base 1 of 2 g')
+  expect(built).not.toContain('Mass limits not known')
+  const checked = String((await $.tool.call({ tool: 'mcp__live-cad__check' })).result)
+  expect(checked).toContain(broken)
+  expect(checked).not.toContain('nothing wrong')
+  expect(checked).not.toContain('Reach')  // the build said it
+  // A look can change a mass, and no size or gap.
+  const looked = String((await $.tool.call({ tool: 'mcp__live-cad__look', refs: ['asm/post'], density: 2 })).result)
+  expect(looked).toContain('REQUIREMENT BROKEN: Mass: asm 5.000004 of 5 kg')
+  expect(looked).toContain('Requirement not known to be kept: Post mass: ')
+  expect(looked).not.toContain('Height')
+  expect(looked).not.toContain('Gap')
+})
+
 test('a strength study tells buckling and the lowest frequency', async ($, on) => {
   const one = { refs: ['asm/post'], ok: false, safety: 10.8, needs: 2, stress: 25, where: [0, 0, 0], deflection: 0.1, limit: null, buckling: 1.4, frequency: 202.7, above: 250, notes: [] }
   const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [one], unclosed: ['asm/skin'] }
@@ -472,6 +525,16 @@ test('a strength study tells buckling and the lowest frequency', async ($, on) =
   const answer = String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1' } as any)).result)
   expect(answer).toContain('bends 0.1 mm, buckles at 1.4 times the loads of 2 needed, 202.7 Hz of 250 needed')
   expect(answer).toContain('Overlaps with these can be missed, as built or in motion (1):\n- asm/skin, not a closed solid')
+})
+
+test('a check tells the screwed joints and how many screws it looked at', async ($, on) => {
+  const screws = { checked: 4, whole: 4, findings: [{ rule: 'short', text: '7 mm of thread.', count: 4, screws: ['asm/screw'], parts: ['asm/base'] }], skipped: [{ why: 'a shoulder screw', count: 1, screws: ['asm/pivot'] }] }
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [], screws }
+  await begin($, on, { state: { ...OK, checks } })
+  const answer = String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1' } as any)).result)
+  expect(answer).toContain('- asm/screw in asm/base (4 of these): 7 mm of thread.')
+  expect(answer).toContain('Screws: 4 checked, 1 not (a shoulder screw, such as asm/pivot).')
+  expect(answer).toContain('A tapped hole counts as thread over its whole length, unless its `drawing` thread says a `depth`.')
 })
 
 test('simulate runs the code and says what each joint did, or why it stopped', async ($, on) => {
@@ -554,6 +617,8 @@ test('a report says when its film failed or is not done', async ($, on) => {
   expect(await report(null)).toBe('Saved /work/r.pdf, 3 pages.')
   expect(await report('still running')).toContain('The film is still being made, so it is not in it.')
   expect(await report('the page was closed')).toContain('The film failed: the page was closed.')
+  Object.assign(exported, { checking: true })
+  expect(await report(null)).toContain('The checks still run, so their results are not in it.')
 })
 
 test('a measurement is a few short lines, without the mesh', async ($, on) => {

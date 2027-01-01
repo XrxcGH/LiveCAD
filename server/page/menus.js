@@ -41,7 +41,7 @@ export function copiesOf(refs) {
 
 // target: { refs: the parts it acts on, face?: a face ref, point?: on it }. null is empty space.
 export function contextMenu(target, x, y, from) {
-  const showAll = () => app.update({ hidden: [], ghost: [] });
+  const showAll = () => app.update({ hidden: [], ghost: [], highlight: {} });
   if (!target) {
     return openMenu(x, y, [
       { label: 'Zoom to fit', hint: 'F', run: () => app.fit([]) },

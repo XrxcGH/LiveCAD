@@ -1,6 +1,7 @@
 """uv run --with playwright python server/test_page.py  (needs Chrome: Playwright's Chromium has no H.264)"""
 import base64
 import itertools
+import contextlib
 import json
 import math
 import re
@@ -29,6 +30,17 @@ plate = Pos(10, 30, 0) * Box(30, 30, 5)
 plate.label = "plate"
 hinge(plate, Axis.X, "Swing", limits=(0, 90))
 show(Compound(label="machine", children=[Compound(label="Gearbox", children=pins), plate]))
+"""
+# A screw with a nut that holds, beside a loose part.
+BOLTED = """from build123d import *
+from bd_warehouse.fastener import HexNut, SocketHeadCapScrew
+plate = Box(20, 20, 10, align=(Align.CENTER, Align.CENTER, Align.MIN)) - Cylinder(2.75, 30)
+screw = Pos(0, 0, 10) * SocketHeadCapScrew("M5-0.8", 16)
+nut = HexNut("M5-0.8")
+nut = Pos(0, 0, -nut.nut_thickness) * nut
+block = Pos(50, 0, 0) * Box(5, 5, 5)
+plate.label, block.label = "plate", "block"
+show(Compound(label="bolted", children=[plate, screw, nut, block]))
 """
 # A plate on a hinge, a tip that slides on it, a wheel that follows it the other way round, a rotor without limits, and
 # a block whose hole is open at the front.
@@ -662,6 +674,27 @@ def fixed(page, api, load, picture, folder, errors):
     page.locator(".check-row.entry", has_text="Not a closed solid: overlaps with it can be missed, as built or in motion.").wait_for(timeout=240_000)
     page.locator(".checks-head b", has_text="Passed, 1 part not checked").wait_for(timeout=240_000)
     assert page.locator(".checks-head.passed").count() == 0, "a surface that is not checked passes"
+
+    # What the script requires comes first, and a click shows it in the pose that it was measured in.
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    last = machine.read_text("utf-8")
+    machine.write_text(sound.replace("children=pins)]", "children=pins), plate]").replace("show(", "from require import require\n"
+                       "require(plate, 'Clear', gap=12, to='pin', pose={'Swing': 90})\nrequire(plate, 'Width', size=(30, None, None))\n"
+                       "require(pins[0], 'Pin mass', mass=0.0005)\nshow("), "utf-8")
+    broken = page.locator(".check-row.entry.bad", has_text="10 mm between plate and pin")
+    broken.wait_for(timeout=240_000)
+    for i, texts in enumerate((("Requirements", "1 of 3 broken"), ("Clear", "Broken"), ("Pin mass", "1 part has no mass"), ("Width", "Kept"))):
+        row = page.locator(f"#check-{i}").inner_text()
+        assert all(text in row for text in texts), row
+    wait_until(page, "app.viewer.model.parts.length === 3 && app.viewer.model.id === app.state.build.shown")
+    broken.click()
+    view = settle()["view"]
+    assert view["pose"] == {"Swing": 90} and "machine/plate" in view["highlight"] and len(view["highlight"]) == 2, view
+    page.keyboard.press("Escape")
+    assert settle()["view"]["pose"] == {}, "the model stays in the pose of a requirement"
+    machine.write_text(last, "utf-8")
+    broken.wait_for(state="detached", timeout=240_000)
+    wait_until(page, "app.viewer.model.id === app.state.build.shown")
     page.locator("#dockClose").click()
 
     # A build that is played back lists its own parts, without those that it took out.
@@ -709,10 +742,433 @@ plate = Pos'''), "utf-8")
     page.keyboard.press("Escape")
 
 
+    # A group with only its heading, as when every screw holds: the keys step over it, and the page goes on.
+    machine.write_text(BOLTED, "utf-8")
+    run_tool(page, "Checks panel")
+    # by its part: the rows of the model before are still there until this one is checked, and hidden ones stay in the list
+    loose = page.locator(".check-row.entry:visible", has_text="block").filter(has_text="Touches nothing else.")
+    loose.wait_for(timeout=240_000)
+    for key in ("Home", "ArrowUp"):
+        page.get_by_role("listbox", name="Findings").press(key)
+        assert "Touches nothing else." in page.locator(".check-row.active").inner_text(timeout=10_000), key
+    # A heading and the number beside it stand on one line, though their sizes differ.
+    uneven = [f for f in page.evaluate((HERE / "test_spacing.js").read_text("utf-8")) if f.startswith("baselines differ #check-")]
+    assert not uneven, uneven
+    page.locator("#dockClose").click()
+
+
 def turned(point, degrees):
     """A point after a turn about the X axis."""
     (x, y, z), a = point, math.radians(degrees)
     return [x, y * math.cos(a) - z * math.sin(a), y * math.sin(a) + z * math.cos(a)]
+
+
+# What a second look at the window found, each on a page of its own: a plate on a hinge, two boxes that overlap, and one
+# above the hinge that the plate swings into.
+WINDOW = """from build123d import *
+from motion import hinge
+plate = Pos(0, 30, 0) * Box(30, 40, HIGH)
+plate.label = "plate"
+hinge(plate, Axis.X, "Swing", limits=(0, LIMIT))
+a, b = Pos(-60, 0, 0) * Box(20, 20, 20), Pos(-45, 0, 0) * Box(20, 20, 20)
+a.label, b.label = "a", "b"
+stop = Pos(0, 25, 30) * Box(10, 10, 10)
+stop.label = "stop"
+for part in plate, a, b, stop:
+    part.material = "alu_g6061_t6"
+show(Compound(label="win", children=[plate, a, b, stop]))
+"""
+
+
+def window_text(high=5, limit=90):
+    return WINDOW.replace("HIGH", str(high)).replace("LIMIT", str(limit))
+
+
+def settled(page, api):
+    page.wait_for_timeout(700)
+    while True:  # a page on a slow machine hears of a change later
+        state = api("state")
+        page.evaluate(SEEN, state["rev"])
+        if api("state")["rev"] == state["rev"]:
+            return state
+
+
+def checked(page, api):
+    for _ in range(480):
+        state = api("state")
+        if (state["checks"] or {}).get("build") == state["build"]["shown"] and not state["checks"]["running"]:
+            return state
+        page.wait_for_timeout(500)
+    raise AssertionError("the checks do not end")
+
+
+def opened(page, api, load, folder, name, text):
+    """A model in a page that was just loaded, with a plain view and no panel."""
+    file = folder / name
+    file.write_text(text, "utf-8")
+    assert api("open", {"path": str(file), "wait": 240})["build"]["status"] == "ok"
+    checked(page, api)
+    api("view", {"pose": {}, "selection": [], "highlight": {}, "ghost": [], "hidden": [], "section": None, "stress": None, "by": "claude"})
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    wait_until(page, "app.viewer.model && app.viewer.model.id === app.state.build.shown")
+    if page.locator("#dock").is_visible():
+        page.locator("#dockClose").click()
+    return file
+
+
+def finding(page, text):
+    run_tool(page, "Checks panel")
+    page.locator(".check-row.entry:visible", has_text=text).first.click(timeout=240_000)
+
+
+# A film made with an encoder that fails after its first picture, as one does while the next build loads, or that takes
+# pictures and never finishes one. What the film then says.
+ENCODER = """async ([how, alone]) => {
+  const [{ makeFilm }, { loadHistory }] = await Promise.all(['/static/film.js', '/static/playback.js'].map(m => import(m)));
+  const real = window.VideoEncoder, stop = new AbortController();
+  window.VideoEncoder = class extends EventTarget {
+    static isConfigSupported = async () => ({ supported: true });
+    constructor({ error }) { super(); this.fail = error; this.state = 'configured'; this.encodeQueueSize = 0; }
+    configure() {}
+    encode() {
+      if (how === 'flushes') return;  // takes every picture, and its last flush never ends
+      if (how === 'stalls') return void (this.encodeQueueSize = 100);
+      if (this.state === 'closed') throw new DOMException("Cannot call 'encode' on a closed codec.", 'InvalidStateError');
+      this.state = 'closed';
+      this.fail(new Error('the reason'));
+      throw new DOMException("Cannot call 'encode' on a closed codec.", 'InvalidStateError');
+    }
+    flush() { return new Promise(() => {}); }
+    close() { this.state = 'closed'; }
+  };
+  if (!alone) setTimeout(() => stop.abort(), 5000);
+  try {
+    const film = makeFilm(await loadHistory(), { size: [320, 240], fps: 5, seconds: 2 }, { signal: stop.signal, stall: alone ? 3 : 60 }).then(() => 'a film', e => e.message);
+    return await Promise.race([film, new Promise(done => setTimeout(done, 60000, 'still waiting'))]);
+  } finally { window.VideoEncoder = real; }
+}"""
+
+def reset_under_a_finding(page, api, load, folder, errors):
+    """Claude resets the view while a strength finding is lit: the page must not put its own old view over that."""
+    text = LOADED.replace("SIZE", "10").replace("show(", 'hinge(block, Axis((230, 200, 50), (0, 0, 1)), "Swing", limits=(0, 90))\nshow(')
+    opened(page, api, load, folder, "reset.py", text)
+    drawn = "!!app.view.stress && !!document.querySelector('.stress-legend')?.getClientRects().length"
+    own = {"pose": {"Swing": 40}, "selection": ["loaded/block"]}
+
+    def view():
+        seen = settled(page, api)["view"]
+        return {"pose": seen["pose"], "selection": seen["selection"]}
+
+    # The page's own picture fails: what the finding changed is put back.
+    assert not errors, errors
+    api("view", {**own, "by": "claude"})
+    settled(page, api)
+    page.route("**/api/field?*", lambda route: route.abort())
+    finding(page, "arm")
+    page.wait_for_timeout(1500)
+    assert view() == own, f"a stress picture that fails leaves the view of its finding: {view()}"
+    page.unroute("**/api/field?*")
+    errors.clear()  # of the fetch that was cut on purpose
+    page.locator(".check-row.entry:visible", has_text="arm").first.click()
+    wait_until(page, drawn)
+    api("view", {"pose": {}, "selection": [], "stress": None, "by": "claude"})
+    page.wait_for_timeout(1500)
+    assert view() == {"pose": {}, "selection": []}, f"the page puts its old view over Claude's reset: {view()}"
+
+
+
+def escape_after_a_build(page, api, load, folder, errors):
+    """Escape after a build puts back neither a face of a changed part nor a joint position past its new limit."""
+    file = opened(page, api, load, folder, "escape.py", window_text())
+    api("view", {"pose": {"Swing": 80}, "selection": ["win/plate#face1"], "by": "claude"})
+    settled(page, api)
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["highlight"], "no finding is lit"
+    file.write_text(window_text(high=7, limit=60), "utf-8")
+    wait_until(page, "app.viewer.model.joints.get('Swing').limits[1] === 60 && app.viewer.model.id === app.state.build.shown", 240)
+    checked(page, api)
+    settled(page, api)
+    page.locator("#gl").focus()
+    page.keyboard.press("Escape")
+    view = settled(page, api)["view"]
+    assert (view["highlight"], view["ghost"], view["selection"]) == ({}, [], []), f"after Escape: {view}"
+
+
+
+def colors_after_a_reload(page, api, load, folder, errors):
+    """A page that loads again while a finding is lit keeps its colors, and Show all takes them away."""
+    opened(page, api, load, folder, "reload.py", window_text())
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["highlight"], "no finding is lit"
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    wait_until(page, "!!app.viewer.model")
+    page.evaluate("app.contextMenu(null, 100, 100)")
+    page.get_by_role("menuitem", name="Show all").click()
+    view = settled(page, api)["view"]
+    assert (view["highlight"], view["ghost"]) == ({}, []), f"Show all leaves colors: {view}"
+
+
+
+def live_after_an_older_build(page, api, load, folder, errors):
+    """Live after a look at a build that had only one sub-assembly hides nothing that nobody hid."""
+    file = opened(page, api, load, folder, "tabs.py", MACHINE)
+    grown = MACHINE.replace("show(", 'motor = Pos(60, 0, 0) * Box(5, 5, 5)\nmotor.label = "motor"\nshow(').replace("children=pins), plate]", "children=pins), plate, motor]")
+    # The build that is looked at takes no part out: one that did would still hold them, and its tab would not be current.
+    shown = api("state")["build"]["shown"]
+    file.write_text(MACHINE.replace("Box(30, 30, 5)", "Box(30, 30, 6)"), "utf-8")
+    wait_until(page, f"app.viewer.model.id !== {json.dumps(shown)}", 240)
+    file.write_text(grown, "utf-8")
+    wait_until(page, "app.viewer.model.parts.length === 4", 240)
+    api("view", {"hidden": ["machine/plate"], "by": "claude"})
+    settled(page, api)
+    page.locator("#track .slot").all()[-2].click()
+    wait_until(page, "!!app.past && app.viewer.model.parts.length === 3")
+    page.wait_for_timeout(700)
+    page.locator("#bLive").click()
+    view = settled(page, api)["view"]
+    assert view["hidden"] == ["machine/plate"], f"Live hid more parts: {view['hidden']}"
+
+
+
+def a_tab_picked_on_an_older_build(page, api, load, folder, errors):
+    """A tab that is picked while an older build is on screen does not hide the parts of the one picked before."""
+    two = MACHINE.replace("show(", 'motor = Pos(60, 0, 0) * Box(5, 5, 5)\nmotor.label = "motor"\nshow(').replace(
+        "children=pins), plate]", 'children=pins), Compound(label="Drive", children=[plate, motor])]')
+    file = opened(page, api, load, folder, "two.py", two)
+    # two changes: the build that is looked at takes no part out, one that did would still hold them
+    for high in (9, 7):
+        shown = api("state")["build"]["shown"]
+        file.write_text(two.replace("Box(30, 30, 5)", f"Box(30, 30, {high})"), "utf-8")
+        wait_until(page, f"app.viewer.model.id !== {json.dumps(shown)}", 240)
+    page.get_by_role("tab", name="Gearbox").click()
+    hidden = settled(page, api)["view"]["hidden"]
+    page.locator("#track .slot").all()[-2].click()
+    wait_until(page, "!!app.past")
+    page.wait_for_timeout(700)
+    page.get_by_role("tab", name="Drive").click()
+    page.wait_for_timeout(700)
+    page.locator("#bLive").click()
+    view = settled(page, api)["view"]
+    assert sorted(view["hidden"]) == sorted(hidden), f"Live hid more parts: {view['hidden']}, not {hidden}"
+
+
+def escape_while_a_build_loads(page, api, load, folder, errors):
+    """Escape while the meshes of a new build load puts back no joint position that the build no longer allows."""
+    file = opened(page, api, load, folder, "slow.py", window_text())
+    api("view", {"pose": {"Swing": 80}, "by": "claude"})
+    settled(page, api)
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["highlight"], "no finding is lit"
+    held = []
+    page.route("**/api/model.json*", held.append)
+    file.write_text(window_text(high=7, limit=60), "utf-8")
+    wait_until(page, "app.state.build.shown !== app.viewer.model.id", 240)
+    checked(page, api)
+    page.locator("#gl").focus()
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(700)
+    here = page.evaluate("app.view.pose")
+    page.unroute("**/api/model.json*")
+    for route in held:
+        with contextlib.suppress(Exception):  # unroute may have let it go already
+            route.continue_()
+    assert here == {}, f"the page after Escape: {here}, the server {settled(page, api)['view']['pose']}"
+
+
+def worst_position_under_a_simulation(page, api, load, folder, errors):
+    """An In motion finding that is clicked while a simulation is on screen shows its worst position."""
+    opened(page, api, load, folder, "sim.py", window_text())
+    ran = api("simulate", {"code": "motor('Swing', torque=50, speed=300)\ngoal('Swing', 5)", "seconds": 1, "wait": 600})["simulation"]
+    assert ran["summary"], ran["error"]
+    run_tool(page, "Motion panel")
+    simulation = page.get_by_role("group", name="Simulation")
+    simulation.get_by_role("button", name="Play the simulation").wait_for(timeout=30_000)
+    simulation.get_by_role("slider").focus()
+    page.keyboard.press("Home")
+    page.keyboard.press("End")
+    wait_until(page, "!!app.viewer.placed")
+    finding(page, "Collide as Swing")
+    assert settled(page, api)["view"]["pose"].get("Swing"), "no finding is lit"
+    assert not page.evaluate("!!app.viewer.placed"), "the parts stay where the simulation put them"
+
+
+
+def section_of_another_model(page, api, load, folder, errors):
+    """Escape after another model was opened does not cut the new model where the old one was cut."""
+    opened(page, api, load, folder, "cut.py", window_text())
+    api("view", {"section": {"axis": "x", "offset": 5, "flip": False}, "by": "claude"})
+    settled(page, api)
+    run_tool(page, "Section view")
+    page.locator("#dialog").wait_for()
+    other = folder / "uncut.py"
+    other.write_text(MACHINE, "utf-8")
+    assert api("open", {"path": str(other), "wait": 240})["build"]["status"] == "ok"
+    wait_until(page, "app.viewer.model.id === app.state.build.shown && app.viewer.model.parts.length === 3", 240)
+    settled(page, api)
+    page.keyboard.press("Escape")
+    view = settled(page, api)["view"]
+    assert view["section"] is None, f"the new model is cut as the old one was: {view['section']}"
+
+
+
+def a_joint_played_under_a_finding(page, api, load, folder, errors):
+    """In a narrow window, a joint that is played while a finding is lit keeps the position it had before the finding."""
+    page.set_viewport_size({"width": 600, "height": 1290})
+    opened(page, api, load, folder, "played.py", window_text())
+    api("view", {"pose": {"Swing": 30}, "by": "claude"})
+    settled(page, api)
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["pose"] == {}, "the finding is not of the model as built"
+    run_tool(page, "Motion panel")
+    page.get_by_role("button", name="Play Swing").click()
+    page.wait_for_timeout(6000)  # it plays for 4 s
+    page.locator("#dockClose").click()
+    page.locator("#gl").focus()
+    page.keyboard.press("Escape")
+    view = settled(page, api)["view"]
+    assert view["pose"] == {"Swing": 30}, f"the joint is not where it was before the finding: {view['pose']}"
+
+
+
+CAPTIONS = """async () => {
+  const [{ makeTimeline }, { loadHistory }] = await Promise.all(['/static/timeline.js', '/static/playback.js'].map(m => import(m)));
+  return makeTimeline(await loadHistory()).said.map(s => s.text);
+}"""
+
+
+def said_for_a_build(page, api, load, folder, errors):
+    """A file that Claude wrote is not what the next build was for."""
+    file = opened(page, api, load, folder, "said.py", window_text())
+    api("export", {"path": str(folder / "said.step"), "by": "claude"})
+    shown = api("state")["build"]["shown"]
+    file.write_text(window_text(high=7), "utf-8")
+    wait_until(page, f"app.viewer.model.id !== {json.dumps(shown)}", 240)
+    checked(page, api)
+    settled(page, api)
+    page.locator("#track .slot").all()[-1].hover()
+    told = page.locator("#tip").inner_text()
+    assert "Build" in told and "said.step" not in told, f"the build is said to be for: {told}"
+    said = page.evaluate(CAPTIONS)
+    assert not any("said.step" in text for text in said), f"a film says: {said}"
+
+
+
+def a_film_with_motion_lasts_as_long_as_asked(page, api, load, folder, errors):
+    """`seconds` is the whole film, the machine running at its end included."""
+    opened(page, api, load, folder, "swung.py", MACHINE)
+    got = page.evaluate("""async () => {
+        const [{ layOut }, { loadHistory }] = await Promise.all(['/static/film.js', '/static/playback.js'].map(m => import(m)));
+        const film = await layOut(await loadHistory(), { seconds: 30, motion: true });
+        return [film.seconds, film.run.seconds];
+    }""")
+    assert got[1] > 0 and abs(got[0] - 30) < 1e-6, f"a film of 30 s with motion: {got}"
+
+
+def film_of_an_encoder_that_fails_or_stalls(page, api, load, folder, errors):
+    """A film whose encoder fails while a build loads gives its reason, and one whose encoder stalls can be canceled."""
+    opened(page, api, load, folder, "filmed.py", window_text())
+    for how, want in (("stalls", "Canceled"), ("flushes", "Canceled"), ("fails", "the reason")):
+        got = page.evaluate(ENCODER, [how, False])
+        assert got == want, f"an encoder that {how} gives: {got}"
+    for how in "stalls", "flushes":  # as in a film of Claude's, which nobody cancels
+        got = page.evaluate(ENCODER, [how, True])
+        assert "stopped taking pictures" in got, f"an encoder that {how} with nobody to cancel gives: {got}"
+
+
+
+def the_camera_when_a_finding_goes_out(page, api, load, folder, errors):
+    """A finding that goes out when the checks end leaves a camera that was moved since where it is."""
+    text = window_text()
+    file = opened(page, api, load, folder, "moved.py", text)
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["highlight"], "no finding is lit"
+    page.evaluate("app.fit(['win/stop'])")
+    page.wait_for_timeout(700)
+    camera = settled(page, api)["view"]["camera"]
+    file.write_text(text.replace("Pos(-45, 0, 0)", "Pos(-30, 0, 0)"), "utf-8")
+    wait_until(page, "!Object.keys(app.view.highlight).length", 240)
+    page.wait_for_timeout(700)
+    after = settled(page, api)["view"]["camera"]
+    assert math.dist(after["position"], camera["position"]) < 1, f"the camera flew back: {after['position']} from {camera['position']}"
+
+
+
+def a_tab_shown_all_while_an_older_build_is_looked_at(page, api, load, folder, errors):
+    """Live does not hide again what Claude showed while an older build was on screen."""
+    file = opened(page, api, load, folder, "shown.py", MACHINE)
+    shown = api("state")["build"]["shown"]
+    file.write_text(MACHINE.replace("Box(30, 30, 5)", "Box(30, 30, 7)"), "utf-8")
+    wait_until(page, f"app.viewer.model.id !== {json.dumps(shown)}", 240)
+    page.get_by_role("tab", name="Gearbox").click()
+    assert settled(page, api)["view"]["hidden"] == ["machine/plate"]
+    page.locator("#track .slot").all()[-2].click()
+    wait_until(page, "!!app.past")
+    api("view", {"hidden": [], "by": "claude"})
+    settled(page, api)
+    page.locator("#bLive").click()
+    view = settled(page, api)["view"]
+    assert view["hidden"] == [], f"Live hid what Claude showed: {view['hidden']}"
+
+
+def escape_after_a_build_that_takes_a_part_and_lowers_a_limit(page, api, load, folder, errors):
+    """Escape puts back neither a joint position past its new limit nor a face of a part that is gone."""
+    file = opened(page, api, load, folder, "gone.py", window_text())
+    api("view", {"pose": {"Swing": 80}, "selection": ["win/stop#face1"], "by": "claude"})
+    settled(page, api)
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["highlight"], "no finding is lit"
+    file.write_text(window_text(limit=60).replace("[plate, a, b, stop]", "[plate, a, b]"), "utf-8")
+    wait_until(page, "app.viewer.model.joints.get('Swing').limits[1] === 60 && app.viewer.model.id === app.state.build.shown", 240)
+    checked(page, api)
+    settled(page, api)
+    page.locator("#gl").focus()
+    page.keyboard.press("Escape")
+    view, here = settled(page, api)["view"], page.evaluate("({ pose: app.view.pose, selection: app.view.selection })")
+    assert (view["pose"], view["selection"]) == ({}, []), f"after Escape: {view}"
+    assert here == {"pose": {}, "selection": []}, f"the page after Escape: {here}"
+
+
+def a_reset_under_a_finding_without_colors(page, api, load, folder, errors):
+    """Claude's reset also stands under a finding that has no stress picture."""
+    opened(page, api, load, folder, "cleared.py", window_text())
+    api("view", {"pose": {"Swing": 40}, "selection": ["win/stop"], "by": "claude"})
+    settled(page, api)
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["highlight"], "no finding is lit"
+    # with another change in the same call
+    api("view", {"pose": {}, "selection": [], "highlight": {}, "ghost": [], "hidden": ["win/stop"], "stress": None, "by": "claude"})
+    settled(page, api)
+    page.locator("#gl").focus()
+    page.keyboard.press("Escape")
+    view = settled(page, api)["view"]
+    assert (view["pose"], view["selection"]) == ({}, []), f"the old view is over Claude's reset: {view}"
+
+
+def the_camera_after_the_window_changed_its_size(page, api, load, folder, errors):
+    """A finding that goes out takes the camera back also after the window changed its size."""
+    text = window_text()
+    file = opened(page, api, load, folder, "sized.py", text)
+    before = settled(page, api)["view"]["camera"] or page.evaluate("app.viewer.cam")
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["highlight"], "no finding is lit"
+    page.set_viewport_size({"width": 700, "height": 1290})
+    page.wait_for_timeout(700)
+    file.write_text(text.replace("Pos(-45, 0, 0)", "Pos(-30, 0, 0)"), "utf-8")
+    wait_until(page, "!Object.keys(app.view.highlight).length", 240)
+    page.wait_for_timeout(700)
+    after = settled(page, api)["view"]["camera"]
+    assert math.dist(after["target"], before["target"]) < 1, f"the camera stayed at the finding: {after['target']} from {before['target']}"
+
+
+def faults(page, api, load, folder, errors, each):
+    for fault in each:
+        page.set_viewport_size({"width": 850, "height": 1290})
+        fault(page, api, load, folder, errors)
+    page.set_viewport_size({"width": 850, "height": 1290})
+    if page.locator("#dock").is_visible():  # which the window would open again
+        page.locator("#dockClose").click()
 
 
 def stressed(page, api, load, folder):
@@ -1919,6 +2375,16 @@ def check(ready, model):
             "rhythm": lambda: rhythm(page, api, load, base, model.parent, errors),
             "slow": lambda: slow(page, api, load, base, model.parent, errors),
             "stressed": lambda: stressed(page, api, load, model.parent),
+            "findings": lambda: faults(page, api, load, model.parent, errors, (
+                reset_under_a_finding, escape_after_a_build, colors_after_a_reload, worst_position_under_a_simulation,
+                a_joint_played_under_a_finding, the_camera_when_a_finding_goes_out)),
+            "others": lambda: faults(page, api, load, model.parent, errors, (
+                live_after_an_older_build, section_of_another_model, said_for_a_build, a_film_with_motion_lasts_as_long_as_asked,
+                film_of_an_encoder_that_fails_or_stalls,
+                a_tab_shown_all_while_an_older_build_is_looked_at,
+                escape_after_a_build_that_takes_a_part_and_lowers_a_limit,
+                a_reset_under_a_finding_without_colors, a_tab_picked_on_an_older_build, escape_while_a_build_loads,
+                the_camera_after_the_window_changed_its_size)),
             "spaced": lambda: spaced(page, api, load, model),
         }.items():
             if name in (sys.argv[1:] or [name]):

@@ -4,6 +4,7 @@ import contextlib
 import json
 import numbers
 import os
+import re
 import sys
 import tokenize
 import traceback
@@ -232,6 +233,24 @@ NEEDED = {"study": {"fixed", "loads", "E", "nu", "yield", "density", "safety"}, 
 DRAWN = {"tolerance", "finish", "fits", "threads", "datum", "notes"}  # what only the designer can say on a drawing
 
 
+def fastener_of(shape):
+    """What the screw check reads of a screw, a nut, or a heat-set insert of bd_warehouse, or None."""
+    kinds = {cls.__name__ for cls in type(shape).__mro__ if cls.__module__ == "bd_warehouse.fastener"}
+    if not kinds & {"Screw", "Nut"}:
+        return None
+    mine = {"kind": "screw" if "Screw" in kinds else "insert" if "HeatSetNut" in kinds else "nut",
+            "d": round(shape.thread_diameter, 4), "pitch": round(shape.thread_pitch, 4)}
+    if getattr(shape, "hand", "right") == "left":
+        mine["hand"] = "left"
+    if not shape.simple:  # a modeled thread is not checked
+        return mine
+    if "Screw" not in kinds:
+        return mine | {"length": shape.nut_data["m"]}
+    start = shape.length_offset() + shape.grip_length + shape.thread_offset  # of the thread, from the head down
+    mine |= {"length": shape.length, "thread": [round(start, 4), round(start + shape.thread_length, 4)]}
+    return mine | {key: True for key, name in (("set", "SetScrew"), ("shoulder", "ShoulderScrew")) if name in kinds}
+
+
 def order_of(shape):
     """part.order as the script set it. build123d gives shapes a number of this name, for its own sorting."""
     order = vars(shape).get("order")
@@ -244,6 +263,10 @@ def extra_of(shape, ref, inside=False):
              if (value := getattr(shape, key, None)) is not None and not callable(value)}  # every Shape has a wire()
     if bought(shape):
         extra.setdefault("process", "bought")
+    if fastener := fastener_of(shape):
+        extra["fastener"] = fastener
+    if extra.get("process") == "gear" and getattr(shape, "rack", None) is False:  # what library/gears.py says of its teeth
+        extra["gear"] = {n: getattr(shape, n) for n in ("teeth", "module", "pressure_angle", "shift", "helix", "backlash")}
     if (order := order_of(shape)) is not None:
         extra["order"] = checked(order, ref)
         if extra.get("process") != "bought" and not inside and "stock" not in extra["order"]:
@@ -260,9 +283,9 @@ def extra_of(shape, ref, inside=False):
         if not isinstance(notes.get(key), (list, tuple, type(None))):
             raise ValueError(f"{ref} has a drawing whose {key} is not a list.")
     module, threads = type(shape).__module__, {}  # the diameters at which it is meant to reach into another part
-    if module == "bd_warehouse.fastener" and hasattr(shape, "thread_pitch"):  # a washer has none
-        threads = {shape.thread_diameter: shape.thread_size}
-        if type(shape).__name__ == "HeatSetNut":
+    if fastener:  # the screws, nuts, and inserts that the screw check reads; a washer has no thread
+        threads = {fastener["d"]: shape.thread_size}
+        if fastener["kind"] == "insert":
             threads[shape.nut_diameter] = "Knurl"
     elif module == "bd_warehouse.retaining_ring" and hasattr(shape, "ring_dict"):  # drawn as it is before it is fitted
         threads = {shape.ring_dict["d2"]: "Groove"}
@@ -290,14 +313,24 @@ def shown_color(shape, name, color):
     return color_of(name) or color if stands_in(color, finished) else color
 
 
-def parts_of(roots):
-    """Walk the trees. Returns (ref, label, color, material, shape in global position, extra) per part, the joints, and the mass limits."""
-    used, given, parts, joints, limits = set(), set(), [], [], []
+def in_ref(label):
+    """A label as it stands in a ref. A name from a file reaches Claude: no line breaks of any kind, and no essay."""
+    return "".join(c if c.isprintable() else "_" for c in str(label))[:80].replace("/", "_").replace("#", "_")
 
-    def walk(shape, parent, fallback, color, forced, unit=None, carrier=None, sold=None, counts=(), kit=False):
-        # a name from a file reaches Claude: no line breaks of any kind, and no essay
-        label = "".join(c if c.isprintable() else "_" for c in str(shape.label or fallback or "part"))[:80]
-        label = label.replace("/", "_").replace("#", "_")
+
+def called(path, label):
+    """Is a part or an assembly of this path called so? One that is there more than once is, each time."""
+    return any(f"/{name}/" in f"/{p}/" for p in (path, re.sub(r"~\d+(?=/|$)", "", path)) for name in (label, in_ref(label)))
+
+
+def parts_of(roots):
+    """Walk the trees. Returns (ref, label, color, material, shape in global position, extra) per part, the joints, the
+    mass limits, and what library/require.py asks for, each with the refs of its parts."""
+    used, given, parts, joints, limits, paths, required = set(), set(), [], [], [], [], []
+
+    def walk(shape, parent, fallback, color, forced, unit=None, carrier=None, sold=None, counts=(), kit=False, threaded=None,
+             needs=()):
+        label = in_ref(shape.label or fallback or "part")
         ref = base = parent + label
         n = 1
         while ref in used:
@@ -317,12 +350,19 @@ def parts_of(roots):
             carrier = len(joints)
             trsf = shape.global_location.wrapped.Transformation()
             joints.append((ref, shape.joint, [[trsf.Value(row, column) for column in range(1, 5)] for row in range(1, 4)]))
+        wanted = list(getattr(shape, "_required", ()))
         if (most := getattr(shape, "max_mass", None)) is not None:
             if isinstance(most, bool) or not isinstance(most, numbers.Real) or not 0 < most < 1e30:
                 raise ValueError(f"{ref} has a max_mass of {most!r:.40}. Write its limit in kg, "
                                  "a number above 0, such as part.max_mass = 2.5.")
             counts = (*counts, len(limits))  # by index: a part's ref may be shortened
             limits.append({"ref": ref, "max": round(float(most) * 1000, 6)})
+            if named := next((one for one in reversed(wanted) if one.get("mass") == most), None):
+                limits[-1]["name"] = named["name"]
+                wanted.remove(named)
+        for one in wanted:
+            needs = (*needs, len(required))
+            required.append({**one, "ref": ref, "refs": []})
         if shape.children:
             outermost = unit is None and (kit or bought(shape))
             if outermost:
@@ -334,8 +374,13 @@ def parts_of(roots):
                                      "or put the order on each part in it that is bought or cut from stock.")
                 if outermost:
                     sold = checked(order, ref)
-            for child in shape.children:
-                walk(child, ref + "/", None, color, forced, unit, carrier, sold, counts, kit)
+            modeled = fastener_of(shape)  # with a modeled thread it is a body and a thread: the body stands for it
+            first = len(parts)
+            for i, child in enumerate(shape.children):
+                walk(child, ref + "/", None, color, forced, unit, carrier, sold, counts, kit, None if i else modeled, needs)
+            if type(shape).__name__ == "StepperMotor":  # its shaft is drawn into its body, which has no bore for it
+                for *_, extra in parts[first:]:
+                    extra["drawn"] = ref
         elif shape._wrapped is not None and not shape.wrapped.IsNull():
             placed = shape.wrapped.Located(shape.global_location.wrapped)
             material = material_of(shape)
@@ -351,6 +396,8 @@ def parts_of(roots):
             extra = extra_of(shape, short, kit or unit is not None)
             if kit:
                 extra.setdefault("process", "bought")
+            if threaded:
+                extra["fastener"] = threaded
             if unit and short == ref:
                 extra |= {"process": "bought", "unit": unit, **({"kit": True} if kit else {})}
                 extra.pop("order", None)  # what comes in one piece is ordered as one
@@ -360,16 +407,22 @@ def parts_of(roots):
                 extra["joint"] = carrier
             if counts:
                 extra["limits"] = list(counts)
+            for i in needs:
+                required[i]["refs"].append(short)
+            paths.append(ref)
             parts.append((short, label, shown_color(shape, material[0], color), material, placed, extra))
 
     # a color given to show() wins over the shapes' own, as in ocp_vscode
     for shape, name, color in roots:
         walk(shape, "", name, None, color)
-    joints = joints_of(joints)
+    joints = joints_of(joints, required)
     for *_, extra in parts:
         if "joint" in extra:
             extra["joint"] = joints[extra["joint"]]["name"]
-    return parts, joints, limits
+    for one in required:
+        if "to" in one:
+            one["others"] = [part[0] for part, path in zip(parts, paths) if called(path, one["to"])]
+    return parts, joints, limits, required
 
 
 class Empty(Exception):

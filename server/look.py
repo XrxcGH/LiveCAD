@@ -344,9 +344,11 @@ class Looks:
                 raise Bad(f"could not save the look file: {e}")
             self.part_looks, self.face_looks = parts, records
             self.weigh()
-            # check again: strength counts the density and tells of the material, and loads from a run are for the masses of then
-            if self.checks and {"material", "density"} & set(values) and (
-                    any(self.parts.get(ref, {}).get("study") for ref in refs) or studied_runs(self.parts)):
+            # check again: strength counts the density and tells of the material, loads from a run are for the masses of
+            # then, and the thread that a screw needs is for the material that it is in
+            if self.checks and ({"material", "density"} & set(values) and (
+                    any(self.parts.get(ref, {}).get("study") for ref in refs) or studied_runs(self.parts))
+                    or "material" in values and any("fastener" in p for p in self.parts.values())):
                 self.checks["build"] = None
                 self.resting = False
             # A change right after one by the same person on the same parts is one line with it, and no line when

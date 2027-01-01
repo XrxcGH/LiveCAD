@@ -19,7 +19,7 @@ IDLE = 2  # warm workers kept
 MEMORY_LIMIT = 1e9 * float(os.environ.get("LIVE_CAD_MEMORY") or 4)  # of a worker at its job; a file can ask for any amount
 # A model script needs no access keys. uv keeps its own, for a private package index.
 # GIT_CONFIG_KEY_0 is a setting's name, and git fails without it.
-SECRET = re.compile(r"(?!UV_|GIT_CONFIG_KEY_).*(TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|PASS$|_PWD$|KEYS?(_|$)|(^|_)PAT(_|$))", re.I)
+SECRET = re.compile(r"(?!UV_|GIT_CONFIG_KEY_).*(TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|PASS[0-9]*(_|$)|_PWD[0-9]*(_|$)|KEYS?[0-9]*(_|$)|(^|_)PAT(_|$))", re.I)
 LARGE, LOW = 1e9, 5e8  # a worker over LARGE is stopped when less than LOW is left for everything on the computer
 STOP_SECONDS = 5  # the most that a job waits for the worker that finds how parts were made
 

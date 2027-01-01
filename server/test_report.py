@@ -22,7 +22,7 @@ HOSTILE = ["<b>bold</b> & <i>", '<a href="javascript:alert(1)">x</a>', "nul\x00b
 
 HEADINGS = ["Purpose", "Result", "Requirements at a glance", "Decisions", "Open questions and risks", "Next steps",
             "Questions and answers", "Documents used", "What was opened and searched", "Assembly tree", "Pictures",
-            "Decisions in full", "To make", "To buy", "Wires", "Fit", "Making", "Strength", "What is not covered",
+            "Decisions in full", "To make", "To buy", "Wires", "Fit", "Screwed joints", "Making", "Strength", "What is not covered",
             "Time by category", "Tokens by model", "Tokens by category", "Share of the plan", "Builds"]
 
 
@@ -89,6 +89,9 @@ def example(folder):
         "checks": {"build": 12, "seconds": 8.1, "error": None,
                    "overlaps": [{"a": "GBX-101", "b": "GBX-102", "count": 1, "volume": 4.2, "depth": 0.3}],
                    "loose": [["GBX-103 Washer"]], "unclosed": ["GBX-104 Skin"],
+                   "screws": {"checked": 4, "skipped": [{"why": "a shoulder screw", "count": 1}],
+                              "findings": [{"name": "GBX-301 Screw", "in": "GBX-101", "count": 4,
+                                            "text": "Too little thread."}]},
                    "making": [{"name": "GBX-101 Front Plate", "quantity": 2, "process": "Laser cut",
                                "findings": ["A hole is 2.5 mm from the edge."]}], "fits": 14,
                    "strength": [{"name": "GBX-101, motor torque", "ok": True, "safety": 2.4, "needs": 2, "stress": 61.0,
@@ -248,6 +251,8 @@ class Report(unittest.TestCase):
                        "Not closed solids, so overlaps with them can be missed, as built or in motion: GBX-104 Skin."]:
             self.assertIn(number, flat)
         self.assertEqual(flat.count("Picture missing or damaged"), 2)
+        for said in ("Screwed joints", "Screws checked: 4. Not checked: 1, a shoulder screw.", "Too little thread."):
+            self.assertIn(said, flat)
         for absent in ["~2", "cost", "Cost", "Requirements not checked: 0"]:
             self.assertNotIn(absent, flat)
         self.assertIn("A hyphen means that the model does not say.", flat)
@@ -323,6 +328,32 @@ class Report(unittest.TestCase):
     def test_the_count_of_findings_is_the_one_handed_over(self):
         _, text = self.make({"checks": {"findings": 2, "over": 0, "loose": [["A"], ["B"], ["C"]]}})
         self.assertRegex(" ".join(text.split()), "Check findings Time worked Tokens( Not recorded){3} 2 ")
+
+    def test_what_was_measured_and_what_was_written_by_hand(self):
+        row = {"value": "5 mm", "source": "Page 4", "check": "Gap"}
+        _, text = self.make({"checks": {"fits": 0, "broken": 1}, "requirements": [
+            {**row, "requirement": "Clear", "result": "not met", "measured": "4.99 mm between A and B, at least 5"},
+            {"requirement": "Width", "result": "not known", "measured": "X 9.9 ± 0.2 mm, at most 10", "source": "None in requirements.md"},
+            {**row, "requirement": "Finish", "result": "met", "by_hand": True}]})
+        flat = " ".join(text.split())
+        for said in ("Met: 1. Not met: 1. Not checked or not known: 1. Results written by hand, not measured: 1.",
+                     "Not met: Clear (4.99 mm between A and B, at least 5)", "Measured in this build: 4.99 mm between A and B",
+                     "Not known: X 9.9 ± 0.2 mm, at most 10",
+                     "None in requirements.md", "Result written by hand, not measured", "Requirements not checked or not known: 1"):
+            self.assertIn(said, flat)
+        self.assertNotIn("Measured in this build: X", flat)
+        self.assertRegex(flat, "Check findings Time worked Tokens( Not recorded){3} 1 ")
+
+    def test_what_the_drawings_leave_open(self):
+        gaps = [{"rule": "depth", "text": "The depth is not said.", "parts": ["GBX-102 Front Plate"]}]
+        sheets = self.folder / "sheets.json"
+        sheets.write_text('[{"width": 420, "height": 297, "title": "Front Plate", "items": [], "dims": []}]', "utf-8")
+        source, target = self.folder / "open.json", self.folder / "open.pdf"
+        source.write_text(json.dumps({**example(self.folder), "drawings": str(sheets), "gaps": gaps}), "utf-8")
+        subprocess.run([sys.executable, str(SCRIPT), str(source), str(target)], check=True, capture_output=True)
+        text = "\n".join(page.extract_text() for page in PdfReader(target).pages)
+        self.assertIn("Open on these drawings:", text)
+        self.assertIn("GBX-102 Front Plate: The depth is not said.", " ".join(text.split()))
 
     def test_what_to_order(self):
         link = "https://example.com/91290A140"
