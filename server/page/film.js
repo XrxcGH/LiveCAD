@@ -410,7 +410,7 @@ export function disposeStudio(studio) {
 // ---- The film ----
 
 // history: GET /api/history. progress(done 0..1) may throw to stop. Answers { blob, seconds, frames, leftOut }.
-export async function makeFilm(history, options, { progress, signal } = {}) {
+export async function makeFilm(history, options, { progress, signal, stall = 60 } = {}) {
   const size = (options.size ?? [1920, 1080]).map(v => v - v % 2), fps = options.fps ?? 30;
   if (!await canEncode(size, fps)) throw new Error('This browser cannot encode H.264 video, so it cannot make a film.');
   const timeline = await layOut(history, { ...options, from: options.from ?? history.builds[beginning(history.builds)]?.id });
@@ -423,6 +423,8 @@ export async function makeFilm(history, options, { progress, signal } = {}) {
   // shortcut: the file is held in memory until it is saved; write it in pieces if films pass a few hundred MB.
   const muxer = new Muxer({ target: new ArrayBufferTarget(), video: { codec: 'avc', width: size[0], height: size[1], frameRate: fps }, fastStart: 'in-memory' });
   let failed = null;
+  // A film of Claude's has no Cancel: an encoder that has stopped must end it by itself.
+  const stalled = () => new Error('The video encoder stopped taking pictures. Make the film again.');
   const encoder = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: e => { failed = e; } });
   try {
     encoder.configure({ codec: codecFor(size), width: size[0], height: size[1], bitrate: bitrateFor(size, fps), framerate: fps });
@@ -436,18 +438,23 @@ export async function makeFilm(history, options, { progress, signal } = {}) {
       encoder.encode(picture, { keyFrame: i % (fps * 2) === 0 });
       picture.close();
       // An encoder that fails takes nothing off its queue: look again each second, so that its error is told.
+      let queued = encoder.encodeQueueSize, since = performance.now();
       while (!failed && encoder.encodeQueueSize > 8) {
         if (signal?.aborted) throw new DOMException('Canceled', 'AbortError');
         await new Promise(done => { encoder.addEventListener('dequeue', done, { once: true }); setTimeout(done, 1000); });
+        if (encoder.encodeQueueSize < queued) { queued = encoder.encodeQueueSize; since = performance.now(); }
+        else if (performance.now() - since > stall * 1000) throw stalled();
       }
       if (i % 15 === 0) await progress?.((i + 1) / frames);
       await breathe();
     }
     // A stalled encoder never ends its flush either, and Cancel still has to get out.
+    let late;
     await Promise.race([encoder.flush(), new Promise((_, stop) => {
+      late = setTimeout(() => stop(stalled()), stall * 1000);
       const cancel = () => stop(new DOMException('Canceled', 'AbortError'));
       if (signal?.aborted) cancel(); else signal?.addEventListener('abort', cancel, { once: true });
-    })]);
+    })]).finally(() => clearTimeout(late));
     if (failed) throw failed;
     muxer.finalize();
     return { blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }), seconds: frames / fps, frames, leftOut: timeline.leftOut };

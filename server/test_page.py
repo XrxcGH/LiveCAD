@@ -801,7 +801,7 @@ def finding(page, text):
 
 # A film made with an encoder that fails after its first picture, as one does while the next build loads, or that takes
 # pictures and never finishes one. What the film then says.
-ENCODER = """async how => {
+ENCODER = """async ([how, alone]) => {
   const [{ makeFilm }, { loadHistory }] = await Promise.all(['/static/film.js', '/static/playback.js'].map(m => import(m)));
   const real = window.VideoEncoder, stop = new AbortController();
   window.VideoEncoder = class extends EventTarget {
@@ -819,9 +819,9 @@ ENCODER = """async how => {
     flush() { return new Promise(() => {}); }
     close() { this.state = 'closed'; }
   };
-  setTimeout(() => stop.abort(), 5000);
+  if (!alone) setTimeout(() => stop.abort(), 5000);
   try {
-    const film = makeFilm(await loadHistory(), { size: [320, 240], fps: 5, seconds: 2 }, { signal: stop.signal }).then(() => 'a film', e => e.message);
+    const film = makeFilm(await loadHistory(), { size: [320, 240], fps: 5, seconds: 2 }, { signal: stop.signal, stall: alone ? 3 : 60 }).then(() => 'a film', e => e.message);
     return await Promise.race([film, new Promise(done => setTimeout(done, 60000, 'still waiting'))]);
   } finally { window.VideoEncoder = real; }
 }"""
@@ -991,8 +991,11 @@ def film_of_an_encoder_that_fails_or_stalls(page, api, load, folder, errors):
     """A film whose encoder fails while a build loads gives its reason, and one whose encoder stalls can be canceled."""
     opened(page, api, load, folder, "filmed.py", window_text())
     for how, want in (("stalls", "Canceled"), ("flushes", "Canceled"), ("fails", "the reason")):
-        got = page.evaluate(ENCODER, how)
+        got = page.evaluate(ENCODER, [how, False])
         assert got == want, f"an encoder that {how} gives: {got}"
+    for how in "stalls", "flushes":  # as in a film of Claude's, which nobody cancels
+        got = page.evaluate(ENCODER, [how, True])
+        assert "stopped taking pictures" in got, f"an encoder that {how} with nobody to cancel gives: {got}"
 
 
 
