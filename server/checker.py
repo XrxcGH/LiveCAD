@@ -83,7 +83,8 @@ class Checker:
         c = self.checks
         return (sum(o["kind"] == "overlap" for o in c["overlaps"]) + len(c["loose"]) + len(c["motion"])
                 + sum(len(m["findings"]) for m in c["making"])
-                + sum(not s["ok"] for s in c["strength"]))
+                + sum(not s["ok"] for s in c["strength"])
+                + sum(one["mass"] > one["max"] for one in (self.weighed or {}).get("limits", [])))
 
     def fit_and_making(self, number_, start):
         limits, most = self.shop(), 0

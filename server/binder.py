@@ -153,10 +153,15 @@ class Binder:
             grams = header["volume"] * density / 1000 if density and header["volume"] > 0 else None
             steps = ref.split("/")
             inside = part["unit"].count("/") + 1 if part.get("unit") else len(steps)
-            for n in range(1, inside):
-                group = groups.setdefault("/".join(steps[:n]), {"name": steps[n - 1], "level": n - 1, "parts": 0, "mass": 0})
+            rows = {"/".join(steps[:n]): None for n in range(1, inside)}
+            # a part or a unit has a row only for its limit; by index, as the ref of a part may be shortened
+            rows |= {one["ref"]: one for one in (self.weighed["limits"][i] for i in part.get("limits", ()))}
+            for path, one in rows.items():
+                group = groups.setdefault(path, {"name": path.split("/")[-1], "level": path.count("/"), "parts": 0, "mass": 0})
                 group["parts"] += 1
                 group["mass"] += grams or 0
+                if one:
+                    group |= {"max": one["max"], "over": one["mass"] > one["max"], "unknown": one["missing"]}
             if part.get("wire"):
                 w = part["wire"]
                 wires.append({"name": w["name"], "gauge": str(w["gauge"]), "color": str(w["color"]), "length": w["length"],

@@ -303,6 +303,15 @@ class Report(unittest.TestCase):
         self.make(data, "b")
         self.assertEqual((self.folder / "a.pdf").read_bytes(), (self.folder / "b.pdf").read_bytes())
 
+    def test_mass_limits_of_assemblies(self):
+        source, target = self.folder / "limits.json", self.folder / "limits.pdf"
+        row = {"level": 1, "parts": 2, "mass": 8900.0, "max": 8600.0, "over": True, "unknown": 0}
+        source.write_text(json.dumps({"assemblies": [{**row, "name": "Lift"}, {**row, "name": "Lift~2", "over": False, "unknown": 1}]}), "utf-8")
+        subprocess.run([sys.executable, str(SCRIPT), str(source), str(target)], capture_output=True, check=True)
+        flat = " ".join("\n".join(p.extract_text() for p in PdfReader(target).pages).split())
+        for said in ("Limit (g)", "8,600.0, over", "8,600.0, not known if kept", "Lift~2"):
+            self.assertIn(said, flat)
+
     def test_what_to_order(self):
         link = "https://example.com/91290A140"
         line = {"part": "Socket screw", "number": "91290A140", "needed": 120, "pack": 100, "packs": 2, "price": 14.25,

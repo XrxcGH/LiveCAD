@@ -76,7 +76,7 @@ def build(job):
     return reply
 
 
-def save(parts, joints, data, out, build_id):
+def save(parts, joints, limits, data, out, build_id):
     """Write model.json and the meshes it needs; return the summary."""
     placer, entries, warnings, headers = Placer(data), [], [], []
     told = 0.0
@@ -96,7 +96,7 @@ def save(parts, joints, data, out, build_id):
     if not entries:
         raise Empty()
     write(os.path.join(out, "model.json"),
-          json.dumps({"id": build_id, "parts": entries, "joints": joints}, allow_nan=False).encode())
+          json.dumps({"id": build_id, "parts": entries, "joints": joints, "limits": limits}, allow_nan=False).encode())
     boxes = [e["bbox"] for e in entries]
     return {"parts": len(entries), "volume": sum(h["volume"] for h in headers),
             "area": sum(h["area"] for h in headers),

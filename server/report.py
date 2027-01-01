@@ -546,7 +546,8 @@ def picture_grid(pictures, width, tall):
 
 
 def assembly_rows(assemblies):
-    """(level, name, parts, mass), with the copies of an assembly (the same name but for ~2) in one row."""
+    """(level, name, parts, mass, limit), with the copies of an assembly (the same name but for ~2) in one row.
+    One with a limit has a row of its own, as each copy has its own limit."""
     def key(a):
         level = a.get("level") if known(a.get("level")) else 0
         return level, re.sub(r"~\d+$", "", said(a.get("name")))
@@ -554,23 +555,30 @@ def assembly_rows(assemblies):
     copied = {key(a) for a in assemblies if key(a)[1] != said(a.get("name"))}
     groups = {}
     for n, a in enumerate(assemblies):
-        groups.setdefault(key(a) if key(a) in copied else n, []).append(a)
+        groups.setdefault(key(a) if key(a) in copied and not known(a.get("max")) else n, []).append(a)
     for group in groups.values():
         level, name = key(group[0])
         if len(group) == 1:
-            yield level, said(group[0].get("name")), group[0].get("parts"), group[0].get("mass")
+            yield level, said(group[0].get("name")), group[0].get("parts"), group[0].get("mass"), group[0]
         else:
             yield (level, f"{name}, {len(group)} of these", total(a.get("parts") for a in group),
-                   total(a.get("mass") for a in group))
+                   total(a.get("mass") for a in group), {})
 
 
 def design_section(data, width, tall):
-    rows = []
-    for level, name, parts, grams in assembly_rows(items(data, "assemblies")):
+    rows, assemblies = [], items(data, "assemblies")
+    limited = any(known(a.get("max")) for a in assemblies)
+    columns = [("Assembly", 110, False), ("Parts", 25, True), ("Mass (g)", 35, True),
+               *([("Limit (g)", 70, True)] if limited else [])]
+    for level, name, parts, grams, limit in assembly_rows(assemblies):
         indent = style("tree", 9, 12, leftIndent=12 * min(max(level, 0), 8))
         rows.append([P(name, indent), num(parts), num(grams, 1)])
+        if limited:
+            most = limit.get("max")
+            word = ", over" if limit.get("over") else ", not known if kept" if limit.get("unknown") else ""
+            rows[-1].append(num(most, 1) + word if known(most) else "")
     out = block(heading("Assembly tree", H2), [
-        table(width, [("Assembly", 110, False), ("Parts", 25, True), ("Mass (g)", 35, True)], rows)
+        table(width, columns, rows)
         if rows else P("No assemblies were recorded.")], width)
     pictures = items(data, "pictures")
     out += [heading("Pictures", H2),

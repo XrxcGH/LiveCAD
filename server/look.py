@@ -246,18 +246,24 @@ class Looks:
 
     def weigh(self):
         total, moment, missing = 0.0, [0.0, 0.0, 0.0], []
+        limits = [{**limit, "mass": 0.0, "missing": 0} for limit in self.limits]
         for ref, part in self.parts.items():
-            volume = self.mesh(part["mesh"])["volume"]
-            if volume <= 0:
-                continue
-            density = self.density(ref, part)
-            if not density:
-                missing.append(ref)
+            volume, density = self.mesh(part["mesh"])["volume"], self.density(ref, part)
+            if volume <= 0 or not density:
+                if volume > 0:
+                    missing.append(ref)
+                for i in part.get("limits", ()):  # also an open surface: no material gives it a mass
+                    limits[i]["missing"] += 1
                 continue
             grams = volume * density / 1000
+            for i in part.get("limits", ()):
+                limits[i]["mass"] += grams
             total += grams
             moment = [m + grams * c for m, c in zip(moment, part["center"])]
-        self.weighed = {"total": total, "center": [m / total for m in moment] if total else None, "missing": missing}
+        for limit in limits:
+            limit["mass"] = round(limit["mass"], 6)  # as max is, so that a mass right at its limit is not over it
+        self.weighed = {"total": total, "center": [m / total for m in moment] if total else None, "missing": missing,
+                        "limits": limits}
 
     def materials(self):
         if self.catalog is None:

@@ -57,6 +57,7 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Simulations, B
         self.reload_look = False
         self.catalog = None  # the materials, once a worker has listed them
         self.weighed = None
+        self.limits = []  # the mass limits of the shown build
         self.checks = None  # of the shown build
         self.slicing = False  # a check holds a worker just now
         self.resting = False  # the work went on in another model, so no worker is kept waiting

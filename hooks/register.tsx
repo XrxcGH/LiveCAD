@@ -55,6 +55,27 @@ const size = ([low, high]: [Point, Point]) => high.map((v, i) => round(v - low[i
 const short = (name: string) => (name.length > 300 ? `${name.slice(0, 300)}…` : name)
 const some = (items: string[], most = 20) =>
   items.slice(0, most).map(short).join(', ') + (items.length > most ? `, and ${items.length - most} more` : '')
+const kg = (grams: number) => +(grams / 1000).toFixed(3) || +(grams / 1000).toPrecision(2)
+// A line for each mass limit that is over, the first 20: each copy of a part has its own.
+function overLimits(mass: CadState['mass']): string[] {
+  const over = (mass?.limits ?? []).filter(one => one.mass > one.max)
+  return [
+    ...over.slice(0, 20).map(one =>
+      `OVER ITS MASS LIMIT: ${short(one.ref)}, ${kg(one.mass)} of ${kg(one.max)} kg, ${kg(one.mass - one.max)} too much` +
+      (one.missing ? `, without ${partCount(one.missing)} that ${one.missing === 1 ? 'has' : 'have'} no mass` : '')),
+    ...(over.length > 20 ? [`and ${over.length - 20} more over their mass limits`] : []),
+  ]
+}
+// The rest in a line each for those that are kept and those that parts without a mass leave open.
+function underLimits(mass: CadState['mass']): string[] {
+  const under = (mass?.limits ?? []).filter(one => one.mass <= one.max)
+  const said = (one: (typeof under)[number]) => `${short(one.ref)} ${kg(one.mass)} of ${kg(one.max)} kg`
+  const kept = under.filter(one => !one.missing), open = under.filter(one => one.missing)
+  return [
+    ...(kept.length ? [`Mass limits kept: ${some(kept.map(said))}`] : []),
+    ...(open.length ? [`Mass limits not known to be kept: ${some(open.map(one => `${said(one)} without ${partCount(one.missing)} that ${one.missing === 1 ? 'has' : 'have'} no mass`))}`] : []),
+  ]
+}
 const partCount = (n: number) => `${n} ${n === 1 ? 'part' : 'parts'}`
 // Copies of a part (`screw`, `screw~2`) as one entry.
 function grouped(refs: string[]): string[] {
@@ -97,6 +118,7 @@ function describe(s: CadState): string {
           (['added', 'removed', 'changed'] as const).filter(k => change[k].length).map(k => `; ${k} ${some(k === 'changed' ? change[k] : grouped(change[k]))}`).join(''),
       )
     if (s.mass?.total) lines.push(`Mass ${round(s.mass.total)} g, center of mass ${at(s.mass.center)}`)
+    lines.push(...overLimits(s.mass), ...underLimits(s.mass))
     if (s.mass?.missing.length) lines.push(`No material, so not in the mass: ${some(s.mass.missing)}`)
   }
   // shortcut: the first 20, `run` reads the rest
@@ -133,7 +155,7 @@ function describeSimulation({ build, seconds, running, done, output, summary }: 
 }
 
 // What the checks after a build found. Mistakes first; what is as it should be, in short.
-function describeChecks({ build, seconds, running, error, overlaps, loose, motion, making, strength }: Checks, told: Set<string>): string {
+function describeChecks({ build, seconds, running, error, overlaps, loose, motion, making, strength }: Checks, told: Set<string>, over: string[]): string {
   // What an earlier answer listed comes back as a number only.
   const before = [...told]
   if (!running) told.clear()
@@ -155,6 +177,7 @@ function describeChecks({ build, seconds, running, error, overlaps, loose, motio
     }
   const lines = [
     ...(error ? [`THE CHECK STOPPED: ${error}`] : []),
+    ...over,
     ...list('Parts that cut into each other', cuts.map(one => `${short(one.a)} and ${short(one.b)}${many(one.count)}: ${round(one.volume)} mm³, ${round(one.depth)} mm deep, at ${at(one.center)}`)),
     ...list('Collide when a joint moves, the others at 0', motion.map(one => {
       const unit = one.kind === 'hinge' ? '°' : ' mm'
@@ -624,9 +647,9 @@ export const register: Register = on => {
   on('tool.run', { tool: 'mcp__live-cad__check' }, async ($, e) => {
     const key = await pick($, e.model)
     const { older } = await settled($, key)
-    const { checks } = await keep($, key, await call($, key, 'check', { wait: Number(e.wait ?? 120) }))
+    const { checks, mass } = await keep($, key, await call($, key, 'check', { wait: Number(e.wait ?? 120) }))
     if (e.all || !listed.has(key)) listed.set(key, new Set())
-    return { result: older + (checks ? describeChecks(checks, listed.get(key)!) : 'The checks have not started yet. Call `check` again.') }
+    return { result: older + (checks ? describeChecks(checks, listed.get(key)!, overLimits(mass)) : 'The checks have not started yet. Call `check` again.') }
   }).catch(refuse)
 
   on('tool.run', { tool: 'mcp__live-cad__simulate' }, async ($, e) => {
@@ -678,7 +701,7 @@ export const register: Register = on => {
     for (const name of ['material', 'density', 'color', 'opacity']) if (e[name] !== undefined) changes[name] = e[name]
     const key = await pick($, e.model)
     const { mass } = await keep($, key, await call($, key, 'look', { ...changes, by: 'claude' }))
-    return { result: mass ? `Set. Mass ${round(mass.total)} g${mass.missing.length ? `, without ${some(mass.missing)}` : ''}.` : 'Set.' }
+    return { result: mass ? [`Set. Mass ${round(mass.total)} g${mass.missing.length ? `, without ${some(mass.missing)}` : ''}.`, ...overLimits(mass)].join('\n') : 'Set.' }
   }).catch(refuse)
 
   on('tool.run', { tool: 'mcp__live-cad__screenshot' }, async ($, e) => {

@@ -310,10 +310,21 @@ def fixed(page, api, load, picture, folder, errors):
     run_tool(page, "Checks panel")
     page.locator(".check-row.entry", has_text="pin").first.click()
     assert len(settle()["view"]["ghost"]) == 2, "the other parts are not see-through"
-    machine.write_text(MACHINE.replace("(0, 20)", "(0, 10)").replace("[Compound(label=\"Gearbox\", children=pins), plate]",
-                                                                     "[Compound(label=\"Gearbox\", children=pins)]"), "utf-8")
+    sound = MACHINE.replace("(0, 20)", "(0, 10)").replace("[Compound(label=\"Gearbox\", children=pins), plate]",
+                                                          "[Compound(label=\"Gearbox\", children=pins)]")
+    machine.write_text(sound, "utf-8")
     page.locator(".checks-head.passed").wait_for(timeout=240_000)
     assert settle()["view"]["ghost"] == [], "parts stay see-through after the finding is gone"
+
+    # A mass limit that is over shows in the panel as soon as a density is set in the window.
+    machine.write_text(sound.replace("plate = Pos", "pins[1].max_mass = 0.0005\nplate = Pos"), "utf-8")
+    page.locator(".check-row.entry", has_text="Not known to be kept: 1 part has no mass.").wait_for(timeout=240_000)
+    page.locator(".checks-head.passed").wait_for(timeout=240_000)
+    api("look", {"refs": ["machine/Gearbox/pin~2"], "density": 1})
+    page.locator(".check-row.entry.bad", has_text="1.00 of 0.50 g").click()
+    assert settle()["view"]["ghost"] == ["machine/Gearbox/pin"], "the finding does not light its parts"
+    assert page.locator(".checks-head.passed").count() == 0, "a limit that is over passes"
+    api("look", {"refs": ["machine/Gearbox/pin~2"], "density": None})
     page.locator("#dockClose").click()
 
 

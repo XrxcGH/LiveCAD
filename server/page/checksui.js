@@ -1,7 +1,7 @@
 // The Checks panel: what the server found wrong, and on a click, where.
 import { $, el, say } from './ui.js';
 import { icon } from './icons.js';
-import { num, length, volume, words, inInches } from './units.js';
+import { num, length, volume, mass, words, inInches } from './units.js';
 import { app } from './store.js';
 import { shownName, nameOf } from './refs.js';
 import { virtualList, rowIndex } from './vlist.js';
@@ -19,8 +19,28 @@ export function names(refs) {
   return refs.every(r => nameOf(r).name === nameOf(refs[0]).name) ? `${first} × ${num(refs.length)}` : `${first} and ${num(refs.length - 1)} more`;
 }
 
+// "8.900 of 8.600 kg": the unit once when both have it.
+function ofLimit(grams, max) {
+  const [a, unit] = mass(grams), [b, other] = mass(max);
+  return unit === other ? `${a} of ${b} ${other}` : `${a} ${unit} of ${b} ${other}`;
+}
+
+// The mass limits, over ones first. A limit counts its parts by index, as model.json lists them.
+function limited(limits) {
+  const { model } = app.viewer ?? {};
+  return [...limits].sort((a, b) => (b.mass > b.max) - (a.mass > a.max)).map(one => {
+    const over = one.mass > one.max, i = model?.limits?.findIndex(l => l.ref === one.ref);
+    const refs = (model?.parts ?? []).filter(p => p.info.limits?.includes(i)).map(p => p.ref);
+    const unknown = `${num(one.missing)} ${one.missing === 1 ? 'part has' : 'parts have'} no mass`;
+    return { key: `limit ${one.ref}`, title: shownName(one.ref), value: ofLimit(one.mass, one.max), bad: over, refs,
+      text: over ? `Over its limit by ${words(mass(one.mass - one.max))}.${one.missing ? ` ${unknown}, not counted.` : ''}`
+        : one.missing ? `Not known to be kept: ${unknown}.` : 'Kept.',
+      highlight: Object.fromEntries(refs.map(r => [r, over ? FIRST : SECOND])) };
+  });
+}
+
 // What there is to show, as groups of entries, the most serious first.
-function found(checks) {
+function found(checks, limits = []) {
   const { overlaps = [], loose = [], motion = [], making = [], strength = [] } = checks ?? {};
   const name = ref => shownName(ref);
   const paint = (refs, color) => Object.fromEntries(refs.map(r => [r, color]));
@@ -65,9 +85,11 @@ function found(checks) {
     };
   });
   const weak = strong.filter(s => s.bad).length;
+  const heavy = limited(limits), over = heavy.filter(s => s.bad).length;
   return {
-    things: clashes.length + moving.length + lone.length + made.length + weak,
+    things: clashes.length + moving.length + lone.length + made.length + weak + over,
     groups: [
+      { title: 'Mass limits', count: over ? `${num(over)} of ${num(heavy.length)} over` : num(heavy.length), entries: heavy },
       { title: 'Overlaps', count: num(clashes.length), entries: clashes, fits },
       { title: 'In motion', count: num(moving.length), entries: moving },
       { title: 'Loose parts', count: num(lone.length), entries: lone },
@@ -77,7 +99,7 @@ function found(checks) {
   };
 }
 
-export const badge = state => found(state?.checks).things;
+export const badge = state => found(state?.checks, state?.mass?.limits).things;
 
 // ---- One finding lit up in the view ----
 
@@ -215,10 +237,11 @@ export function checksPanel(host) {
     const checks = app.state?.checks, running = !!checks?.running;
     // The stress picture could not be drawn, or someone else changed it.
     if (lit?.set.stress && app.view.stress !== lit.set.stress) release();
-    const key = JSON.stringify([checks, app.viewer.model?.id, !!app.past, inInches()]);
+    const limits = app.state?.mass?.limits;
+    const key = JSON.stringify([checks, limits, app.viewer.model?.id, !!app.past, inInches()]);
     if (key === drawn) return paint();
     drawn = key;
-    const { groups, things } = found(checks);
+    const { groups, things } = found(checks, limits);
     const entries = groups.flatMap(g => [...g.entries, ...g.fits ?? []]);
     if (lit && (app.past || !entries.some(e => e.key === lit.key))) release();
     const at = rows[cursor]?.entry?.key;

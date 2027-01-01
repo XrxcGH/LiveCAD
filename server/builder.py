@@ -239,6 +239,7 @@ class Builder:
         view["moves"] = {r: m for r, m in view["moves"].items()
                          if r in parts and (r not in old or same_box(old[r], parts[r]))}
         self.parts, self.joints, self.measure, self.before = parts, joints, None, before
+        self.limits = model.get("limits", [])  # none in a build of an older version
         if self.reload_look or path != self.shown_path:
             try:
                 self.part_looks, self.face_looks = read_look(look_file(path), self.catalog)
