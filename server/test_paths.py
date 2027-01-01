@@ -1,0 +1,212 @@
+"""The ways that arriving parts take (page/paths.js, run in node), checked with volumes. Run: python server/test_paths.py"""
+import json
+import math
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import build123d as b
+import manifold3d
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from cad_mesh import Placer, read_header  # noqa: E402
+
+PLACES = 20  # looked at along each straight move
+
+
+def model(shapes, data):
+    """What the page knows of {ref: shape}: (parts, meshes)."""
+    placer, parts, meshes = Placer(data), [], {}
+    for ref, shape in shapes.items():
+        place = placer.entry(getattr(shape, "wrapped", shape))
+        parts.append({"ref": ref, **place})
+        name = place["mesh"]
+        if name not in meshes:
+            path = os.path.join(data, "mesh", name)
+            header = read_header(path)
+            with open(path, "rb") as f:
+                f.seek(4 + math.ceil(int.from_bytes(f.read(4), "little") / 4) * 4)
+                floats = [np.frombuffer(f.read(4 * header[k]), "<f4") for k in ("positions", "normals", "lines")]
+                index = np.frombuffer(f.read(4 * header["indices"]), "<u4")
+            meshes[name] = {"positions": floats[0].tolist(), "normals": floats[1].tolist(), "index": index.tolist(),
+                            "faces": header["faces"]}
+    return parts, meshes
+
+
+def paths(parts, meshes, arriving, seconds=60):
+    with tempfile.TemporaryDirectory() as folder:
+        shutil.copy(HERE / "page" / "paths.js", Path(folder, "paths.mjs"))
+        Path(folder, "in.json").write_text(json.dumps(
+            {"parts": parts, "meshes": meshes, "arriving": arriving, "seconds": seconds}), "utf-8")
+        Path(folder, "run.mjs").write_text(
+            "import { readFileSync } from 'node:fs';\nimport { pathsFor } from './paths.mjs';\n"
+            "const job = JSON.parse(readFileSync(new URL('./in.json', import.meta.url)));\n"
+            "const began = performance.now();\nconst out = pathsFor(job);\n"
+            "console.log(JSON.stringify({ ...out, ms: performance.now() - began }));\n", "utf-8")
+        done = subprocess.run(["node", str(Path(folder, "run.mjs"))], capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return json.loads(done.stdout)
+
+
+def solids(parts, meshes):
+    """ref -> the volume of the part at its place, or None when its mesh is not closed."""
+    out = {}
+    for part in parts:
+        mesh = meshes[part["mesh"]]
+        points = np.array(mesh["positions"]).reshape(-1, 3)
+        _, first, weld = np.unique(np.rint(points * 1e4).astype(np.int64), axis=0, return_index=True, return_inverse=True)
+        triangles = weld.reshape(-1)[np.array(mesh["index"])].reshape(-1, 3)
+        triangles = triangles[(triangles != np.roll(triangles, 1, axis=1)).all(axis=1)]
+        try:
+            made = manifold3d.Manifold(manifold3d.Mesh(np.ascontiguousarray(points[first], np.float32),
+                                                       np.ascontiguousarray(triangles, np.uint32)))
+        except Exception:
+            out[part["ref"]] = None
+            continue
+        if part["matrix"]:
+            made = made.transform(np.array(part["matrix"]).reshape(4, 4).T[:3])
+        out[part["ref"]] = None if made.is_empty() else made
+    return out
+
+
+def clashes(volumes, there, waves, ways):
+    """{(arriving, already there): mm3 more overlap on the way than in its place}. `ways`: ref -> offsets from its place;
+    `waves`: lists of refs in the order that they come; those of one wave count each other as there."""
+    found, there = {}, set(there)
+    for wave in waves:
+        for ref in wave:
+            moving, points = volumes[ref], [[0, 0, 0], *ways[ref]]
+            for other in (there | set(wave)) - {ref}:
+                if other in wave and ways[other] == points[1:]:
+                    continue  # they move as one
+                still = volumes[other]
+                if moving is None or still is None:
+                    continue
+                # only what the boxes on the way can meet
+                box, there_box = moving.bounding_box(), still.bounding_box()
+                if any(box[k] + min(p[k] for p in points) > there_box[k + 3]
+                       or box[k + 3] + max(p[k] for p in points) < there_box[k] for k in range(3)):
+                    continue
+                final = (moving ^ still).volume()
+                for a, z in zip(points, points[1:]):
+                    for k in range(1, PLACES + 1):
+                        at = [p + (q - p) * k / PLACES for p, q in zip(a, z)]
+                        more = (moving.translate(at) ^ still).volume() - final
+                        if more > max(1.0, 0.002 * min(moving.volume(), still.volume())):
+                            found[ref, other] = max(found.get((ref, other), 0), round(more, 1))
+        there |= set(wave)
+    return found
+
+
+def in_order(result):
+    return [[ref for ref, way in result["paths"].items() if way["wave"] == n] for n in range(result["waves"])]
+
+
+def rod(r, z0, z1):
+    return b.Pos(0, 0, z0) * b.Cylinder(r, z1 - z0, align=(b.Align.CENTER, b.Align.CENTER, b.Align.MIN))
+
+
+def screw():
+    """An M5 x 16 as its shapes are: the head from z = 0 up, the shank down."""
+    return (rod(4.25, 0, 5) + rod(2.5, -16, 0) - rod(2, 2, 5)).clean()
+
+
+class Paths(unittest.TestCase):
+    def arrive(self, shapes, arriving):
+        with tempfile.TemporaryDirectory() as data:
+            os.mkdir(os.path.join(data, "mesh"))
+            parts, meshes = model(shapes, data)
+        result = paths(parts, meshes, arriving)
+        ways = {ref: way["legs"] for ref, way in result["paths"].items()}
+        self.assertEqual(set(ways), set(arriving))
+        there = [p["ref"] for p in parts if p["ref"] not in arriving]
+        self.assertEqual(clashes(solids(parts, meshes), there, in_order(result), ways), {})
+        return result
+
+    def comes_from(self, result, ref, side):
+        """One straight move, from `side` of its place."""
+        legs = result["paths"][ref]["legs"]
+        self.assertEqual(len(legs), 1, (ref, legs))
+        along = sum(x * y for x, y in zip(legs[0], side)) / math.hypot(*legs[0]) / math.hypot(*side)
+        self.assertGreater(along, 0.999, (ref, legs))
+
+    def test_screws_go_in_tip_first_whichever_way_they_point(self):
+        # a clearance hole in a plate over a tapped hole in a block, whose thread overlaps the screw
+        plate = b.Box(30, 30, 6) - b.Cylinder(2.75, 6)
+        block = b.Pos(0, 0, -13) * b.Box(30, 30, 20) - rod(2.1, -18, -3)
+        for turn, up in ((b.Rot(0, 0, 0), (0, 0, 1)), (b.Rot(180, 0, 0), (0, 0, -1)), (b.Rot(0, 90, 0), (1, 0, 0)),
+                         (b.Rot(0, 40, 0), (math.sin(math.radians(40)), 0, math.cos(math.radians(40))))):
+            with self.subTest(up=up):
+                got = self.arrive({"plate": turn * plate, "block": turn * block, "screw": turn * b.Pos(0, 0, 3) * screw()},
+                                  ["screw"])
+                self.comes_from(got, "screw", up)
+                self.assertGreater(math.hypot(*got["paths"]["screw"]["legs"][0]), 16)
+
+    def test_a_washer_goes_on_before_its_screw(self):
+        plate = b.Box(30, 30, 20) - rod(2.1, -10, 10)
+        washer = rod(5, 10, 11) - rod(2.75, 10, 11)
+        got = self.arrive({"screw": b.Pos(0, 0, 11) * screw(), "washer": washer, "plate": plate},
+                          ["screw", "washer", "plate"])
+        waves = {ref: way["wave"] for ref, way in got["paths"].items()}
+        self.assertLess(waves["plate"], waves["washer"])
+        self.assertLess(waves["washer"], waves["screw"])
+        self.comes_from(got, "screw", (0, 0, 1))
+        self.comes_from(got, "washer", (0, 0, 1))
+
+    def test_a_bearing_comes_into_a_blind_pocket_from_the_open_side(self):
+        # turned so that the open side points down, to the side that a box of the model does not suggest
+        block = b.Box(40, 40, 20) - rod(11, -10, -3)
+        bearing = rod(11, -10, -3) - rod(4, -10, -3)
+        self.comes_from(self.arrive({"block": block, "bearing": bearing}, ["bearing"]), "bearing", (0, 0, -1))
+
+    def test_a_gear_comes_onto_a_shaft_from_the_end_without_the_shoulder(self):
+        shaft = rod(5, 0, 60) + rod(8, 10, 15)
+        gear = rod(20, 15, 25) - rod(5, 15, 25)
+        self.comes_from(self.arrive({"shaft": shaft, "gear": gear}, ["gear"]), "gear", (0, 0, 1))
+
+    def test_a_part_without_a_free_way_stays_at_its_place(self):
+        shell = b.Box(40, 40, 40) - b.Box(30, 30, 30)
+        got = self.arrive({"shell": shell, "core": b.Box(10, 10, 10)}, ["core"])
+        self.assertEqual(got["paths"]["core"]["legs"], [])
+
+    def test_a_ring_in_a_groove_does_not_hold_back_the_gear(self):
+        shaft = rod(5, 0, 40) - (rod(6, 26, 27) - rod(4, 26, 27)) + rod(8, 5, 10)
+        ring = rod(7, 26, 27) - rod(4, 26, 27)
+        got = self.arrive({"shaft": shaft, "gear": rod(20, 10, 25) - rod(5, 10, 25), "ring": ring}, ["gear", "ring"])
+        self.assertEqual(got["paths"]["ring"]["legs"], [])
+        self.comes_from(got, "gear", (0, 0, 1))
+
+    def test_a_motor_and_its_shaft_go_in_as_one(self):
+        # neither moves alone: the collar of the shaft is shut into the body
+        body = rod(10, 0, 20) - rod(6, 5, 15) - rod(3, 15, 20)
+        rotor = rod(5, 6, 14) + rod(3, 6, 30)
+        wheel = rod(12, 22, 32) - rod(3, 22, 30)
+        got = self.arrive({"wheel": wheel, "motor/body": body, "motor/rotor": rotor}, ["motor/body", "motor/rotor"])
+        for ref in ("motor/body", "motor/rotor"):
+            self.comes_from(got, ref, (0, 0, -1))
+
+    def test_many_parts_in_time(self):
+        shapes, plate = {}, b.Box(300, 200, 10)
+        spots = [(x * 18 - 126, y * 18 - 81) for x in range(15) for y in range(10)]
+        plate -= [b.Pos(x, y, 0) * b.Cylinder(2.1, 10) for x, y in spots]
+        washer, one = rod(5, 5, 6) - rod(2.75, 5, 6), b.Pos(0, 0, 6) * screw()
+        shapes["plate"] = plate
+        for n, (x, y) in enumerate(spots):
+            shapes[f"washer{n}"], shapes[f"screw{n}"] = b.Pos(x, y, 0) * washer, b.Pos(x, y, 0) * one
+        with tempfile.TemporaryDirectory() as data:
+            os.mkdir(os.path.join(data, "mesh"))
+            parts, meshes = model(shapes, data)
+        got = paths(parts, meshes, list(shapes)[1:])
+        print(f"300 parts: {got['ms']:.0f} ms, {got['waves']} waves")
+        self.assertEqual(sum(not way["legs"] for way in got["paths"].values()), 0)
+        self.assertLess(got["ms"], 4000)
+
+
+if __name__ == "__main__":
+    unittest.main()
