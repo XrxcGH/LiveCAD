@@ -174,7 +174,11 @@ class Build:
         if len(picks) == 2:
             (first, _, d1, p1), (second, _, d2, p2) = picks
             def between(x, y):
-                found = BRepExtrema_DistShapeShape(x, y)
+                found = BRepExtrema_DistShapeShape()
+                found.LoadS1(x)
+                found.LoadS2(y)
+                found.SetMultiThread(True)  # toothed and other many-faced parts take half the time or less
+                found.Perform()
                 if not found.IsDone():
                     raise ValueError("the distance could not be computed")
                 return found
@@ -289,7 +293,7 @@ def nested(job):
             try:
                 *flat, t = flattened(model, refs[0])
             except ValueError as e:
-                left.append(f"{named(refs)}: {e}")
+                left.append(f"{named(refs)}: {e}".replace("#face", f"{refs[0]}#face"))
                 continue
             flats.append(((part["process"], part["material"] or ""), t, refs, flat))
         for kind, t, refs, flat in sorted(flats, key=lambda f: f[:2]):
@@ -380,9 +384,10 @@ def drawn(folder, item, make):
     return answer
 
 
-def drawing(model, work, path, folder):
+def drawing(model, work, path, folder, pages):
     """The sheets of a drawing as JSON for drawing.py: the assembly when there is more than one kind of part, then each
-    part that is made. The answer names what could not be drawn, or not all of it, and why, and the titles of the sheets."""
+    part that is made. The answer names what could not be drawn, or not all of it, and why, and the titles of the sheets.
+    `pages` gets (item, its sheets) of each made part."""
     from cad_drawing import assembly, sheets  # only drawings need it
 
     items, left, out = [], [], []
@@ -402,7 +407,9 @@ def drawing(model, work, path, folder):
         if item["made"]:
             try:
                 own = [[mesh, matrix if len(said["shapes"]) > 1 else 0] for mesh, matrix in said["shapes"]]
-                out += drawn(folder, [{**said, "shapes": own}, options], lambda: sheets([item], options))
+                made = drawn(folder, [{**said, "shapes": own}, options], lambda: sheets([item], options))
+                out += made
+                pages.append(({k: v for k, v in item.items() if k not in ("shape", "places")}, made))
             except ValueError as e:
                 left.append(str(e))
     if not out:
@@ -421,8 +428,18 @@ def standing(shape, limits):
     return shape.moved(b.Location((-box.center().X, -box.center().Y, -box.min.Z)))
 
 
+def open_points(model, pages, folder):
+    """The gaps of all the drawings of an export."""
+    from cad_bolts import bolts
+    from cad_check import kept_answers
+    from cad_gaps import gaps
+
+    screwed = bolts(model, kept_answers(folder), 20)  # the answers are not written back: that is the check's work
+    return gaps(pages, screwed["tapped"], screwed["left"] > 0)
+
+
 def export(job):
-    model, left, titles = titled(job), [], []
+    model, left, titles, pages = titled(job), [], [], []
 
     copies = {}  # parts that share a mesh but not a name or color need a shape each, or the file mixes them up
 
@@ -470,7 +487,7 @@ def export(job):
             elif kind == "csv":
                 table(model, refs, path, job["supplies"])
             elif kind == "pdf":
-                lacking, named = drawing(model, item["drawing"], path, job["data"])
+                lacking, named = drawing(model, item["drawing"], path, job["data"], pages)
                 left, titles = left + lacking, titles + named
             else:
                 shapes_ = [node(ref, own) for ref in (refs[:1] if own else refs)]
@@ -492,7 +509,8 @@ def export(job):
                         b.export_brep(whole, path)
             if not os.path.isfile(path) or not os.path.getsize(path):
                 raise ValueError(f"the {kind} export wrote nothing")
-    return {"left": left, "titles": titles}
+    found = open_points(model, pages, job["data"]) if pages else []
+    return {"left": left, "titles": titles} | ({"gaps": found} if found else {})
 
 
 def cut(a, b_):

@@ -24,7 +24,7 @@ Light stand-ins for bought parts: ball bearings, retaining rings, and dowel pins
 Bearing sizes follow ISO 15 (radial) and ISO 104 (thrust), with common miniature, inch, and flanged ones; rings
 follow DIN 471 (shafts) and DIN 472 (bores). The numbers were checked against makers' tables. Every part is one
 solid on the Z axis with `label`, `material`, and `process = "bought"`. What is inside a bearing, and the width and
-lugs of a ring, are drawn simply. Parallel keys are in bd_warehouse: `ShaftKey(shaft_diameter, length)`.
+lugs of a ring, are drawn simply. `nema_mount(17)` gives the sizes a motor is mounted by. Parallel keys are in bd_warehouse: `ShaftKey(shaft_diameter, length)`.
 
 - `bearing(name, closed=True)`: A ball bearing centered on the origin. `closed` has shields; open shows the balls, as one faceted ring. Corner radii are drawn as chamfers of that size. "6004", "608", "R8", "F688" (flanged: the flange is flush with the -Z face), "51104" (thrust: two washers, `closed` changes nothing).
 - `bearing_size(name, closed=True)`: (bore, outer diameter, width) of a bearing in mm; a few are narrower when open (`closed=False`).
@@ -66,8 +66,9 @@ A cutter starts at Z=0 and goes down into the part: move it to the face, then su
 - `relieved(outline, tool)`: The outline with dog-bone corners, so that a sharp-cornered part seats in `pocket(...)` of it.
 - `fit_size(diameter, fit)`: (smallest, largest) hole diameter in mm: "press" is P7, "slide" is H7, "loose" is F8.
 - `bore(diameter, depth, fit)`: Cutter for a bearing or pin seat, at the middle of the tolerance.
-- `tapped(size, depth, blind=True)`: Tap drill cutter. `depth` is the thread depth if blind, else the thickness to drill through.
+- `tapped(size, depth, blind=True)`: Tap drill cutter, for "M5" or "1/4-20". `depth` is the thread depth if blind, else the thickness to drill through.
 - `engagement(size, material)`: Least thread depth in mm for "steel", "aluminum", or "plastic".
+- `screw_length(size, grip, hold, kind=None)`: The shortest standard screw length that has `hold` mm of thread past `grip` mm, such as the plates it clamps. Both are measured from under the head, and from the top of a countersunk head. `kind` is a screw type of bd_warehouse: socket head cap screws, "iso4762" or "asme_b18.3", when it is not given. The inch table of bd_warehouse starts at 3/4 in: shorter inch screws are sold, so check a short inch joint yourself.
 - `shaft(steps, chamfer=0.5, undercuts=False)`: Turned shaft from Z=0 up: `steps` is [(diameter, length), ...].
 - `groove(diameter, width, depth, z)`: Ring cutter from `z` to `z + width` on a shaft. For DIN 471 rings, bd_warehouse has RetainingRingGroove.
 - `keyway(width, depth, length, diameter, z)`: Keyseat cutter with round ends on the +X side of a shaft, `length` overall from `z` up. For DIN 6885 sizes, bd_warehouse has Keyway(ShaftKey(diameter, length)).
@@ -183,6 +184,23 @@ meant. Give a joint last, like a material: a boolean makes a new part without it
 
 - `hinge(thing, axis, name, limits=None, on=None, follows=None)`: `thing` turns about the axis, which is given as the thing stands now. Positive is by the right-hand rule.
 - `slide(thing, axis, name, limits=None, on=None, follows=None)`: `thing` moves along the axis. To follow a hinge, the ratio is in mm per degree.
+
+## require
+
+What the design has to keep, measured on every build. Millimeters, degrees, and kg.
+
+    require(crane, "Height, boom up", size=(None, None, 2000), pose={"Luff": 90})
+    require(boom, "Clear of the frame", gap=5, to="FRM-100 Frame", pose={"Luff": 90})
+    require(boom, "Room around the boom", gap=2)
+    require(crane, "Crane mass", mass=50)
+    require(gearbox, "Reduction", value=54 / 18 * 3, least=9)
+
+Every build says whether each is kept, broken, or not known. Not known means too close to its limit to measure, or that a
+joint or a part has another name. The name is the text under Requirement in `requirements.md`: the report then takes the
+result from the build. Use each name once: for several poses, give each its own name and its own row in the table. Give it
+last, like a material: a boolean, a fillet, or a mirror makes a new part without it.
+
+- `require(thing, name, size=None, gap=None, to=None, mass=None, value=None, least=None, most=None, pose=None)`: One of these. `size`: at most this long along X, Y, and Z, None where it does not matter. `gap`: at least this far from the part or assembly with the label `to`. Without `to`, each part of `thing` from each part outside that it does not itself touch as built. `mass`: at most this many kg, as `max_mass`. `value`: a number that the script computes, at least `least` and at most `most`. `pose` says where the joints are for a size or a gap, as in `view`.
 
 ## keep
 

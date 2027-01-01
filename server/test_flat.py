@@ -140,6 +140,24 @@ class Plates(Files):
         self.assertEqual(sorted(c.dxf.radius for c in msp.query('CIRCLE[layer=="CUT"]')), [1.5, 2.5])
         self.assertEqual(len(msp.query('CIRCLE[layer=="MARK"]')), 3)
 
+    def test_a_bore_in_three_steps(self):
+        plate = box(0, 60, 0, 60, 0, 12)
+        plate -= hole(30, 30, 10, -1, 13)
+        plate -= hole(30, 30, 30, 8, 13)  # 4 from the top
+        plate -= hole(30, 30, 20, 5, 13)  # 7 from the top
+        plate -= hole(30, 30, 16, -1, 2)  # 2 from the bottom
+        ops = sorted((o[4], round(o[2], 3), round(o[3], 3)) for o in second_operations(plate))
+        self.assertEqual(ops, [("bottom", 16, 2), ("top", 20, 7), ("top", 30, 4)])
+        groove = box(0, 60, 0, 60, 0, 12) - hole(30, 30, 10, -1, 13) - hole(30, 30, 20, 9, 13) - hole(30, 30, 24, 6, 9)
+        with self.assertRaisesRegex(ValueError, "pocket"):
+            flat_of(groove)
+
+    def test_a_cone_that_widens_inward_is_no_countersink(self):
+        plate = box(0, 60, 0, 60, 0, 12) - hole(30, 30, 10, -1, 13) - hole(30, 30, 30, 8, 13)
+        plate -= b.Pos(30, 30, 6.5) * b.Cone(12, 5, 3)  # under the counterbore, 24 wide at Z 5 and 10 at Z 8
+        with self.assertRaisesRegex(ValueError, "pocket"):
+            flat_of(plate)
+
     def test_refusals(self):
         for shape, words in ((box(0, 50, 0, 40, 0, 10) - box(10, 20, 10, 20, 5, 11), "pocket"),
                              (box(0, 50, 0, 40, 0, 5) + box(10, 20, 10, 20, 5, 9), "flat profile"),
@@ -152,6 +170,21 @@ class Plates(Files):
             flat_of(bracket())
         with self.assertRaisesRegex(ValueError, "one solid"):
             flat_of(b.Compound([box(0, 1, 0, 1, 0, 1), box(5, 6, 0, 1, 0, 1)]))
+
+
+class EdgeBreaks(unittest.TestCase):
+    def test_a_chamfer_on_the_outline_is_named_with_its_face(self):
+        plate = box(0, 40, 0, 30, 0, 6)
+        plate = plate.chamfer(0.5, None, plate.faces().sort_by(b.Axis.Z)[-1].edges())
+        with self.assertRaisesRegex(ValueError, r"face #face\d+ is slanted, a 0.5 mm high chamfer"):
+            flat_of(plate)
+
+
+    def test_a_chamfer_on_a_round_edge_too(self):
+        disc = b.Solid.make_cylinder(20, 6)
+        disc = disc.chamfer(0.5, None, [disc.edges().sort_by(b.Axis.Z)[-1]])
+        with self.assertRaisesRegex(ValueError, r"face #face\d+ is slanted, a 0.5 mm high chamfer"):
+            flat_of(disc)
 
 
 class Bent(Files):

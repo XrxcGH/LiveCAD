@@ -25,15 +25,14 @@ The shared 3D window, with failed builds shown in place, compare, exact measurin
 
 - Strength: static stress and deflection, shown as colors on the model, with linear buckling and the lowest natural frequency (built).
 - Fit: parts that overlap or are too close, and tolerance stacks.
-- Screwed joints: holes that miss each other, screws that reach no thread or hold too little of it, and the next standard length that fits.
-- Inch threads in `tapped` and `engagement`. So far they take metric sizes only.
+- Screwed joints: holes that miss each other, screws that reach no thread or hold too little of it, and the next standard length that fits (built for `bd_warehouse` screws and round holes).
 - Motion of several joints at once, and space that has to stay free.
 - Fits from your own machine: print or cut one test piece, measure it, and every fit uses what you measured.
 - Making it: rules for 3D printing, machining, laser cutting, and bending. Selecting a finding lights up its faces and says how to fix it. These run on your computer.
 - Hardware: tap drill and thread engagement, clearance and counterbore sizes, heat-set and pressed-in inserts, with sizes from [bd_warehouse](https://github.com/gumyr/bd_warehouse).
 - Your shop's own limits, such as its tools, sheet sizes, and minimum flanges.
 - An outside service only when you name one, such as the [Fabworks MCP server](https://www.fabworks.com/resources/developers/mcp) with your own account. Claude asks before each upload, and never orders or pays.
-- Your requirements, typed in the chat or read from a document, such as a specification, a standard, or a rule book. Claude lists each with its source and page, and you confirm the list. Those that can be measured, such as a size, a mass, a clearance, or an allowed material, are checked after every build. The rest stay on the list for you to judge.
+- Your requirements, typed in the chat or read from a document, such as a specification, a standard, or a rule book. Claude lists each with its source and page, and you confirm the list. Those that can be measured are checked after every build: a size, a clearance, a mass, and a number that the script computes are there, an allowed material is still to come. The rest stay on the list for you to judge.
 - Color maps of wall thickness, overhang, and draft.
 
 ## 4. Lightening
@@ -58,7 +57,7 @@ It covers only the loads you give it. Fatigue, impact, and vibration need a marg
 
 - Dimensioned drawings made from the model, with views, sections, hole callouts, tolerances, balloons, a parts list, and a title block, as PDF (built).
 - Rendered pictures with real materials and light, and the same look for films.
-- Nothing missing and nothing that disagrees: a list for each part of what its drawing does not say, and of callouts that do not match the hole.
+- Nothing missing and nothing that disagrees: a list for each part of what its drawing does not say, and of callouts that do not match the hole (built for threads, fits, part numbers, general tolerance, and material).
 - One release: a folder with every file of the same revision, and a list of the parts that changed since the last one.
 - Assembly in steps, each with a picture and its parts.
 - An order list that leaves out what you already have.

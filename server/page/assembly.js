@@ -110,7 +110,10 @@ export class Assembly {
     this.group = new THREE.Group();
     scene.add(this.group);
     this.faceMaterial = batchMaterial(SURFACE);
-    this.lineMaterial = dashed ? new THREE.LineDashedMaterial() : new THREE.LineBasicMaterial({ vertexColors: true });
+    // The blend factors count only while the viewer draws a moving frame: one sample makes the lines darker than
+    // the resting average of many, and at 0.9 of their strength they match it (two models, both themes).
+    this.lineMaterial = dashed ? new THREE.LineDashedMaterial() : new THREE.LineBasicMaterial({ vertexColors: true,
+      blendSrc: THREE.ConstantAlphaFactor, blendDst: THREE.OneMinusConstantAlphaFactor, blendAlpha: 0.9 });
     // three.js leaves batching out of its dashed shader.
     if (dashed) this.lineMaterial.onBeforeCompile = shader => {
       shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\n#include <batching_pars_vertex>')

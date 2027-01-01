@@ -83,7 +83,7 @@ function commands() {
   const all = [...Object.keys(TOOLS).filter(id => !TOOLS[id].menu).flatMap(item), ...panels, ...displayItems(),
     ...[...'xyz'].map(axis => ({ label: `Section across ${axis.toUpperCase()}`, icon: 'section', run: () => { sectionDialog(axis); app.refresh(); } })),
     ...FILTERS.map(([value, label]) => ({ label: `Select: ${label.toLowerCase()}`, icon: 'select', run: () => { app.filter = value; } })),
-    { label: 'Show all', icon: 'eye', run: () => app.update({ hidden: [], ghost: [] }) }, ...mainItems(), ...historyItems()];
+    { label: 'Show all', icon: 'eye', run: () => app.update({ hidden: [], ghost: [], highlight: {} }) }, ...mainItems(), ...historyItems()];
   const seen = new Set(), parts = new Map();
   for (const { ref } of app.viewer.model?.parts ?? []) {
     const { name, number } = nameOf(ref), key = `${number} ${name}`;

@@ -2,7 +2,8 @@
 
 A sheet is {"width", "height", "title", "items", "dims"}. An item is a line, polyline, circle, arc, polygon (filled)
 or text, with a layer. `dims` repeats what the sheet dimensions, as data. server/drawing.py prints sheets as PDF.
-Every value is measured from the shape. What only the designer knows comes in part["drawing"].
+Every value is measured from the shape but the nominal diameter of a fit. What only the designer knows comes in
+part["drawing"].
 """
 import math
 import re
@@ -26,6 +27,7 @@ from OCP.TopAbs import TopAbs_ShapeEnum as Kind
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf
 
+from cad_gaps import entry_for, number, seated, thread_text
 from cad_flat import _tube, _unfold
 from cad_making import Part
 from cad_mesh import bounds, keys, placement, submap
@@ -805,26 +807,36 @@ class Plan:
         found[value] = min(float(start), found.get(value, 1e9))
 
 
-def _extra(part_drawing, hole_d):
-    """Thread and fit texts of the designer for a diameter."""
-    def match(entry):
-        try:
-            return abs(float(entry["diameter"]) - hole_d) < 0.05
-        except (KeyError, TypeError, ValueError):
-            return False
-
-    found = {"threads": [], "fits": []}
+def _extra(part_drawing, hole_d, kind=None, long=None):
+    """(the number with its fit, the thread texts of the designer) for a diameter. With a `kind`, "through", "blind", or
+    "shaft", it is noted for cad_gaps with the entries that stand on it; `long` is how long the bore is, or None."""
+    size, threads, stands = fmt(hole_d), [], {}
     for name, limit in (("threads", 40), ("fits", 16)):
-        for i, entry in enumerate(part_drawing.get(name) or []):
-            if match(entry) and not found[name]:
-                found[name].append(clean(entry.get("text"), limit))
-                part_drawing.get("_hit", set()).add((name, i))
-    return found["threads"], found["fits"]
+        entries = part_drawing.get(name) or []
+        shaft = None if name == "threads" or kind is None else kind == "shaft"
+        if (i := entry_for(entries, hole_d, shaft)) is None:
+            continue
+        stands[name] = i
+        part_drawing.get("_hit", set()).add((name, i))
+        text = clean(thread_text(entries[i]) if name == "threads" else entries[i].get("text"), limit)
+        if name == "threads":
+            threads = [text]
+        else:  # a class counts from the designer's diameter, not from the measured one
+            size = f"{number(entries[i], hole_d) or size} {text}"
+    if kind and "_met" in part_drawing:
+        long = None if long is None else round(float(long), 3)
+        part_drawing["_met"][kind, round(float(hole_d), 4), long, stands.get("threads"), stands.get("fits")] = None
+    return size, threads
 
 
 def _hole_lines(hole, count, drawing, tube=False):
-    threads, fits = _extra(drawing, hole["d"])
-    first = f"{{d}}{fmt(hole['d'])}" + (f" {fits[0]}" if fits else "")
+    bored = None  # how long the bore is without its counterbores, when it is one hole through one wall
+    if not hole.get("only") and hole["walls"] == 1:
+        sides = (hole["near"], hole["far"]) if hole["through"] else (hole["near"],)
+        steps = sum(max((f[2] for f in side if f[0] == "cb"), default=0) for side in sides)
+        bored = (hole["ends"][1] - hole["ends"][0] if hole["through"] else hole["depth"]) - steps
+    size, threads = _extra(drawing, hole["d"], "through" if hole["through"] else "blind", bored)
+    first = f"{{d}}{size}"
     if hole["through"]:
         if hole.get("only"):
             first += f" THRU {hole['only']}"
@@ -840,12 +852,11 @@ def _hole_lines(hole, count, drawing, tube=False):
         for feature in features:
             kind, d = feature[0], fmt(feature[1])
             if kind == "cb":
-                tapped, fit = _extra(drawing, feature[1])
-                lines.append(f"{{cb}} {{d}}{d}{''.join(' ' + f for f in fit)} {{dp}}{fmt(feature[2])}{far}")
+                size, tapped = _extra(drawing, feature[1], "blind", feature[2])
+                lines.append(f"{{cb}} {{d}}{size} {{dp}}{fmt(feature[2])}{far}")
                 lines += tapped
             elif kind == "gr":
-                fit = "".join(" " + f for f in _extra(drawing, feature[1])[1])
-                lines.append(f"GROOVE {{d}}{d}{fit} × {fmt(feature[2])} WIDE AT {{dp}}{fmt(feature[3])}{far}")
+                lines.append(f"GROOVE {{d}}{_extra(drawing, feature[1])[0]} × {fmt(feature[2])} WIDE AT {{dp}}{fmt(feature[3])}{far}")
             else:
                 at = f" AT {{dp}}{fmt(feature[3])}" if len(feature) > 3 else ""
                 lines.append(f"{{cs}} {{d}}{d} × {fmt(feature[2])}°{at}{far}")
@@ -1479,8 +1490,8 @@ class Dimensions:
                 if self.rung < 3:
                     plan.level(0, c[0], c[1])
                     plan.level(1, c[1], c[0])
-            threads, fits = _extra(self.drawing, d)
-            text = (f"{len(faces)}× " if len(faces) > 1 else "") + f"{{d}}{fmt(d)}" + (f" {fits[0]}" if fits else "")
+            size, threads = _extra(self.drawing, d, "shaft")
+            text = (f"{len(faces)}× " if len(faces) > 1 else "") + f"{{d}}{size}"
             point = centers[-1] + np.array([0, d / 2])
             if self.kind == "gear" and k == 2 and all(f.box[1][2] <= self.gear["band"][0] + 1e-3 for f in faces):
                 # a hub behind the teeth is not drawn in the front view: point at it in the section
@@ -1667,9 +1678,9 @@ class Dimensions:
         for d, faces in sorted(outer.items()):
             f = max(faces, key=lambda f: f.box[1][0] - f.box[0][0])
             x = (f.box[0][0] + f.box[1][0]) / 2
-            threads, fits = _extra(self.drawing, d)
+            size, threads = _extra(self.drawing, d, "shaft")
             plan.callouts.append((np.array([x, axis[1] + d / 2]),
-                                  [f"{{d}}{fmt(d)}" + (f" {fits[0]}" if fits else ""), *threads],
+                                  [f"{{d}}{size}", *threads],
                                   {"kind": "diameter", "value": d, "count": 1}))
             for edge in (f.box[0][0], f.box[1][0]):
                 if any(abs(edge - g.box[i][0]) < 1e-3 for g in self.model.part.faces if g.plane for i in (0, 1)):
@@ -2090,7 +2101,11 @@ def _gear_notes(model, gear):
         pitch = gear["root"] + 2 * module if gear.get("inside") else gear["outside"] - 2 * module
         if not -0.6 <= (pitch / module - teeth / math.sqrt(1 - sine * sine)) / 2 <= 0.8:
             module = None
-    notes = [f"{teeth} TEETH" + (f", MODULE {fmt(module)}" if module else "")]
+    said = gear.get("said") or {}
+    said = said if said.get("teeth") == teeth else {}  # of another shape than this one
+    module = said.get("module") or module
+    word = "NORMAL MODULE" if said.get("helix") else "MODULE"
+    notes = [f"{teeth} TEETH" + (f", {word} {module:.6g}" if module else "")]
     if rate is None:
         notes.append("HELIX: SEE CAD MODEL")
     elif abs(rate) * (gear["band"][1] - gear["band"][0]) < 1e-3:
@@ -2100,6 +2115,12 @@ def _gear_notes(model, gear):
         sine = module * teeth * abs(rate) / 2 if module else 2
         notes.append(f"HELIX ANGLE {fmt(round(math.degrees(math.asin(sine)), 1))}° {hand}" if sine < 1
                      else f"HELICAL, {hand}: HELIX ANGLE SEE CAD MODEL")
+    if said:
+        normal = "NORMAL " if said.get("helix") else ""
+        rack = "OF THE ISO 53 BASIC RACK: " if said["pressure_angle"] == 20 else "WITH "
+        return [*notes, f"{normal}PRESSURE ANGLE {fmt(said['pressure_angle'])}°, PROFILE SHIFT {said['shift']:g}",
+                f"INVOLUTE TEETH {rack}ADDENDUM 1, DEDENDUM 1.25 × MODULE",
+                *([f"TEETH THINNED {said['backlash']:g} mm ON THE PITCH CIRCLE" + (", NORMAL SECTION" if normal else "")] if said.get("backlash") else [])]
     return [*notes, "PRESSURE ANGLE, PROFILE SHIFT, TOOTH FORM: SEE CAD MODEL"]
 
 
@@ -2197,6 +2218,8 @@ class Toothed(Dimensions):
         self.notes = _gear_notes(model, gear) if gear.get("cut") else [f"{gear['teeth']} TEETH, TOOTH FORM: SEE CAD MODEL"]
         self.rows, self.groups, self.records, self.slot_faces, self.keyway = [], [], [], set(), None
         self.used = set()
+        if any("pressure angle" in str(note).lower() for note in drawing.get("notes") or []):
+            self.notes = ["TOOTH FORM: SEE CAD MODEL" if note.startswith("PRESSURE ANGLE, ") else note for note in self.notes]
         # outside = m (z + 2) and root = m (z - 2.5) for a standard spur gear
         module = gear["outside"] / (gear["teeth"] + 2)
         if not gear.get("cut") and abs(gear["root"] - module * (gear["teeth"] - 2.5)) < 0.15 * module and abs(module - round(module, 1)) < 0.004:
@@ -2224,12 +2247,15 @@ class Toothed(Dimensions):
         self._keyways()
         self._bore()
         groups = {}
+        bores = {record["value"] for _, _, record in main.callouts if record["kind"] == "hole"}
         for hole in model.holes:
             if hole["k"] == 2 and np.linalg.norm(hole["at"][:2]) > 0.01:
                 groups.setdefault(_signature(hole), []).append(hole)
         for _, found in sorted(groups.items(), key=lambda g: str(g[0])):
             centers = [h["at"][:2] for h in found]
-            lines = _hole_lines(found[0], len(found), drawing)
+            # the fit of the bore is not for a lightening hole that happens to have its size
+            alike = round(found[0]["d"], 3) in bores
+            lines = _hole_lines(found[0], len(found), {**drawing, "fits": []} if alike else drawing)
             record = {"kind": "hole", "value": round(found[0]["d"], 3), "count": len(found), "view": "main"}
             circle = _circle_of(centers)
             if circle:
@@ -2298,12 +2324,15 @@ class Toothed(Dimensions):
                 flats.append((n[:2], d))
         if round_:
             r = max(round_)
-            threads, fits = _extra(self.drawing, 2 * r)
-            lines = [f"{{d}}{fmt(2 * r)}{''.join(' ' + f for f in fits)} THRU", *threads]
+            size, threads = _extra(self.drawing, 2 * r, "through")
+            lines = [f"{{d}}{size} THRU", *threads]
             record = {"kind": "hole", "value": round(2 * r, 3), "count": 1, "view": "main"}
             if any(d < r for _, d in flats):
                 lines.append(f"FLAT {fmt(min(d for _, d in flats))} FROM AXIS")
         else:
+            # a pinion cut on its shaft: the walls of a keyway in the shaft are no bore
+            if self.model.shape.is_inside(b.Vector(0, 0, sum(self.gear["band"]) / 2)):
+                return
             near = min((d for _, d in flats), default=None)
             sides = [n for n, d in flats if abs(d - near) < 0.01] if flats else []
             word = {6: "HEX", 4: "SQUARE"}.get(len({tuple(np.round(n, 3) + 0.0) for n in sides}))
@@ -2756,6 +2785,8 @@ def _lay(part, model, kind, options, dims, lines, cut=None):
 def _notes(found, drawing):
     """The wrapped lines of the numbered notes, ours and the designer's, and the height they take."""
     notes = list(dict.fromkeys([*found, *[clean(n, 200) for n in drawing.get("notes") or []]]))
+    if any("SEE CAD MODEL" in n and "TOOTH FORM" not in n for n in found):
+        drawing.get("_hit", set()).add(("sizes", 0))
     wrapped = []
     for n, text in enumerate(notes, 1):
         lines = wrap(f"{n}. {text}", TITLE_W - 4)
@@ -2798,6 +2829,7 @@ def _one(part, shape, options):
             return [_lay(part, model, "block", options, Dimensions(model, "block", part["drawing"], rung=3), {})]
         gear = _toothed(shape.solids()[0]) or cut and _toothed(shape.solids()[0], inside=True)
         if gear:
+            gear = {**gear, "said": part.get("gear")}
             return [_gear_sheet(part, {**gear, "cut": cut}, options)]
     model, kind, turned = _turned_to(part, shape)
     return [_drawn(turned, model, kind, options)]
@@ -2891,8 +2923,8 @@ def _second(dims, operations, drawing):
         bore = next((h["d"] for h in holes if math.dist(h["at"][:2], at) < 0.01), 0)
         found.setdefault((kind, round(d, 3), round(depth, 3), face, round(bore, 3)), []).append(np.array(at))
     for (kind, d, depth, face, bore), spots in sorted(found.items()):
-        threads, fits = _extra(drawing, d)
-        size = f"{{d}}{fmt(d)}" + "".join(" " + f for f in fits)
+        written, threads = _extra(drawing, d, None if kind == "countersink" else "blind", depth)
+        size = f"{{d}}{written}"
         if kind == "countersink":
             line = f"{{cs}} {size} × {fmt(2 * math.degrees(math.atan2((d - bore) / 2, depth)))}°"
         else:
@@ -2965,10 +2997,12 @@ def sheets(parts, options=None):
     options = options or {}
     made = []
     lost = []  # for each sheet, the designer's entries that found no diameter
+    noted = {}  # the first sheet of each part: what cad_gaps reads of it
     for part in parts:
         shape, start = _solids(part["shape"]), len(made)
-        given, hit = part.get("drawing") or {}, set()
-        part = {**part, "drawing": {**given, "_hit": hit}}
+        given, hit, met, overall = part.get("drawing") or {}, set(), {}, False
+        round_ = [2 * r for f in shape.faces().filter_by(b.GeomType.CYLINDER) if (r := f.radius)] if given.get("fits") else []
+        part = {**part, "drawing": {**given, "fits": seated(given.get("fits") or [], round_), "_hit": hit, "_met": met}}
         try:
             made += _one(part, shape, options)
         except Exception as error:  # a made part is never refused: it gets its overall sizes
@@ -2976,17 +3010,21 @@ def sheets(parts, options=None):
             low, high = (np.array(v) for v in bounds(shape.wrapped))
             model = SimpleNamespace(shape=shape, low=low, high=high, size=high - low, holes=[])
             hit.clear()  # only what this plainer sheet says counts
+            met.clear()
+            overall = True
             made.append(_lay(part, model, "block", options, _bare(model), {}))
         missing = [f"{clean(part.get('label'))}: {name[:-1]} {clean(e.get('text') if isinstance(e, dict) else e, 40)} "
                    f"for diameter {clean(e.get('diameter') if isinstance(e, dict) else None, 12)} is not on the drawing"
                    for name in ("fits", "threads") for i, e in enumerate(given.get(name) or []) if (name, i) not in hit]
         missing += [f"{clean(part.get('label'))}: {n} notes are not on the drawing" for name, n in hit if name == "notes"]
         lost += [missing] + [[]] * (len(made) - start - 1)
+        left_open = "overall" if overall else "sizes" if ("sizes", 0) in hit else None
+        noted[start] = {"met": list(met), "open": left_open}
     out = []
     for n, (paper, canvas, fields) in enumerate(made, 1):
         fields["SHEET"] = f"{n} of {len(made)}"
         _title_block(canvas, paper[1] - MARGIN - TITLE_W, MARGIN, fields, options.get("projection") == "first")
-        out.append({**_sheet(canvas, paper, fields, options), "left": lost[n - 1]})
+        out.append({**_sheet(canvas, paper, fields, options), "left": lost[n - 1], **noted.get(n - 1, {})})
     return out
 
 

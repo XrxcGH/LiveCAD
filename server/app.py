@@ -50,6 +50,7 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Simulations, B
         self.steps = None  # {build, running, made, left, error} of the last job that found steps
         self.tracing = None  # {build, parts, ready, running}: what the window is to show being made, see plan_steps
         self.sought, self.searched = set(), set()  # refs whose steps have been wanted, and meshes that are done with
+        self.owing, self.dry = None, 0  # (worker, build) of a search to go on with; rounds in a row that told nothing
         self.tracer = None  # the worker that finds their steps
         self.looked = None  # the last look change, so that trying a look and undoing it leaves no line
         self.parts = {}  # ref -> model.json entry of the shown build
@@ -131,8 +132,11 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Simulations, B
             need(VIEW_CHECKS[key](value), f"bad value for {key}")
         with self.cond:
             if "pose" in changes:
-                self.need_pose(changes["pose"] if by == "claude" else {n: v for n, v in changes["pose"].items() if n in self.joints})
-                changes = {**changes, "pose": {n: v for n, v in changes["pose"].items() if n in self.joints}}
+                if by == "claude":
+                    self.need_pose(changes["pose"])
+                else:  # a page may be a build behind: what no longer fits is left out, and one old value refuses nothing else
+                    changes = {**changes, "pose": {n: v for n, v in changes["pose"].items()
+                                                   if n in self.joints and not wrong_pose(self.joints[n], v)}}
             if by == "claude":  # the page compares refs exactly: one that matches nothing would pass as a change
                 for key in ("hidden", "ghost"):
                     if changes.get(key):

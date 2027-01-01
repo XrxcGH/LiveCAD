@@ -70,8 +70,11 @@ export function stateAt(states, s, still) {
   if (!states[0].flat) return at(Math.floor(s / EACH + 1e-9));
   if (s < OUTLINE) return states[0];
   if (s >= OUTLINE + GROW - 1e-9) return at(1 + Math.floor((s - OUTLINE - GROW) / EACH + 1e-9));
+  const to = states[1];
+  // The outline of another shape, as of a helical gear, stays until the part takes its place.
+  if (!(to.grows ??= sameShape(states[0].mesh, to.mesh))) return states[0];
   // It grows out of the outline, and is never quite flat while its faces show.
-  const t = (s - OUTLINE) / GROW, k = Math.max(0.02, t * t * (3 - 2 * t)), to = states[1];
+  const t = (s - OUTLINE) / GROW, k = Math.max(0.02, t * t * (3 - 2 * t));
   const matrix = new THREE.Matrix4();
   matrix.elements = states[0].matrix.elements.map((from, i) => from + (to.matrix.elements[i] - from) * k);
   return { mesh: to.mesh, matrix, flat: false };

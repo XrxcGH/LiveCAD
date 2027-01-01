@@ -183,6 +183,7 @@ class Handler(Routes, BaseHTTPRequestHandler):
         need(sheets == "0" or (each, kind) == ("1", "dxf"), "sheets needs each and the format dxf")
         if kind in NAMED:
             app.materials()
+        gaps = 0  # things to settle on the drawings
         with tempfile.TemporaryDirectory(dir=app.data) as folder:
             with app.cond:  # one build's parts throughout
                 asked = query.get("ref", [])
@@ -197,7 +198,9 @@ class Handler(Routes, BaseHTTPRequestHandler):
                 laid = app.nest(folder, asked, False)
                 left, targets = laid["left"], [(f["path"], kind, f["refs"]) for f in laid["files"]]
             else:
-                left += app.export(targets, job)["left"]
+                answer = app.export(targets, job, "person")
+                left += answer["left"]
+                gaps = sum(one["rule"] != "unread" for one in answer.get("gaps", []))
             if each == "1":
                 name, pack = f"{stem}.zip", io.BytesIO()
                 with zipfile.ZipFile(pack, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -208,7 +211,7 @@ class Handler(Routes, BaseHTTPRequestHandler):
                 name, data = f"{stem}.{kind}", Path(targets[0][0]).read_bytes()
         self.send(200, data, "application/octet-stream",
                   [("Cache-Control", "no-store"), ("Content-Disposition", f'attachment; filename="{name}"'),
-                   ("X-Left", quote("; ".join(left)[:1000]))])
+                   ("X-Left", quote("; ".join(left)[:1000])), *([("X-Gaps", str(gaps))] if gaps else [])])
 
     def static(self, name):
         # Checked before any file system call: a UNC name would make Windows log in to that host.

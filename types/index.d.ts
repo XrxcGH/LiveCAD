@@ -7,6 +7,9 @@ export type Note = { id: number; ref: string | null; text: string; by: string; d
 
 export type Activity = { id: number; kind: string; by: string; text: string; refs: string[]; ok: boolean | null }
 
+// `ok` is null when it is not known whether it is kept. `ref` is empty when no part that is shown has it.
+export type Requirement = { name: string; ref: string; ok: boolean | null; text: string; refs: string[]; pose: Record<string, number> }
+
 export type CadState = {
   rev: number
   pages: number
@@ -19,7 +22,10 @@ export type CadState = {
     log: string
     error: { message: string; file: string | null; line: number | null; traceback: string | null } | null
     shown: number | null
-    summary: { parts: number; volume: number; area: number; bbox: [Point, Point]; warnings: string[] } | null
+    summary: { parts: number; volume: number; area: number; bbox: [Point, Point]; warnings: string[]
+      requirements?: Requirement[] // what the script requires, measured in this build; the mass limits with a name are in `mass`
+      dropped?: string[] // names that the build before had, or had on more parts
+    } | null
     change: { volume: number; added: string[]; removed: string[]; changed: string[] } | null
     at_once: number
   }
@@ -31,7 +37,7 @@ export type CadState = {
     pose: Record<string, number>
   }
   // In grams; `missing` of a limit is how many of its parts have no mass: those in `missing` and in `surfaces`.
-  mass: { total: number; center: Point; missing: string[]; surfaces?: string[]; limits?: { ref: string; mass: number; max: number; missing: number }[] } | null
+  mass: { total: number; center: Point; missing: string[]; surfaces?: string[]; limits?: { ref: string; mass: number; max: number; missing: number; name?: string }[] } | null
   checks: Checks | null
   simulation: Simulation | null
   look: Record<string, { material?: string | null; density?: number | null; color?: string | null }>
@@ -72,6 +78,12 @@ export type Checks = {
   unclosed?: string[] // no closed solids, so overlaps with them can be missed
   motion: { joint: string; kind: 'hinge' | 'slide'; a: string; b: string; from: number; to: number; worst: number; volume: number }[]
   making: { refs: string[]; process: string; name: string; findings: { rule: string; text: string; faces: number[] }[] }[]
+  screws?: {
+    findings: { rule: 'pass' | 'off' | 'held' | 'short'; text: string; count: number; screws: string[]; parts: string[] }[]
+    checked: number
+    skipped: { why: string; count: number; screws: string[] }[]
+    whole?: number // screws in tapped holes that say no depth
+  }
   strength: {
     refs: string[]
     ok: boolean
@@ -129,6 +141,9 @@ export type Entry =
   | { kind: 'tokens'; model: string; category: string; input: number; output: number; cache_read: number; cache_write: number }
   | { kind: 'plan'; window: string; used: number } // percent of the plan's limit
 
+// A newer release than the one running, and how far the update to it is.
+export type Notice = { version: string; canRun: boolean; phase: 'offered' | 'running' | 'done' | 'failed'; why?: string }
+
 export type Limits = Record<string, { percentUsed: number; resetsAt: string }>
 
 declare module 'claude-code' {
@@ -139,6 +154,7 @@ declare module 'claude-code' {
       last: Shaped<string>
       entries: Shaped<Entry[]>
       limits: Shaped<Limits>
+      notice: Shaped<Notice | null>
     }
   }
 }

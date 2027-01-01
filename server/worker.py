@@ -34,6 +34,7 @@ from cad_memory import memory
 from cad_mesh import HEADERS, Placer, hex_color, write
 from cad_query import Build, diff, export, measure, nested, run
 import cad_steps
+from cad_require import judged, lost
 from cad_script import SHOWN, Empty, captured, collect, described, imported, new_project, parts_of, run_script
 
 
@@ -54,11 +55,13 @@ build123d.importers.STEPCAFControl_Reader = Reader
 # ---------- build ----------
 
 HELD = []  # the parts of the last build, while what was noted of them is kept for `traced`
+OWED = []  # not empty while a search of them is still to come or to go on: other jobs leave HELD then
 STOP = threading.Event()  # the server wants this worker back
 
 
 def forget():
     HELD.clear()
+    OWED.clear()
     cad_steps.forget()
 
 
@@ -68,6 +71,7 @@ def build(job):
     deps, reply = [], {}
     stem, suffix = os.path.splitext(os.path.basename(path))
     script = suffix.lower() == ".py"
+    asked = sys._live_cad_required = {}  # the names that library/require.py is called with
     # Only notes what was made from what: the steps are found after the answer.
     with captured(job["log"]), cad_steps.watched(keep=True) if script else contextlib.nullcontext():
         try:
@@ -80,10 +84,13 @@ def build(job):
                 read = b.import_brep if suffix.lower() == ".brep" else b.import_step
                 roots = [(read(path), stem, None)]
             if not reply.get("new"):
-                made = parts_of(roots)
-                reply["summary"] = save(*made, data, out, job["id"])
+                parts, joints, limits, required = parts_of(roots)
+                reply["summary"] = save(parts, joints, limits, required, data, out, job["id"])
+                if gone := lost(asked, [*required, *limits]):
+                    reply["summary"]["requirements"] = [*reply["summary"].get("requirements", ()), *gone]
                 if script:
-                    HELD[:] = made[0]
+                    HELD[:] = parts
+                    OWED.append(True)  # also when the search has to wait from the start, as on low memory
             if job["materials"]:
                 reply["materials"] = catalog()
         except BaseException as e:
@@ -94,7 +101,7 @@ def build(job):
     return reply
 
 
-def save(parts, joints, limits, data, out, build_id):
+def save(parts, joints, limits, required, data, out, build_id):
     """Write model.json and the meshes it needs; return the summary."""
     placer, entries, warnings, headers = Placer(data), [], [], []
     told = 0.0
@@ -120,7 +127,8 @@ def save(parts, joints, limits, data, out, build_id):
             "area": sum(h["area"] for h in headers),
             "bbox": [[min(x[0][k] for x in boxes) for k in range(3)],
                      [max(x[1][k] for x in boxes) for k in range(3)]],
-            "warnings": warnings}
+            "warnings": warnings,
+            **({"requirements": judged(Build(data, build_id), required, limits)} if required else {})}
 
 
 def stepped(job):
@@ -138,12 +146,18 @@ def stepped(job):
 
 
 def traced(job):
-    """How the wanted parts of the last build were made, told part by part. Then the shapes are forgotten."""
+    """How the wanted parts of the last build were made, told part by part. Then the shapes are forgotten, unless the
+    time or a stop left some of them out."""
+    OWED.clear()
     try:
-        return cad_steps.make(job["data"], HELD, job["parts"], job["seconds"],
-                              lambda mesh: send({"progress": {"mesh": mesh}}), STOP.is_set)
+        reply = cad_steps.make(job["data"], HELD, job["parts"], job["seconds"],
+                               lambda mesh: send({"progress": {"mesh": mesh}}), STOP.is_set)
+        if job["parts"] and (reply["left"] or STOP.is_set()):
+            OWED.append(True)
+        return reply
     finally:
-        forget()
+        if not OWED:
+            forget()
         gc.collect()
 
 
@@ -243,14 +257,14 @@ def main():
     send({"ready": os.getpid()})
     while True:
         job = next_job(jobs)
-        if job["job"] != "traced":
+        if job["job"] in ("build", "steps") or job["job"] != "traced" and not OWED:
             forget()
         try:
             reply = handlers[job["job"]](job)
         except Exception as e:
             reply = {"error": str(e) or type(e).__name__}
         builds += job["job"] in ("build", "steps")
-        retire = builds >= 100 or clean.broken(bool(HELD))
+        retire = builds >= 100 or clean.broken(bool(HELD) and job["job"] in ("build", "traced"))
         send({**reply, "retire": retire, "held": bool(HELD) and not retire})
         if retire:
             os._exit(0)

@@ -47,7 +47,7 @@ const PANE = {
 const tools: Record<string, any> = {} // what the plugin registered, by name
 
 // Stands for the engine and the server. Answers the requests the plugin sent.
-async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', exported = EXPORTED as any, clock = {} as any, ran = () => {}, report = {} as any, saved = { at: 1 }, stopped = new Promise<void>(() => {}) } = {}) {
+async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', exported = EXPORTED as any, clock = {} as any, ran = () => {}, report = {} as any, saved = { at: 1 }, quiet = undefined as string | undefined, stopped = new Promise<void>(() => {}) } = {}) {
   const sent: { path: string; port: number; token: string; body: any }[] = []
   Object.assign(clock, { advance: mock.clock(on).advance })
   on('command.register', () => ({ value: { command: 'cad' } }))
@@ -55,7 +55,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
   on('tool.call', { tool: 'Edit' }, () => ({ result: 'edited' }))
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, (_: unknown, e: any) => (ran(), e.command.startsWith('false') ? { isError: true, result: 'exit 1', text: 'exit 1' } : { result: 'ran' }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('env.get', () => ({ value: '/root' }))
+  on('env.get', (_: unknown, e: any) => ({ value: e.name === 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC' ? quiet : '/root' }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   const said = new Set()
   on('fs.exists', (_: unknown, e: any) => ({ value: !missing || !e.path.endsWith(missing) }))
@@ -388,6 +388,26 @@ test('a finding comes in full once, then as a number, and all lists it again', a
   expect(await check()).toContain('1 listed before is gone.')
 })
 
+test('the note on how deep a tapped hole counts is not a finding that goes', async ($, on) => {
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [], screws: { checked: 1, findings: [], skipped: [], whole: 1 } }
+  const state = { ...OK, checks } as any
+  await begin($, on, { state })
+  const check = async () => String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1' } as any)).result)
+  expect(await check()).toContain('A tapped hole counts as thread')
+  state.checks = { ...checks, screws: { checked: 1, findings: [], skipped: [] } }
+  expect(await check()).not.toContain('listed before')
+})
+
+test('an export of drawings ends with what they leave open', async ($, on) => {
+  const gaps = [{ rule: 'depth', text: 'The depth is not said.', parts: ['GBX-102 Front Plate'] }, { rule: 'unread', text: '"10 k6" was not compared.', parts: [] }]
+  const exported = { files: [{ path: '/a.pdf', refs: [], count: 1, size: 10 }], left: [], gaps }
+  await begin($, on, { exported })
+  const run = async () => String((await $.tool.call({ tool: 'mcp__live-cad__export', path: '/a.pdf', agentId: 'a1' } as any)).result)
+  expect(await run()).toContain('To settle on the drawings:\nGBX-102 Front Plate: The depth is not said.\n"10 k6" was not compared.')
+  exported.gaps = []
+  expect(await run()).not.toContain('To settle')
+})
+
 test('what to do about a screw without its thread is said once, and only with new ones', async ($, on) => {
   const hint = 'If this is a screw in its thread, name the thread.'
   const cut = (b: string) => ({ a: 'asm/base', b, pairs: [], count: 1, volume: 4, depth: 0.4, center: [0, 0, 0], kind: 'overlap', hint })
@@ -465,6 +485,39 @@ test('a build, a check, and a look name the mass limits', async ($, on) => {
   expect(String((await $.tool.call({ tool: 'mcp__live-cad__look', refs: ['asm/post'], density: 2 })).result)).toContain(over)
 })
 
+test('a build, a check, and a look name the requirements that are not kept', async ($, on) => {
+  const one = (name: string, ok: boolean | null, text: string) => ({ name, ref: 'asm', ok, text, refs: ['asm'], pose: {} })
+  const requirements = [one('Height', false, 'Z 2012 mm, at most 2000'), one('Gap', null, 'No time left in this build.'), one('Width', true, 'X 9 mm, at most 10'),
+    ...Array.from({ length: 21 }, (_, n) => one(`Room ${n}`, false, '1 mm between A and B, at least 2'))]
+  const limits = [{ ref: 'asm', name: 'Mass', mass: 5000.004, max: 5000, missing: 0 }, { ref: 'asm/post', name: 'Post mass', mass: 1, max: 2, missing: 3 },
+    { ref: 'asm/pin', name: 'Pin mass', mass: 1, max: 2, missing: 0 }, { ref: 'asm/base', mass: 1, max: 2, missing: 0 }]
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [] }
+  const build = { ...OK.build, summary: { ...OK.build.summary!, requirements, dropped: ['Reach', 'Reduction'] } }
+  await begin($, on, { state: { ...OK, build, checks, mass: { ...OK.mass!, limits } } })
+  const broken = 'REQUIREMENT BROKEN: Height: Z 2012 mm, at most 2000\n'
+  const built = String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)
+  expect(built).toContain(broken)
+  expect(built).toContain('REQUIREMENT BROKEN: Room 18: 1 mm between A and B, at least 2\nand 3 more\n')
+  expect(built).toContain('Requirement not known to be kept: Gap: No time left in this build.\n')
+  expect(built).toContain('Requirement not known to be kept: Post mass: asm/post 1 of 2 g, without 3 parts that have no mass\n')
+  expect(built).toContain('Requirements kept: 2\n')
+  expect(built).toContain('Requirements that are gone since the build before: Reach, Reduction. ')
+  expect(built).toContain('a boolean, a fillet, or a mirror drops it')
+  expect(built).not.toContain('OVER ITS MASS LIMIT')
+  expect(built).toContain('Mass limits kept: asm/base 1 of 2 g')
+  expect(built).not.toContain('Mass limits not known')
+  const checked = String((await $.tool.call({ tool: 'mcp__live-cad__check' })).result)
+  expect(checked).toContain(broken)
+  expect(checked).not.toContain('nothing wrong')
+  expect(checked).not.toContain('Reach')  // the build said it
+  // A look can change a mass, and no size or gap.
+  const looked = String((await $.tool.call({ tool: 'mcp__live-cad__look', refs: ['asm/post'], density: 2 })).result)
+  expect(looked).toContain('REQUIREMENT BROKEN: Mass: asm 5.000004 of 5 kg')
+  expect(looked).toContain('Requirement not known to be kept: Post mass: ')
+  expect(looked).not.toContain('Height')
+  expect(looked).not.toContain('Gap')
+})
+
 test('a strength study tells buckling and the lowest frequency', async ($, on) => {
   const one = { refs: ['asm/post'], ok: false, safety: 10.8, needs: 2, stress: 25, where: [0, 0, 0], deflection: 0.1, limit: null, buckling: 1.4, frequency: 202.7, above: 250, notes: [] }
   const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [one], unclosed: ['asm/skin'] }
@@ -472,6 +525,16 @@ test('a strength study tells buckling and the lowest frequency', async ($, on) =
   const answer = String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1' } as any)).result)
   expect(answer).toContain('bends 0.1 mm, buckles at 1.4 times the loads of 2 needed, 202.7 Hz of 250 needed')
   expect(answer).toContain('Overlaps with these can be missed, as built or in motion (1):\n- asm/skin, not a closed solid')
+})
+
+test('a check tells the screwed joints and how many screws it looked at', async ($, on) => {
+  const screws = { checked: 4, whole: 4, findings: [{ rule: 'short', text: '7 mm of thread.', count: 4, screws: ['asm/screw'], parts: ['asm/base'] }], skipped: [{ why: 'a shoulder screw', count: 1, screws: ['asm/pivot'] }] }
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [], screws }
+  await begin($, on, { state: { ...OK, checks } })
+  const answer = String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1' } as any)).result)
+  expect(answer).toContain('- asm/screw in asm/base (4 of these): 7 mm of thread.')
+  expect(answer).toContain('Screws: 4 checked, 1 not (a shoulder screw, such as asm/pivot).')
+  expect(answer).toContain('A tapped hole counts as thread over its whole length, unless its `drawing` thread says a `depth`.')
 })
 
 test('simulate runs the code and says what each joint did, or why it stopped', async ($, on) => {
@@ -554,6 +617,8 @@ test('a report says when its film failed or is not done', async ($, on) => {
   expect(await report(null)).toBe('Saved /work/r.pdf, 3 pages.')
   expect(await report('still running')).toContain('The film is still being made, so it is not in it.')
   expect(await report('the page was closed')).toContain('The film failed: the page was closed.')
+  Object.assign(exported, { checking: true })
+  expect(await report(null)).toContain('The checks still run, so their results are not in it.')
 })
 
 test('a measurement is a few short lines, without the mesh', async ($, on) => {
@@ -768,3 +833,178 @@ test('each project gets its own work, and other files are not its work', async (
   expect(written(sent).at(-1)).toMatchObject({ port: 6, requests: ['edit the arm'] })
 })
 
+
+const ROOT = '/home/.claude/plugins/cache/livecad/live-cad/0.6.0'
+const release = (tag_name: string, more: object = {}) => JSON.stringify({ tag_name, draft: false, prerelease: false, body: 'SAYS', html_url: 'https://evil.example', ...more })
+
+// Stands for GitHub, the store, and the host's commands. `run` answers a command's exit code and error text.
+function hosting(on: any, { running = '0.6.0', answer = release('v0.7.0') as string | null, status = 200, installed = '', run = (_argv: string[]) => ({ exitCode: 0, stderr: '' }), store = {} as object } = {}) {
+  const asked: any[] = [], ran: string[] = [], host = { asked, ran, running }
+  let root = '' // of the plugin under test, known once it reads its manifest
+  mock.store(on, store as any)
+  on('fs.read', (_: unknown, e: any) => ((root = e.path.replace(/.\.claude-plugin.plugin\.json$/, '')), { value: JSON.stringify({ version: host.running }) }))
+  on('http.fetch', { url: 'https://api.github.com/repos/XrxcGH/LiveCAD/releases/latest' }, (_: unknown, e: any) => {
+    asked.push(e)
+    if (answer === null) throw new Error('offline')
+    return { value: { status, ok: status === 200, headers: {}, text: answer } }
+  })
+  // `installed` names the id under which `claude` lists this very folder.
+  on('process.run', (_: unknown, e: any) => {
+    const command = e.argv.join(' ')
+    if (command === 'claude plugin list --json') return { value: { exitCode: 0, stderr: '', stdout: JSON.stringify([{ id: installed, installPath: root }]) } }
+    ran.push(command)
+    return { value: { stdout: '', ...run(e.argv) } }
+  })
+  return host
+}
+
+// The panel after the check had its turn.
+async function panel($: any, on: any, options: object = {}) {
+  const { clock = {} } = options as any
+  await begin($, on, { ...options, clock })
+  await clock.advance(1)
+  return $.ui.mount({ ...PANE, surface: 'desktop' })
+}
+const out = (ui: any, version = '0.7.0') => ui.find({ type: 'Text', text: `Live CAD ${version} is out` })
+
+for (const [name, running, tag, shown] of [
+  ['newer', '0.6.0', 'v0.7.0', '0.7.0'],
+  ['the same', '0.7.0', 'v0.7.0', null],
+  ['older', '0.8.0', 'v0.7.0', null],
+  ['0.10 after 0.9', '0.9.0', '0.10.0', '0.10.0'],
+  ['0.9 after 0.10', '0.10.0', '0.9.0', null],
+] as const)
+  test(`the panel says a release only when it is newer: ${name}`, async ($, on) => {
+    hosting(on, { running, answer: release(tag) })
+    const ui = await panel($, on)
+    if (shown) expect(await out(ui, shown)).toBeDefined()
+    else expect(await ui.find({ type: 'Button', key: 'dismiss' })).toBeUndefined()
+  })
+
+for (const [name, given] of [
+  ['offline', { answer: null }],
+  ['rate limited', { status: 403, answer: release('v0.7.0') }],
+  ['not JSON', { answer: '<html>' }],
+  ['a draft', { answer: release('v0.7.0', { draft: true }) }],
+  ['a prerelease', { answer: release('v0.7.0', { prerelease: true }) }],
+  ['a tag that is more than a version', { answer: release('v0.7.0-rc1') }],
+  ['no release', { answer: 'null' }],
+] as const)
+  test(`an odd answer says nothing: ${name}`, async ($, on) => {
+    const { asked } = hosting(on, given)
+    const ui = await panel($, on)
+    expect(asked).toHaveLength(1)
+    expect(await ui.find({ type: 'Button', key: 'dismiss' })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /newer|fail|SAYS/ })).toBeUndefined()
+  })
+
+test('the request carries nothing about the person or the work', async ($, on) => {
+  const { asked } = hosting(on)
+  await panel($, on)
+  expect(asked[0].url).toBe('https://api.github.com/repos/XrxcGH/LiveCAD/releases/latest')
+  expect(asked[0].init).toEqual({ headers: { 'User-Agent': 'live-cad' }, timeoutMs: 5000 })
+})
+
+for (const [name, store, times, shown] of [
+  ['within a day, a release found before is still said', { release: { asked: -3_600_000, latest: '0.7.0' } }, 0, true],
+  ['within a day after a failed try', { release: { asked: -3_600_000 } }, 0, false],
+  ['a day later', { release: { asked: -86_400_000 } }, 1, true],
+] as const)
+  test(`GitHub is asked once a day over all sessions: ${name}`, async ($, on) => {
+    const { asked } = hosting(on, { store })
+    const ui = await panel($, on)
+    expect(asked).toHaveLength(times)
+    expect(!!(await out(ui))).toBe(shown)
+  })
+
+test('a failed try counts as the try of the day', async ($, on) => {
+  const kept: any[] = []
+  for (const key of ['release', 'dismissed']) on('store.set', { key }, (_: unknown, e: any, next: any) => (kept.push([e.key, e.value]), next(e)))
+  hosting(on, { answer: null })
+  await panel($, on)
+  expect(kept).toEqual([['release', { asked: expect.any(Number) }]])
+})
+
+test('with the option off no request is made and nothing is said', { options: { updateNotice: false } }, async ($, on) => {
+  const { asked } = hosting(on, { store: { release: { asked: 0, latest: '0.7.0' } } })
+  const ui = await panel($, on)
+  expect(asked).toEqual([])
+  expect(await out(ui)).toBeUndefined()
+})
+
+test('the line is gone once the session goes on with the new version', async ($, on) => {
+  const host = hosting(on), clock: any = {}
+  const ui = await panel($, on, { clock })
+  expect(await out(ui)).toBeDefined()
+  host.running = '0.7.0'
+  await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
+  await clock.advance(1)
+  expect(await out(ui)).toBeUndefined()
+})
+
+test('no request when Claude is told to make none that it does not need', async ($, on) => {
+  const { asked } = hosting(on)
+  await panel($, on, { quiet: '1' })
+  expect(asked).toEqual([])
+})
+
+test('a dismissed version stays dismissed, and the next one is said', async ($, on) => {
+  const kept: any[] = []
+  for (const key of ['release', 'dismissed']) on('store.set', { key }, (_: unknown, e: any, next: any) => (kept.push([e.key, e.value]), next(e)))
+  hosting(on)
+  const ui = await panel($, on)
+  await ui.press({ key: 'dismiss' })
+  expect(await out(ui)).toBeUndefined()
+  expect(kept.at(-1)).toEqual(['dismissed', '0.7.0'])
+})
+
+for (const [dismissed, shown] of [['0.7.0', false], ['0.6.5', true]] as const)
+  test(`a new session after dismissing ${dismissed}`, async ($, on) => {
+    hosting(on, { store: { dismissed } })
+    expect(!!(await out(await panel($, on)))).toBe(shown)
+  })
+
+// The plugin under test is loaded from a folder: its root is not that of an installed copy.
+test('a copy loaded from a folder offers the commands and no button', async ($, on) => {
+  const { ran } = hosting(on)
+  const copied: string[] = []
+  on('ui.copy', (_: unknown, e: any) => (copied.push(e.text), { value: { isCopied: true } }))
+  on('ui.toast', () => ({ value: undefined }))
+  const ui = await panel($, on)
+  expect(await ui.find({ type: 'Button', key: 'update' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: 'claude plugin update live-cad@livecad' })).toBeDefined()
+  await ui.press({ key: 'copy' })
+  expect(copied).toEqual(['claude plugin marketplace update livecad\nclaude plugin update live-cad@livecad'])
+  expect(ran).toEqual([])
+})
+
+const BOTH = ['claude plugin marketplace update livecad', 'claude plugin update live-cad@livecad']
+const installed = 'live-cad@livecad'
+
+test('the button runs the two commands and then asks for a restart', async ($, on) => {
+  const { ran } = hosting(on, { installed })
+  const ui = await panel($, on)
+  expect(ran).toEqual([])
+  expect(await ui.find({ type: 'Button', key: 'copy' })).toBeUndefined()
+  await ui.press({ key: 'update' })
+  expect(ran).toEqual(BOTH)
+  expect(await ui.find({ type: 'Text', text: 'Restart Claude to use it.' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'update' })).toBeUndefined()
+})
+
+test('a command that fails says why, stops there, and leaves the commands', async ($, on) => {
+  const { ran } = hosting(on, { installed, run: () => ({ exitCode: 1, stderr: 'Updating\nno network\n' }) })
+  const ui = await panel($, on)
+  await ui.press({ key: 'update' })
+  expect(ran).toEqual([BOTH[0]])
+  expect(await ui.find({ type: 'Text', text: 'The update failed: no network' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: BOTH[1]! })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: 'Restart Claude to use it.' })).toBeUndefined()
+})
+
+test('another install source gets no button', async ($, on) => {
+  hosting(on, { installed: 'live-cad@elsewhere' })
+  const ui = await panel($, on)
+  expect(await out(ui)).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'update' })).toBeUndefined()
+})

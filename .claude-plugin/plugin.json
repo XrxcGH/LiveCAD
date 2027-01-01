@@ -1,10 +1,18 @@
 {
   "name": "live-cad",
-  "version": "0.6.0",
+  "version": "0.8.0",
   "description": "A live CAD window for Claude Code: you and Claude look at, move, section, measure, and mark up the same 3D model while Claude edits it.",
   "author": { "name": "Eric Dean" },
   "repository": "https://github.com/XrxcGH/LiveCAD",
   "license": "Apache-2.0",
   "keywords": ["cad", "3d", "build123d", "step", "viewer"],
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "updateNotice": {
+      "type": "boolean",
+      "title": "Say when a newer version is out",
+      "description": "Asks GitHub for the latest Live CAD release, at most once a day, and sends nothing about you.",
+      "default": true
+    }
+  }
 }

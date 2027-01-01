@@ -71,15 +71,18 @@ Build with the modules below. They come with the plugin, a script imports them b
 | Less weight | `lighten`: plate, tube, and pocket patterns sized by their loads |
 | Loads | `strength`: a stress study on a part |
 | What moves | `motion`: hinges, slides, and joints that follow others, such as gears, belts, and racks |
+| What must hold | `require`: a size, gap, mass, or number that every build measures |
 | Wires and cables | `wiring`: routes with real bends, harnesses, cut lengths |
-| Ball bearings, retaining rings, dowel pins | `bought`: sizes by name or bore, rings as they sit, and the grooves for them |
+| Ball bearings, retaining rings, dowel pins, motor mounts | `bought`: sizes by name or bore, rings as they sit, the grooves for them, and `nema_mount(17)` (17, 23, 34) |
 | Screws, nuts, washers, keys, bushings, sprockets | `bd_warehouse`: `fastener`, `shaft_key`, `bushing`, `sprocket` |
+
+The check looks at every screw of `bd_warehouse`: it must pass its holes and hold in a tapped hole, a nut, or an insert with enough thread. Pick its length with `machining.screw_length`.
 
 - The limits of the person's own shop go into `shop.json` beside the model, such as `{"laser": {"max_thickness": 10}}`.
 - A turned shaft with a keyway, a hexagon, or a cross hole needs milling too: its process is `millturn`, not `turn`.
 - `export` writes the flat patterns of sheet parts as `.dxf`, one by one or with `sheets` laid out on stock sheets, the cut list with everything to make, buy, and wire as `.csv`, and dimensioned drawings of the assembly and of each part as `.pdf`.
 - Say where each bought part comes from with `part.order = {"vendor": "McMaster-Carr", "number": "91290A140", "price": 14.25, "pack": 100, "link": "https://..."}`, with the number, price, and link read from the vendor's page, never from memory; only `vendor` is needed. `price` is for one pack, in `"currency"` (such as `"EUR"`, `USD` when not given), and for a bought assembly the order goes on the assembly itself. The `.csv` and the report list what to order by vendor. Take several parts from one vendor where that saves shipping. For material cut from a length, on a made part too, give `"stock"` and `"cut"` in mm and the material's `"name"`, with the price of one length and no `"pack"`; what is not drawn, such as glue or wire, goes into `supplies.json` beside the model as `[{"name", "needed", "vendor", ...}]`.
-- A drawing measures every size from the shape. Say what the shape cannot tell with `part.drawing = {"fits": [{"diameter": 22, "text": "H7"}], "threads": [{"diameter": 8.5, "text": "M10×1.5 - 6H"}], "tolerance": "±0.1 mm", "finish": "Ra 1.6", "notes": ["Break all edges 0.3"]}`, each key only when you know it. What holds for every sheet goes into `shop.json`: `{"drawing": {"paper": "inch", "projection": "third", "tolerance": "±0.1 mm", "drawn_by": "..."}}`.
+- A drawing measures every size from the shape but the nominal diameter of a fit: in `fits`, `diameter` is the nominal size. Say what the shape cannot tell with `part.drawing = {"fits": [{"diameter": 22, "text": "H7"}], "threads": [{"diameter": 8.5, "text": "M10×1.5 - 6H", "depth": 12}], "tolerance": "±0.1 mm", "finish": "Ra 1.6", "notes": ["Break all edges 0.3"]}`, each key only when you know it. An export of drawings ends with what they leave open or say against the model: fix what follows from the design, and ask the person for the rest. Never make up a tolerance or a material to quiet it. What holds for every sheet goes into `shop.json`: `{"drawing": {"paper": "inch", "projection": "third", "tolerance": "±0.1 mm", "drawn_by": "..."}}`.
 
 ## Ask first
 
@@ -125,7 +128,7 @@ Limits of a field, a client, or a competition are not built in. Never fill one i
   | Two spur stages | One stage of 12:1 would need a 220 mm gear |
   ```
 - **Two sources that disagree** are a question too.
-- **Check them** with `run` after a change that could break one. Say which ones you cannot check.
+- **Check them.** Those that `require` can measure go into the script with it, under the same name as in the table: every build says which one is broken, and the report takes its result from there. Check the others with `run` after a change that could break one. Say which ones you cannot check.
 
 ## Work by code, not by eye
 
@@ -173,6 +176,7 @@ load("ARM-000 Arm/ARM-301 Gripper", 2.0)               # kg that it carries
 goal("Shoulder", 90, at=0.2); goal("Shoulder", 0, at=2)
 ```
 
+- Where the controller limits the current, keep `torque` and `speed` of the data sheet and add `limit=`, the largest torque in N·m at the motor. A smaller `torque` would make the speed under load wrong.
 - Take torque and speed from the data sheet of the part, never from memory. Friction and efficiency are rarely known: ask, or try the best and the worst case and say so.
 - A motor that needs over half of its stall torque for longer than a moment gets hot. Change the ratio or the motor, and simulate again.
 - For the `strength` study of a part on either side of a joint, give the run a `name` first, then take its loads in the script with `from_run("Lift", "Shoulder", {"Elbow": faces})`: the joint that holds it, and those that it carries. The check says when the run is out of date. By hand: the `force` and `moment` in the answer act on the part that the joint moves, in the axes of the model as built, which turn with it, the moment about the joint's point. For buckling, put the force at the center of mass of what the joint moves, with the moment about that center. Both include starts and stops. The part that holds the joint gets the opposite, turned by the joint's value at that time (print `joints["Shoulder"].value` in `control`; on a slide, the point has also moved by it). About the axis, or along a slide, teeth and belts pass it by: with `follows`, leave out the moment about the axis (on a slide, the force along it), except friction and a stop; for the joint it follows, count only the motor's `torque`, friction, and a stop. Add what teeth or a belt push, also with `from_run`: torque divided by the pitch radius, times 1.06 for teeth of 20°.
@@ -192,7 +196,7 @@ goal("Shoulder", 90, at=0.2); goal("Shoulder", 0, at=2)
 When a design is done, or the person asks for a summary, write the project report with `report`: a PDF with a business summary and a technical binder. It takes the request, the answers, the pages you opened, the time, the tokens, the parts, the checks, and the pictures by itself. You add what it is for, what came of it, what is still open, the risks, and the next steps. So before it:
 
 1. Run `check`, and fix or explain what it finds.
-2. Bring `Result` in `requirements.md` up to date.
+2. Bring `Result` in `requirements.md` up to date where no `require` measures it.
 3. `export` the files to hand over: `.step`, the flat patterns, the drawings, and the cut list. In one message send `film` first, then these, then `report`: the film goes on in the window, and `report` waits for it.
 
 Say plainly in `result` what falls short. Read its answer: it names what was missing.
@@ -224,7 +228,7 @@ What the person selects, moves, or notes arrives with their next message, and in
 - Call `check` after each sub-assembly and at the end. It lists a finding in full once, and later only what is new. It answers with the parts that cut into each other or touch nothing, the parts that cannot be made as they are, and the stress studies. Do not write such checks yourself. Fix what it finds, or say why it is meant to be so.
 - Give the parts that carry the load a study, with the real loads and where they come from. A study is of one part, fixed by hand, with loads by hand or from a simulation. It gives stress, bending, buckling under those loads, and the lowest natural frequency, and says nothing about fatigue or impact. When something shakes the part, such as a motor, give `above=` in Hz (shaken at up to F Hz with A g: `above=2*F`, and a load `acceleration` of 1.33 × A along the shaking, or along each axis in turn when the direction is not known, with the weight on top; not for random vibration), and the mass it carries with `carried(faces, kg)`, or the frequency comes out far too high. `from_run` brings that of joints, but `acceleration` does not pull on it: for shaking give all by hand. When a force acts, or the center of such a mass stands, away from the faces that hold it, give that point as `at=(x, y, z)`: its moment often counts for more than the force.
 - Heat: in still air a part about as warm everywhere gets watts / (h × outer area in m²) warmer than the room. h is 5 to 10 W/m²K: judge with 5. `inspect` gives the area of all faces, also those inside. Ask for the watts: room temperature plus that rise must stay under `bd_materials.resolve(name).material.max_service_temp.min`, in °C (wood, paper, and textile have none). This leaves out hot spots, sun, a closed case, and heat that flows into other parts.
-- Measure the rest with `run`: clearances of moving parts, hole spacing, and what the requirements ask for. Move a mechanism through its positions there.
+- Measure the rest with `run`: clearances of moving parts, hole spacing, and the requirements that `require` cannot measure. Move a mechanism through its positions there.
 - For standard parts use `bought` and `bd_warehouse`, not a shape of your own. For what they lack, take the part from McMaster-Carr unless the person names another supplier, and use its STEP file: from the part's own page, one part at a time, only those the design needs, once the person allows the download. If the page does not let you, ask the person for the file. Keep these files in the project folder: they are the supplier's, so do not publish them or put them in a public repository. From other suppliers take files only where their terms allow it.
 - Say what you did not check.
 

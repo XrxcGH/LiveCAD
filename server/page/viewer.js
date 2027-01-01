@@ -58,7 +58,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
 
   const v = {
     cam: { position: [300, -300, 300], target: [0, 0, 0], up: [0, 0, 1], height: 150, projection: 'orthographic' },
-    model: null, diff: null, view: null, studio: false, hover: null, size: [1, 1], frameMs: 0, triangles: 0, helpers,
+    model: null, diff: null, view: null, studio: false, ease: 1, hover: null, size: [1, 1], frameMs: 0, triangles: 0, helpers,
     // app.js answers with a part's color, opacity and face colors.
     lookOf: () => ({ color: '#b9c0ca', opacity: 1, faces: new Map() }),
   };
@@ -103,7 +103,11 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     const pixels = part => part.mesh.across * (camera === ortho ? ppm : lens / camera.position.distanceTo(part.center)) / ratio;
     main.fadeEdges(pixels);
     stage.fadeEdges(pixels);
-    for (const item of stage.parts) if (item.flat) stage.lines.mesh.setColorAt(stage.slots.get(item.ref).line, inkOn());
+    for (const item of stage.parts) {
+      if (item.flat) stage.lines.mesh.setColorAt(stage.slots.get(item.ref).line, inkOn());
+      // So are the thin edges of a ghost: a dark tone of its part is lost on a dark background.
+      if (item.quiet) stage.slots.get(item.ref).solo?.lines.material.color.copy(inkOn());
+    }
   }
 
   // An outline has no faces to stand out against, so it takes what is read on the background.
@@ -123,7 +127,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
       const alone = item.quiet ? { opacity: 0.14, edgeOpacity: 0.3, faces: new Map(), fill: !wire, clip: [] }
         : !item.flat && !wire && (look.opacity < 1 || item.opacity < 1 || faces.size)
           ? { opacity: look.opacity * item.opacity * (xray ? 0.3 : 1), edgeOpacity: item.opacity, faces, fill: true, clip: [] } : null;
-      stage.style(item, look, item.flat ? inkOn() : wire || xray ? css('--ink') : null, edges, alone);
+      stage.style(item, look, item.flat || item.quiet ? inkOn() : wire || xray ? css('--ink') : null, edges, alone);
       if (item.flat) stage.faces.mesh.setVisibleAt(stage.slots.get(item.ref).face, false);
     }
   }
@@ -162,9 +166,13 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
   function shade() {
     if (grounded || !v.studio || !v.model?.parts.length) return;
     const box = new THREE.Box3();
-    for (const part of v.model.parts) if (part.visible) box.union(part.worldBox);
+    // A part that glides in or out does not drag the floor with it: it counts where it comes to rest.
+    for (const part of v.model.parts) {
+      const glide = part.visible && v.effects?.get(part.ref)?.offset;
+      if (part.visible) box.union(glide ? part.worldBox.clone().translate(glide.clone().negate()) : part.worldBox);
+    }
     for (const item of staged?.items ?? []) box.union(item.box);
-    if (!box.isEmpty()) ground.update(box);
+    ground.update(box, v.ease);
     grounded = true;
   }
   function quick() {
@@ -173,15 +181,20 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     shade();
     place(w, h);
     fade(h);
-    refiner.quick(() => scenery(w, h, null), v.triangles <= HEAVY);
+    // shortcut: the lines of a part that is drawn alone keep their full strength; these are few.
+    const ink = main.lineMaterial, { opacity } = ink;
+    if (ink.transparent) ink.opacity *= ink.blendAlpha; else ink.blending = THREE.CustomBlending;
+    refiner.quick(() => scenery(w, h, null), v.triangles <= HEAVY, camera, reach());
+    Object.assign(ink, { blending: THREE.NormalBlending, opacity });
   }
   function sample(n) {
     const [w, h] = pixelsOf();
     refiner.size(w, h);
     if (!n) { shade(); place(w, h); fade(h); }
-    // Where parts meet: about a hundredth of the view, less when zoomed far out.
-    refiner.add(() => scenery(w, h, n), n, camera, Math.min(v.cam.height * 0.018, radius * 0.07));
+    refiner.add(() => scenery(w, h, n), n, camera, reach());
   }
+  // Where parts meet: about a hundredth of the view, less when zoomed far out.
+  const reach = () => Math.min(v.cam.height * 0.018, radius * 0.07);
   // The finished picture, all at once: for shots and films, which cannot wait for animation frames.
   function still(samples) {
     for (let n = 0; n < samples; n++) sample(n);
@@ -257,6 +270,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     still(samples);
     return canvas;
   };
+  v.floor = () => ground.mesh.position.z;
   v.lost = () => renderer.getContext().isContextLost();
   v.dispose = () => {
     stopRefining();

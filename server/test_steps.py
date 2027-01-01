@@ -27,6 +27,7 @@ from cad_states import read_steps
 from history import History, mesh_names
 
 sys.path.append(LIBRARY)
+import gears  # noqa: E402
 import machining  # noqa: E402
 import stock  # noqa: E402
 
@@ -171,6 +172,22 @@ class Plates(Case):
         first, both = math.pi * 100 * 30, math.pi * (100 * 30 + 49 * 20)
         self.volumes(steps, first, first, both)
         self.standing(part, steps[2], PLACE * b.Pos(0, 0, (100 * 30 * 15 + 49 * 20 * 40) / (100 * 30 + 49 * 20)) * b.Box(1, 1, 1))
+
+    def test_gears(self):
+        """Each starts from the outline of its toothed end. Nothing is cut that the library did not cut."""
+        for name, make in (("spur", lambda: gears.spur(2, 20, 10)), ("ring", lambda: gears.ring(2, 40, 8)),
+                           ("bored", lambda: gears.spur(2, 20, 10, bore=10, keyway=(3, 1.4))),
+                           ("helical", lambda: gears.spur(2, 30, 12, helix=20))):
+            with self.subTest(name):
+                part, steps = self.save(make, process="gear")
+                self.assertTrue(steps, "no outline")
+                self.assertEqual(np.linalg.matrix_rank(matrix(steps[0]["matrix"])[:3, :3]), 2, "no outline")
+                blank, done = self.header(steps[0]["mesh"]), self.header(part["mesh"])
+                if name in ("spur", "ring"):  # one extrusion: the outline, then the gear
+                    self.assertEqual(len(steps), 1)
+                    self.assertAlmostEqual(blank["volume"], done["volume"], delta=done["volume"] * 1e-4)
+                if name == "helical":  # the outline is that of its straight end, and not its flanks pressed together
+                    self.assertNotEqual(steps[0]["mesh"], part["mesh"])
 
     def test_many_cuts(self):
         def made():
@@ -465,10 +482,25 @@ class Builds(Case):
         for file in self.meshes.glob("*.steps"):
             file.unlink()
         self.assertEqual(traced(model)[0], [])  # forgotten
-        # any other job in between forgets too
+        # a job before the search, as while that waits for memory, leaves them to it
         model = build()
         self.ask(found, {"job": "materials"})
-        self.assertEqual(traced(model)[0], [])
+        self.assertEqual(traced(model)[0], meshes)
+
+    def test_a_worker_keeps_what_the_time_left_out_and_goes_on_with_it(self):
+        path, found, out = self.script(TWO), self.start(), self.out()
+        self.ask(found, {"job": "build", "path": path, "data": self.data, "out": out, "id": 1,
+                         "materials": False, "log": os.path.join(out, "log.txt")})
+        model = Path(out, "model.json").read_bytes()
+        reply = self.ask(found, {**self.job(model, 0), "job": "traced"})
+        self.assertEqual((reply["made"], reply["left"], reply["held"]), (0, 2, True))
+        self.ask(found, {"job": "materials"})  # a question in between
+        job = {**self.job(model, 60), "job": "traced"}
+        found.stdin.write(json.dumps(job) + "\n")
+        found.stdin.flush()
+        while "progress" in (reply := json.loads(found.stdout.readline())):
+            pass
+        self.assertEqual((reply["made"], reply["left"], reply["held"]), (2, 0, False))
 
     def test_a_stop_ends_the_telling(self):
         model, _ = self.build(TWO)
