@@ -202,7 +202,12 @@ class Builder:
                 self.done = generation
                 self.touch()
             else:
-                self.accept(number_, path, reply["summary"], seconds)
+                try:
+                    self.accept(number_, path, reply["summary"], seconds)
+                except BaseException:
+                    if held:  # else its worker is never given back
+                        self.trace(worker, number_)
+                    raise
                 self.done = generation
                 self.touch()
             if held:

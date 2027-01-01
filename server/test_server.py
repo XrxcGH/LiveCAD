@@ -1601,6 +1601,27 @@ class Units(unittest.TestCase):
             app.plan_steps(2, "m.py", {"added": [], "changed": []})
         self.assertEqual(list(app.tracing["parts"]), ["c"])  # only the one it never got to
 
+    def test_a_worker_is_given_back_when_its_build_cannot_be_accepted(self):
+        app, traced = self.app, threading.Event()
+
+        class Held(FakeWorker):
+            def ask(self, job, timeout, progress=None):
+                if job["job"] == "traced":
+                    traced.set()
+                    return {"made": 0, "left": 0}
+                return {"held": True, "summary": {}}
+
+        path = self.folder / "a.py"
+        path.write_text("", "utf-8")
+        worker = Held()
+        with app.cond:
+            app.idle, app.workers = [worker], {worker}
+        with mock.patch.object(app, "accept", side_effect=KeyError("gone")):
+            app.request(str(path))
+            self.until(lambda: app.build["status"] == "error")
+        self.assertTrue(traced.wait(10))
+        self.until(lambda: not app.tracer and worker in app.idle)
+
     def test_troubles_counts_mass_limits_that_are_over(self):
         app = self.app
         app.checks = {"overlaps": [], "loose": [], "motion": [], "making": [], "strength": [], "unclosed": ["M/Skin~2"]}
