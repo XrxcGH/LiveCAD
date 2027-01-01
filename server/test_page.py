@@ -2352,6 +2352,173 @@ def slow(page, api, load, base, folder, errors):
     check([f"p{i}" for i in range(1, 61)], "saves every 5 s")
 
 
+# Thin walls close together on a base: much of what is seen is where parts meet.
+COMB = """from build123d import *
+base = Box(80, 60, 4)
+base.label = "base"
+walls = [Pos(x, 0, 12) * Box(3, 50, 20) for x in range(-35, 36, 7)]
+for wall in walls:
+    wall.label = "wall"
+show(Compound(label="comb", children=[base, *walls]))
+"""
+# The mean brightness of the canvas, each time something is put on it.
+SHADES = """() => {
+  const gl = document.querySelector('#gl').getContext('webgl2'), draw = gl.drawElements.bind(gl);
+  window.shades = [];
+  gl.drawElements = (...args) => {
+    draw(...args);
+    if (gl.getParameter(gl.FRAMEBUFFER_BINDING)) return;
+    const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, pixels = new Uint8Array(w * h * 4);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    let sum = 0;
+    for (let i = 0; i < pixels.length; i += 4) sum += pixels[i] + pixels[i + 1] + pixels[i + 2];
+    shades.push(sum / (w * h * 3));
+  };
+}"""
+# A picture from above, drawn on its own: how many pixels, left of the model in the middle row, are a little darker
+# than the background. That is the soft shadow on the floor; without one, only the smooth edge of the model is.
+SHADOW = """async () => {
+  const { look, frame, VIEWS } = await import('/static/camera.js'), { viewer } = app;
+  app.setCamera(frame(look(viewer.cam, ...VIEWS.top), viewer.boxOf([]), 4 / 3));
+  const image = new Image();
+  image.src = viewer.shot(800, 600, () => {});
+  await image.decode();
+  const ctx = new OffscreenCanvas(800, 600).getContext('2d');
+  ctx.drawImage(image, 0, 0);
+  const row = ctx.getImageData(0, 300, 800, 1).data, gray = x => (row[x * 4] + row[x * 4 + 1] + row[x * 4 + 2]) / 3;
+  let soft = 0;
+  for (let x = 1; x < 400 && gray(0) - gray(x) < 40; x++) soft += gray(0) - gray(x) > 3;
+  return soft;
+}"""
+# The view turns a little in nine frames, each of which takes 150 ms.
+SLOW = """async () => {
+  const { orbit } = await import('/static/camera.js');
+  for (let i = 0; i < 9; i++) {
+    await new Promise(requestAnimationFrame);
+    app.setCamera(orbit(app.viewer.cam, 0.001, 0));
+    for (const until = performance.now() + 150; performance.now() < until;);
+  }
+}"""
+TURN = """async () => {
+  const { orbit } = await import('/static/camera.js');
+  for (let i = 0; i < 6; i++) {
+    app.setCamera(orbit(app.viewer.cam, 0.05, 0));
+    await new Promise(done => setTimeout(done, 400));
+  }
+}"""
+
+# A plate, then a post that comes under it, then the same post as part of a group.
+UNDER = """from build123d import *
+plate = Box(80, 60, 6)
+plate.label = "plate"
+post = Pos(0, 0, -43) * Cylinder(15, 80)
+post.label = "post"
+show(Compound(label="rig", children=[{}]))
+"""
+# A video with a camera that stands still: how much each frame differs from the one before, and when builds come.
+STEPS = """async () => {
+  const [{ layOut, makeStudio, disposeStudio, drawFrame }, { createReplay }, { loadHistory }] = await Promise.all(
+    ['/static/film.js', '/static/replay.js', '/static/playback.js'].map(m => import(m)));
+  const history = await loadHistory();
+  const from = history.builds.find(b => b.path.endsWith('under.py') && b.summary.parts).id;
+  const options = { from, seconds: 9, camera: 'still', captions: false, specs: false, background: 'light' };
+  const timeline = await layOut(history, options), studio = makeStudio('light');
+  const replay = createReplay(studio.viewer, timeline, 2, true), size = [480, 270], steps = [], floor = [];
+  const ctx = new OffscreenCanvas(...size).getContext('2d', { willReadFrequently: true });
+  let before = null;
+  for (let i = 0; i < timeline.seconds * 15; i++) {
+    await drawFrame(studio, replay, i / 15, options, size, app.viewer.cam, ctx);
+    const now = ctx.getImageData(0, 0, ...size).data;
+    let sum = 0;
+    for (let k = 0; before && k < now.length; k += 4) sum += Math.abs(now[k] - before[k]);
+    steps.push(sum / (now.length / 4));
+    floor.push(studio.viewer.floor());
+    before = now;
+  }
+  // One second and more after the post has come, nothing moves: the frame as the video reaches it, and drawn alone.
+  const late = Math.round(timeline.starts[2] * 15) / 15 - 0.2, frames = [];
+  for (const from of [timeline.starts[1] - 0.2, late]) {
+    for (let t = from; t < late - 1e-9; t += 1 / 15) await drawFrame(studio, replay, t, options, size, app.viewer.cam, ctx);
+    await drawFrame(studio, replay, late, options, size, app.viewer.cam, ctx);
+    frames.push(ctx.getImageData(0, 0, ...size).data);
+  }
+  let short = 0;
+  for (let k = 0; k < frames[0].length; k += 4) short += Math.abs(frames[0][k] - frames[1][k]);
+  replay.forget();
+  disposeStudio(studio);
+  return { steps, floor, starts: timeline.starts, short: short / (frames[0].length / 4), after: late - timeline.starts[1] };
+}"""
+
+
+def filmed_shading(page, api, folder):
+    """In a video the floor moves softly, and a part that only got another place in the tree stays."""
+    under = folder / "under.py"
+    for children in "plate", "plate, post", 'plate, Compound(label="drive", children=[post])':
+        old = page.evaluate("app.state.build.shown")
+        under.write_text(UNDER.replace("{}", children), "utf-8")
+        assert api("open", {"path": str(under), "wait": 240})["build"]["status"] == "ok"
+        wait_until(page, f"app.viewer.model?.id > {old} && app.viewer.model.id === app.state.build.shown", 120)
+    seen = page.evaluate(STEPS)
+    steps, floor, starts = seen["steps"], seen["floor"], seen["starts"]
+    assert len(starts) >= 3, f"the video lacks builds: {starts}"
+    second, third = (round(s * 15) for s in starts[1:3])
+    # How far the floor goes as the post comes, and the shares of that way in one frame: the first, and the most.
+    way = floor[second - 3] - floor[third - 3]
+    moves = [(a - b) / way for a, b in zip(floor[second - 3:third - 3], floor[second - 2:third - 2])]
+    first, most = next(m for m in moves if m > 1e-6), max(moves)
+    moved = max(steps[third - 3:third + 12])
+    print(f"video: the floor goes {way:.0f} mm as the post comes, {first:.0%} in its first frame and at most "
+          f"{most:.0%} in one; the frames as the post changes its group differ by {moved:.2f} of 255", flush=True)
+    print(f"video: {seen['after']:.1f} s after the post came, {seen['short']:.2f} from where it comes to rest", flush=True)
+    assert seen["after"] > 1 and seen["short"] < 0.1, f"the floor stops partway: {seen['short']:.2f}"
+    assert moved < 0.1, f"a part that changed its group leaves and comes again: {moved:.2f}"
+    assert way > 60 and first < 0.1 and most < 0.2 and min(moves) > -0.02, f"the floor jumps: {[round(m, 2) for m in moves if m]}"
+
+
+def shading(page, api, load, folder):
+    """The darkening where parts meet neither goes off and on, nor is drawn again for nothing."""
+    comb = folder / "comb.py"
+    comb.write_text(COMB, "utf-8")
+    assert api("open", {"path": str(comb), "wait": 240})["build"]["status"] == "ok"
+    page.set_viewport_size({"width": 850, "height": 1290})  # `spaced` leaves another one
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    wait_until(page, "window.app?.viewer.model")
+
+    def settled():
+        seen = -1
+        while seen != (seen := page.evaluate("shades.length")):
+            page.wait_for_timeout(3000)
+        return page.evaluate("shades.splice(0)")
+
+    soft = page.evaluate(SHADOW)
+    print(f"a picture on its own: {soft} pixels of floor shadow beside the model", flush=True)
+    assert soft > 15, "a lone picture has no floor shadow"
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    wait_until(page, "window.app?.viewer.model")
+    page.evaluate("import('/static/camera.js').then(m => app.setCamera(m.frame(m.look(app.viewer.cam, ...m.VIEWS.iso), app.viewer.boxOf([]), 0.7)))")
+    page.evaluate(SHADES)
+    page.evaluate("app.viewer.request()")
+    rest = settled()[-1]
+    for i in range(10):
+        api("activity", {"text": f"still at work, {i}"})
+        page.wait_for_timeout(200)
+    wait_until(page, "app.state.activity.at(-1).text === 'still at work, 9'")
+    drawn = settled()
+    print(f"ten messages that change nothing drew {len(drawn)} times", flush=True)
+    assert not drawn, "a message that changes nothing in the picture draws it again"
+    for name, moving in ("slow frames", SLOW), ("an orbit", TURN):
+        page.evaluate(moving)
+        seen = settled()
+        off = max(abs(shade - rest) for shade in seen)
+        print(f"{name}: {len(seen)} frames, at most {off:.2f} of 255 from the resting {rest:.2f}", flush=True)
+        # Software rendering gives the same numbers from run to run: 0.07 at most, and 0.19 when the edge lines of a
+        # moving frame are stronger than at rest.
+        assert off < 0.12, f"the shading goes off and on during {name}: {[round(s, 2) for s in seen]}"
+    filmed_shading(page, api, folder)
+
+
 def check(ready, model):
     base = f"http://127.0.0.1:{ready['port']}/"
 
@@ -2402,6 +2569,7 @@ def check(ready, model):
                 a_reset_under_a_finding_without_colors, a_tab_picked_on_an_older_build, escape_while_a_build_loads,
                 the_camera_after_the_window_changed_its_size)),
             "spaced": lambda: spaced(page, api, load, model),
+            "shading": lambda: shading(page, api, load, model.parent),
         }.items():
             if name in (sys.argv[1:] or [name]):
                 began = time.monotonic()

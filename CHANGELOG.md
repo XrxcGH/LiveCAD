@@ -2,14 +2,19 @@
 
 What changed for you in each version.
 
+## 0.8.0
+
+### New
+
+- **Watch parts being made.** After each build, every new or changed part is made in front of you: the outline of its sketch, the blank it grows to, and then its features, one part after another. It is a playback of the operations that ran, a few seconds later: usually within about 10 seconds of the build. While saves keep coming, a part can be made up to about 30 seconds later, and a new one stands there as a faint see-through shape until then. A click or Escape shows everything at once, and "Show parts being made" in the menu turns it off. Right-click a part and choose "Show how it was made" to see it again, or end a video with it; for that the script runs once more. A part of a `@kept` function shows how it was made also in the builds that did not make it again. For a plate drawn as a sketch, the order is worked out from its shape and is not the script's.
+
 ## 0.7.0
 
 ### New
 
-- **More of the making is shown.** A part of a `@kept` function shows how it was made also in the builds that did not make it again, and a gear starts from its toothed outline. While saves keep coming, a part can be made up to about 30 seconds later, and a new one stands there as a faint see-through shape until then. No part is skipped, and what is under way plays on when the next build comes.
 - **Says when a newer version is out.** The CAD panel has one line for it, with a button or the commands to update. It asks GitHub at most once a day, and an option turns it off.
 - **Screwed joints.** The checks now look at every screw of `bd_warehouse`: whether it passes its holes, whether a tapped hole, a nut, or a heat-set insert holds it, and whether enough thread holds for the material. Screws in slots, modeled threads, and screws from STEP files, known by their names, are counted as not checked. A hole that gives under half a thread holds nothing. A tapped hole counts over its whole length, unless the model says how deep its thread is.
-- **Open points of drawings.** An export of drawings and a report say what the sheets leave open or say against the model: a thread or a fit that does not match its hole, one number on two parts, a thread without a depth, no general tolerance or material, and what was not compared. A screw that holds in a hole whose thread is not named is among them. A fit such as `H7` is now printed on the designer's diameter.
+- **Open points of drawings.** An export of drawings and a report say what the sheets leave open or say against the model. Examples are a thread or a fit that does not match its hole, one number on two parts, or a thread without a depth. A missing general tolerance or material is named too, and what was not compared. A screw that holds in a hole whose thread is not named is among them. A fit such as `H7` is now printed on the designer's diameter.
 - **Screw lengths and inch threads.** `screw_length` of `machining` gives the shortest standard length that holds, and `tapped` and `engagement` take inch sizes such as `#10-32` and `1/4-20`.
 - **Gears and motor mounts.** A gear drawing states the pressure angle, the profile shift, and the tooth form of a gear of `gears`, and `bought` gives the sizes that a NEMA 17, 23, or 34 motor is mounted by.
 - **Requirements that every build checks.** Claude can write a requirement into the model: a size, a gap to another part, a mass, or a number such as a gear ratio, also with the joints in a position that you name. Every build then says whether it is kept, broken, or not known. The Checks panel lists them first and shows the two parts and the position, and the report says which results were measured and which were written by hand.
@@ -20,8 +25,10 @@ What changed for you in each version.
 
 ### Fixed
 
+- The edge lines no longer look stronger while the model moves than when it rests.
+- In a video, the floor and its shadow move softly when a part comes under the model or goes, and no longer jump. A part that only got another place in the tree stays where it is instead of leaving and coming again.
+- The shading where parts meet no longer goes off and on in a rhythm while Claude works. A moving picture has it too, and a message that changes nothing in the picture no longer draws it again.
 - A flat plate with a bore that steps down more than once now gives a DXF.
-
 - The `seconds` of a film are its whole length, with the motion at its end.
 - A fit stays off a plain hole of the same size where `bore()` cut the seat.
 - A flat export that a chamfer stops names the face, and measuring between toothed parts takes about half the time.

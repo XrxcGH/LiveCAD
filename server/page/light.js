@@ -54,9 +54,10 @@ export function createLights(scene) {
 // The soft shadow on the ground in the Studio look: the model seen from below, darker where it is
 // nearer the ground, then blurred. Meshes on layer 1 cast it.
 export function createGround(renderer, scene) {
-  const target = () => new THREE.WebGLRenderTarget(512, 512, { depthBuffer: true });
-  const shadow = target(), half = target();
-  const material = new THREE.MeshBasicMaterial({ map: shadow.texture, transparent: true, depthWrite: false, toneMapped: false, opacity: 0.55 });
+  const target = options => new THREE.WebGLRenderTarget(512, 512, { depthBuffer: true, ...options });
+  // `soft` is the shadow as shown. In a film it follows the new one over some frames.
+  const shadow = target(), half = target(), soft = target({ type: THREE.HalfFloatType, depthBuffer: false });
+  const material = new THREE.MeshBasicMaterial({ map: soft.texture, transparent: true, depthWrite: false, toneMapped: false, opacity: 0.55 });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), material);
   mesh.visible = false;
   scene.add(mesh);
@@ -95,11 +96,26 @@ export function createGround(renderer, scene) {
   });
   const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), blur);
   const flat = new THREE.OrthographicCamera();
+  const follow = new THREE.MeshBasicMaterial({ map: shadow.texture, toneMapped: false, depthTest: false, depthWrite: false,
+    blending: THREE.CustomBlending, blendSrc: THREE.ConstantAlphaFactor, blendDst: THREE.OneMinusConstantAlphaFactor });
+  const copy = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), follow);
+  copy.position.z = -0.5; // in front of `flat`, which looks down -Z from the origin
+  let held = null, mid = null; // the box that the floor as shown stands for, and one that it follows
 
   return {
     mesh,
-    // Draws the shadow of what stands in `box`. Call when that changed.
-    update(box) {
+    // Draws the shadow of what stands in `box`. Call when that changed. `share` below 1 goes only that far from
+    // the last floor and shadow to the new ones, so that neither jumps: the floor follows a box that follows the
+    // new one, and so starts and stops gently. An empty box lets the shadow go.
+    update(box, share = 1) {
+      if (box.isEmpty() && (!held || share >= 1)) return;
+      if (!held || share >= 1) { held = box.clone(); mid = box.clone(); share = 1; }
+      else {
+        if (!box.isEmpty()) { mid.min.lerp(box.min, share); mid.max.lerp(box.max, share); }
+        held.min.lerp(mid.min, share);
+        held.max.lerp(mid.max, share);
+      }
+      box = held;
       const size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
       const side = Math.max(size.x, size.y, size.z * 0.5) * 1.6, height = Math.max(size.z, side * 0.1);
       mesh.position.set(center.x, center.y, box.min.z - side * 0.001);
@@ -123,11 +139,17 @@ export function createGround(renderer, scene) {
           renderer.render(quad, flat);
         }
       }
+      follow.blendAlpha = share;
+      renderer.autoClear = false;
+      renderer.setRenderTarget(soft);
+      renderer.render(copy, flat);
+      renderer.autoClear = true;
       renderer.setRenderTarget(null);
     },
     dispose() {
       shadow.dispose();
       half.dispose();
+      soft.dispose();
     },
   };
 }
