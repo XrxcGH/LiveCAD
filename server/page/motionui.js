@@ -22,12 +22,16 @@ let playing = null;
 
 // Ends a play or a simulation: every joint goes back to where it was set.
 export function halt() { playing?.stop(); leave(); }
+// At 0 it is as built, which a pose does not list: a joint put back leaves the pose as it was.
+function posed(pose, name, value) {
+  const next = { ...pose, [name]: value };
+  if (!value) delete next[name];
+  return next;
+}
 // By the slider, the number, or a hand in the view. The caller keeps the value within the limits.
 export function moveJoint(name, value) {
   halt();
-  const { [name]: _, ...others } = app.view.pose;
-  // At 0 it is as built, which a pose does not list: a joint put back leaves the pose as it was.
-  app.update({ pose: value ? { ...others, [name]: value } : others });
+  app.update({ pose: posed(app.view.pose, name, value) });
 }
 // The keyboard starts at the slider of this joint.
 export const focusJoint = name => [...document.querySelectorAll('.joints input[type=range]')].find(s => s.getAttribute('aria-label') === name)?.focus();
@@ -41,7 +45,7 @@ function play(name, joint, changed) {
   const stop = () => {
     cancelAnimationFrame(playing.frame);
     playing = null;
-    set(home);
+    app.view.pose = posed(app.view.pose, name, home);
     app.refresh();
   };
   const step = now => {

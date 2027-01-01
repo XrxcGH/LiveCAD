@@ -930,6 +930,27 @@ def section_of_another_model(page, api, load, folder, errors):
 FAULTS.append(section_of_another_model)
 
 
+def a_joint_played_under_a_finding(page, api, load, folder, errors):
+    """In a narrow window, a joint that is played while a finding is lit keeps the position it had before the finding."""
+    page.set_viewport_size({"width": 600, "height": 1290})
+    opened(page, api, load, folder, "played.py", window_text())
+    api("view", {"pose": {"Swing": 30}, "by": "claude"})
+    settled(page, api)
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["pose"] == {}, "the finding is not of the model as built"
+    run_tool(page, "Motion panel")
+    page.get_by_role("button", name="Play Swing").click()
+    page.wait_for_timeout(6000)  # it plays for 4 s
+    page.locator("#dockClose").click()
+    page.locator("#gl").focus()
+    page.keyboard.press("Escape")
+    view = settled(page, api)["view"]
+    assert view["pose"] == {"Swing": 30}, f"the joint is not where it was before the finding: {view['pose']}"
+
+
+FAULTS.append(a_joint_played_under_a_finding)
+
+
 def stressed(page, api, load, folder):
     """A strength finding keeps its picture through a build, with the arrow of a section in the middle of the part."""
     loaded = folder / "loaded.py"

@@ -10,6 +10,16 @@ What changed for you in each version.
 - **Screw lengths and inch threads.** `screw_length` of `machining` gives the shortest standard length that holds, and `tapped` and `engagement` take inch sizes such as `#10-32` and `1/4-20`.
 - **Requirements that every build checks.** Claude can write a requirement into the model: a size, a gap to another part, a mass, or a number such as a gear ratio, also with the joints in a position that you name. Every build then says whether it is kept, broken, or not known. The Checks panel lists them first and shows the two parts and the position, and the report says which results were measured and which were written by hand.
 
+### Fixed
+
+- A finding that is lit no longer puts its old view over a reset by Claude or over another window.
+- Escape after a build no longer brings back a face or a joint position that the new build does not have.
+- Show all removes colors that stayed after the window was loaded again.
+- Live, after a look at an older build, no longer hides parts that nobody hid.
+- A finding under In motion shows its worst position also while a simulation is on screen.
+- Escape on a dialog no longer puts the section of one model on the next one.
+- A joint played while a finding is lit keeps its position in a narrow window.
+
 ## 0.6.0
 
 ### New
