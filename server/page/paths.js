@@ -380,6 +380,13 @@ export function pathsFor({ parts, meshes, arriving, seconds = 20 }) {
     return null;
   }
 
+  // A set that stands on nothing already there has a base, the lowest of its largest parts: it leaves last, so that
+  // nothing hangs in the air before it.
+  const large = Math.max(...[...todo].map(i => all[i].size)) / 1.2;
+  const lowest = [...todo].filter(i => all[i].size >= large).sort((a, b) => all[a].box[0][2] - all[b].box[0][2])[0];
+  const on = near.get(lowest)?.map(p => index.get(p.ref));
+  const base = on?.length && on.every(j => todo.has(j)) ? lowest : undefined;
+
   const rounds = [];
   const late = () => Date.now() > until;
   while (todo.size && !late()) {
@@ -409,6 +416,7 @@ export function pathsFor({ parts, meshes, arriving, seconds = 20 }) {
       return ready.has(j) && all[j].size * 1.2 < all[i].size;
     })));
     ready = smaller;
+    if (ready.size > 1) ready.delete(base);
     // Nothing is free. A ring or a clip that alone holds something bigger is left out first; else a sub-assembly goes as
     // one; else one part takes two moves; else one is left out: a part that holds another, or else the smallest.
     const alone = ready.size ? new Map() : holding();

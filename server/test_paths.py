@@ -198,6 +198,23 @@ class Paths(unittest.TestCase):
         for ref in ("motor/body", "motor/rotor"):
             self.comes_from(got, ref, (0, 0, -1))
 
+    def test_a_base_comes_before_what_stands_on_it(self):
+        # a deck, four posts, a lid, and screws down through lid and posts: the screws first in the list
+        corners = [(x, y) for x in (-30, 30) for y in (-20, 20)]
+        deck = b.Box(80, 60, 6) - [b.Pos(x, y, 0) * b.Cylinder(2, 6) for x, y in corners]
+        shapes = {f"screw{n}": b.Pos(x, y, 29) * (rod(3, 0, 3) + rod(2, -12, 0)) for n, (x, y) in enumerate(corners)}
+        shapes |= {f"post{n}": b.Pos(x, y, 13) * (b.Cylinder(5, 20) - b.Cylinder(2, 20)) for n, (x, y) in enumerate(corners)}
+        shapes |= {"lid": b.Pos(0, 0, 26) * deck, "deck": deck}
+        waves = {ref: way["wave"] for ref, way in self.arrive(shapes, list(shapes))["paths"].items()}
+        posts, screws = ([waves[f"{kind}{n}"] for n in range(4)] for kind in ("post", "screw"))
+        self.assertLess(waves["deck"], min(posts), waves)
+        self.assertLess(max(posts), waves["lid"], waves)
+        self.assertLess(waves["lid"], min(screws), waves)
+        # on a table that was there before, the set has no base of its own
+        on_table = {**shapes, "table": b.Pos(0, 0, -8) * b.Box(100, 80, 10)}
+        waves = {ref: way["wave"] for ref, way in self.arrive(on_table, list(shapes))["paths"].items()}
+        self.assertLess(waves["lid"], min(waves[f"screw{n}"] for n in range(4)), waves)
+
     def test_a_key_does_not_come_before_the_shaft_that_it_sits_in(self):
         # the shaft can leave to the side at once; the key only after the cap over it
         shaft = rod(6, 0, 40) - b.Pos(5, 0, 20) * b.Box(4, 4, 12)
