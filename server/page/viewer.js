@@ -112,15 +112,17 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
   // The staged meshes, where their parts are now. A section does not cut them.
   function dress() {
     const wire = v.view.mode === 'wireframe', xray = v.view.mode === 'xray', edges = v.view.mode !== 'plain';
-    const items = staged.items.map(({ part, mesh, matrix, flat, box, opacity = 1 }) => ({ ref: part.ref, mesh, flat, opacity, of: part,
+    const items = staged.items.map(({ part, mesh, matrix, flat, quiet, box, opacity = 1 }) => ({ ref: part.ref, mesh, flat, quiet, opacity, of: part,
       world: part.world.clone().multiply(matrix), center: box.getCenter(new THREE.Vector3()), visible: true }));
     stage.show(items);
     stage.material({ opacity: xray ? 0.3 : 1, fill: !wire, edges: edges || items.some(i => i.flat), clip: [] });
     for (const item of items) {
       // See-through and colored faces too while it is made; the face numbers are those of the finished shape.
       const look = v.lookOf(item.of), faces = item.mesh === item.of.mesh ? look.faces : new Map();
-      const alone = !item.flat && !wire && (look.opacity < 1 || item.opacity < 1 || faces.size)
-        ? { opacity: look.opacity * item.opacity * (xray ? 0.3 : 1), edgeOpacity: item.opacity, faces, fill: true, clip: [] } : null;
+      // A part that is not made yet is quiet: see-through, with thin edges.
+      const alone = item.quiet ? { opacity: 0.14, edgeOpacity: 0.3, faces: new Map(), fill: !wire, clip: [] }
+        : !item.flat && !wire && (look.opacity < 1 || item.opacity < 1 || faces.size)
+          ? { opacity: look.opacity * item.opacity * (xray ? 0.3 : 1), edgeOpacity: item.opacity, faces, fill: true, clip: [] } : null;
       stage.style(item, look, item.flat ? inkOn() : wire || xray ? css('--ink') : null, edges, alone);
       if (item.flat) stage.faces.mesh.setVisibleAt(stage.slots.get(item.ref).face, false);
     }

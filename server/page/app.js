@@ -28,7 +28,7 @@ import { grab } from './drag.js';
 import { initKeys } from './keys.js';
 import { initStatus, renderStatus } from './status.js';
 import { heldSteps, stopSteps } from './steps.js';
-import { carryMaking, finishMaking, heldMaking, startMaking } from './making.js';
+import { carryMaking, finishMaking, heldMaking, movedFrom, startMaking } from './making.js';
 
 const { view } = app;
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
@@ -49,7 +49,7 @@ const viewer = app.viewer = createViewer($('gl'), () => { cube(viewer.cam); read
 const lookOf = part => resolve(part.info, app.state?.look, app.materials);
 viewer.lookOf = part => ({ ...lookOf(part), faces: faceColors(part.ref, app.state?.look) });
 viewer.cutRange = cutRange;
-Object.assign(app, { update, refresh, go, fit, fitted, setCamera, animate, stopAnimation, heading: () => animation?.to ?? viewer.cam, settle: () => animation?.finish(), look: lookOf, contextMenu, statusChanged: () => renderStatus(lost) });
+Object.assign(app, { update, refresh, go, fit, fitted, setCamera, animate, stopAnimation, heading: () => animation?.to ?? viewer.cam, settle: () => animation?.finish(), aimFrom: () => movedFrom() ?? app.heading(), look: lookOf, contextMenu, statusChanged: () => renderStatus(lost) });
 
 initMenu();
 initDialog(() => refresh());
@@ -155,7 +155,7 @@ function runGoto() {
   if (!goto || !viewer.model || (!app.past && liveModel?.id !== app.state.build.shown)) return;
   const request = goto;
   goto = null;
-  let cam = viewer.cam;
+  let cam = movedFrom() ?? viewer.cam;
   if (VIEWS[request.view]) cam = look(cam, ...VIEWS[request.view]);
   if (request.orbit) cam = orbit(cam, ...request.orbit);
   if (request.fit) cam = fitted(cam, request.fit);

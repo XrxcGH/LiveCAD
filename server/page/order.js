@@ -22,9 +22,6 @@ export function inWaves(items, fit) {
   }).sort((a, b) => a.wave - b.wave);
 }
 
-// What plays next: the first item, or all of its wave.
-export const inTurn = rest => rest[0].wave === undefined ? rest.slice(0, 1) : rest.filter(i => i.wave === rest[0].wave);
-
 // How much faster than its own pace the rest plays to fit into `seconds`, and when each item has to be over (ms).
 export function paced(rest, now, seconds, natural) {
   const longest = new Map();

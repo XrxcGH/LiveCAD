@@ -94,8 +94,8 @@ export function createCube(host, onPick) {
 
 export function initNavigator() {
   const host = $('cube');
-  const cube = createCube(host, (dir, up) => app.go(look(app.viewer.cam, dir, up)));
-  const turn = (name, label, to) => host.append(iconButton(name, label, () => app.go(to(app.viewer.cam)), `turn ${name}`));
+  const cube = createCube(host, (dir, up) => app.go(look(app.aimFrom(), dir, up)));
+  const turn = (name, label, to) => host.append(iconButton(name, label, () => app.go(to(app.aimFrom())), `turn ${name}`));
   turn('up', 'Rotate up', c => orbit(c, 0, 15));
   turn('down', 'Rotate down', c => orbit(c, 0, -15));
   turn('left', 'Rotate left', c => orbit(c, -15, 0));

@@ -501,8 +501,7 @@ class Builds(Case):
         self.assertEqual((len(meshed), told, reply, compared.call_count), (1, [], {"made": 0, "left": 1}, 0))
         self.assertEqual(list(self.meshes.glob("*.steps")), [])
 
-    def test_a_prism_that_was_read_from_the_disk_has_steps(self):
-        """What the changelog says of a `@kept` part that was not made again."""
+    def test_parts_that_were_read_from_the_disk_have_steps(self):
         path = self.script(KEPT)
         for found in (self.start(), self.start()):  # the second reads both parts from the disk
             out = self.out()
@@ -510,7 +509,27 @@ class Builds(Case):
                              "materials": False, "log": os.path.join(out, "log.txt")})
         model = Path(out, "model.json").read_bytes()
         self.ask(found, {**self.job(model, 5), "job": "traced"})
-        self.assertEqual([part is not None for part in self.found(model)], [False, True])  # the pocket, the plate
+        self.assertEqual([part is not None for part in self.found(model)], [True, True])  # the pocket, the plate
+
+    def test_a_kept_part_that_is_not_made_again_still_shows_how_it_was_made(self):
+        """The next save ends the search: the next build must be able to go on with it."""
+        model = Path(self.data, "model.py")
+        model.write_text(KEPT, "utf-8")
+        with mock.patch.dict(os.environ, {"LIVE_CAD_KEEP": os.path.join(self.data, "kept")}):
+            for source in ("made", "the memory of the same worker", "the disk, in another worker"):
+                if source.startswith("the disk"):
+                    for each in sys.__dict__.get("_live_cad_kept", ()):
+                        each.clear()
+                for found in self.meshes.glob("*.steps"):
+                    found.unlink()
+                out, clean = self.out(), worker.Clean()
+                worker.build({"path": str(model), "data": self.data, "out": out, "log": os.path.join(out, "log.txt"),
+                              "id": self.number, "materials": False})
+                parts = {part["ref"]: part["mesh"] for part in self.model(out)["parts"]}
+                worker.traced({"data": self.data, "parts": parts, "seconds": 60})
+                clean.restore()
+                for ref, mesh in parts.items():
+                    self.assertTrue(read_steps(self.meshes, mesh, False), f"{ref}, {source}")
 
     def test_a_part_that_there_was_no_time_for_is_not_told(self):
         clean, told = worker.Clean(), []  # the script runs in its folder

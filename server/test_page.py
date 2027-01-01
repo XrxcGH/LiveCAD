@@ -1226,7 +1226,7 @@ FILMED = """async () => {
 # Every frame: what is staged as [ref, flat, as it is in the build], what shows in the model, and the line.
 RECORD = """() => { window.seen = []; const look = () => {
   const v = app.viewer, model = v.model;
-  if (model) seen.push({ b: model.id, items: (v.staged()?.items ?? []).map(i => [i.part.ref, !!i.flat,
+  if (model) seen.push({ b: model.id, items: (v.staged()?.items ?? []).filter(i => !i.quiet).map(i => [i.part.ref, !!i.flat,
     i.mesh.hash === model.byRef.get(i.part.ref)?.mesh.hash && i.matrix.equals(i.matrix.clone().identity())]),
     visible: model.parts.filter(p => p.visible).map(p => p.ref), line: app.making, at: performance.now(),
     // what a screen reader is given of the line
@@ -1389,6 +1389,17 @@ def being_made(page, api, load, base, folder, errors):
     page.wait_for_timeout(700)
     assert page.evaluate("app.viewer.cam.height") > height * 0.8, "the camera stays close when there is nothing to make"
 
+    save(plate, block, post)
+    done()
+    # A view without a fit, aimed during a close view, starts from where the view was before.
+    save(plate, block, post, tip, wait=False)
+    wait_until(page, f"app.viewer.cam.height < {height / 2}", 60)
+    api("view", {"goto": {"view": "front"}, "by": "claude"})
+    done()
+    page.wait_for_timeout(700)
+    assert page.evaluate("app.viewer.cam.height") > height * 0.8, "a view aimed during a making stays close up"
+    begin()  # aimed: this page leaves the camera there from now on
+
     # Hidden during its making, a part leaves the stage at once.
     restart()
     api("view", {"hidden": ["plate", "block"]})
@@ -1443,7 +1454,8 @@ def being_made(page, api, load, base, folder, errors):
     popped = []
     for ref in (f"m{i}" for i in range(40)):
         shown = next(k for k, f in enumerate(seen) if ref in f["visible"])
-        if not any(k < shown for k in staged_at(seen, ref)):
+        # every one of these has steps: it shows as an outline first
+        if not any(item[0] == ref and item[1] for f in seen[:shown] for item in f["items"]):
             popped.append(ref)
     assert not popped, f"parts appear finished out of nowhere: {popped}"
 
@@ -1687,6 +1699,232 @@ def spaced(page, api, load, model):
     assert not faults, "\n".join(faults)
 
 
+# Six kept parts as a designer makes them, none of them a plain prism, one more with each save.
+RHYTHM = """
+from build123d import *
+import gears
+from keep import kept
+
+@kept
+def pinion():
+    body = gears.spur(2, 16, 12) + Pos(0, 0, 12) * Cylinder(14, 10, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    body -= Cylinder(5, 60)
+    return body - Pos(0, 0, 17) * Rot(0, 90, 0) * Cylinder(2.5, 40)
+
+@kept
+def wheel():
+    body = gears.spur(2, 40, 12, bore=10, keyway=(3, 1.4))
+    return body - Pos(0, 0, 12) * Cylinder(25, 8)
+
+@kept
+def shaft():
+    body = Cylinder(10, 120) + Pos(0, 0, 65) * Cylinder(7, 10)
+    for z in (-40, 20):
+        body -= Pos(0, 0, z) * (Cylinder(11, 2) - Cylinder(8.5, 2))
+    return body - Pos(10, 0, -10) * Box(5, 5, 30) - Pos(7, 0, 65) * Box(3, 3, 8)
+
+@kept
+def second():
+    body = gears.spur(2, 20, 16, bore=10) + Pos(0, 0, 16) * Cylinder(16, 6, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    return body - Pos(0, 0, 19) * Cylinder(5, 10)
+
+@kept
+def output():
+    body = Cylinder(12, 90) - Pos(0, 0, 45) * Cylinder(4, 40) - Pos(12, 0, 0) * Box(6, 6, 40)
+    return chamfer(body.edges().filter_by(GeomType.CIRCLE).group_by(Axis.Z)[0], 1)
+
+@kept
+def fourth():
+    body = gears.spur(2, 30, 14, bore=24)
+    return body - Pos(0, 0, 14) * (Cylinder(24, 8) - Cylinder(16, 8))
+"""
+SIX = ("pinion", "wheel", "shaft", "second", "output", "fourth")
+
+
+def rhythm(page, api, load, base, folder, errors):
+    """A designer who saves again at once: every part is still made, also the kept ones. Then two faults of the making."""
+    model = folder / "six.py"
+    page.context.add_cookies([{"name": "cad-making", "value": "on", "url": base}])
+
+    def save(text):
+        model.write_text(text, "utf-8")
+        assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+
+    def done():
+        # the build that was just answered: the page may not have heard of it yet
+        shown = api("state")["build"]["shown"]
+        wait_until(page, f"app.viewer.model?.id === {shown} && !app.state.tracing?.running "
+                         "&& !app.viewer.staged()", 120)
+        page.wait_for_timeout(300)
+
+    base_part = "plate = Box(60, 40, 6)\nplate.label = 'plate'\n"
+    head = "from build123d import *\n" + base_part
+    save(head + "show(plate)\n")
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    wait_until(page, "window.app")
+    done()
+    # What is on the stage in another shape than it ends up: the parts that are seen being made, and the lines.
+    page.evaluate("""() => { window.made = new Set(); window.flat = new Set(); window.lines = new Set();
+      const look = () => {
+        for (const i of app.viewer.staged()?.items ?? []) {
+          if (i.flat) flat.add(i.part.ref);
+          if (i.flat || i.mesh.hash !== i.part.mesh.hash) made.add(i.part.ref);
+        }
+        if (app.making) lines.add(app.making);
+        requestAnimationFrame(look); };
+      look(); }""")
+
+    began = time.monotonic()
+    for count in range(1, len(SIX) + 1):
+        shows = "".join(f"{name}_ = Pos({80 + 90 * i}, 0, 0) * {name}()\n{name}_.label = '{name}'\n"
+                        for i, name in enumerate(SIX[:count]))
+        save(RHYTHM + base_part + shows + f"show(plate, {', '.join(n + '_' for n in SIX[:count])})\n")
+        print(f"rhythm: save {count} answered after {time.monotonic() - began:.1f} s", flush=True)
+        time.sleep(0.5)
+    done()
+    print(f"rhythm: all shown after {time.monotonic() - began:.1f} s", flush=True)
+    # Each has steps. One that only glides in, in its finished shape, does not count.
+    unmade = set(SIX) - set(page.evaluate("[...made]"))
+    assert not unmade, f"parts appear finished out of nowhere when saves come at once: {sorted(unmade)}"
+    # These two begin as an outline. The steps of a spur gear begin with its toothed blank.
+    assert {"shaft", "output"} <= set(page.evaluate("[...flat]")), "a part comes in without its outline"
+
+    # The first hole of a plain plate grows from the blank: the plate never falls back to a flat outline.
+    save(head + "show(plate)\n")
+    done()
+    page.evaluate("flat.clear(); made.clear()")
+    save("from build123d import *\nplate = Box(60, 40, 6) - Cylinder(5, 6)\nplate.label = 'plate'\nshow(plate)\n")
+    wait_until(page, "app.viewer.model?.id === app.state.build.shown", 60)
+    done()
+    assert page.evaluate("made.has('plate')"), f"the first hole of a plate is not made: {page.evaluate('[[...made], [...lines]]')}"
+    assert not page.evaluate("[...flat]"), "a plate that gets its first hole collapses to its outline"
+
+    # A new part stays new when a bought one that comes with it changed.
+    screw = "screw = Pos(0, 60, 0) * Box(4, 4, {})\nscrew.label = 'screw'\nscrew.process = 'bought'\n"
+    save(head + screw.format(12) + "show(plate, screw)\n")
+    done()
+    page.evaluate("lines.clear()")
+    save(head + screw.format(16) + "bracket = Pos(0, 72, 0) * (Box(20, 20, 8) - Cylinder(3, 8))\n"
+         "bracket.label = 'bracket'\nshow(plate, screw, bracket)\n")
+    wait_until(page, "app.viewer.model?.id === app.state.build.shown", 60)
+    done()
+    lines = page.evaluate("[...lines]")
+    assert lines and not any(line.startswith("Changing bracket") for line in lines), f"a new part is called changed: {lines}"
+
+
+# Each frame: which of these parts are nowhere, ghosts, being made or moved, and flat.
+WATCH = """() => { window.frames = []; const look = () => {
+  const model = app.viewer.model, items = app.viewer.staged()?.items ?? [];
+  const moving = i => !i.quiet && (i.flat || i.mesh.hash !== i.part.mesh.hash || !i.matrix.equals(i.matrix.clone().identity()));
+  if (model) frames.push({ at: performance.now(), refs: model.parts.map(p => p.ref),
+    visible: model.parts.filter(p => p.visible).map(p => p.ref), ghost: items.filter(i => i.quiet).map(i => i.part.ref),
+    moving: items.filter(moving).map(i => i.part.ref), staged: items.map(i => i.part.ref), model: model.id,
+    flat: items.filter(i => i.flat).map(i => i.part.ref) });
+  requestAnimationFrame(look); }; look(); }"""
+
+
+def slow(page, api, load, base, folder, errors):
+    """Saves come and builds take long: a new part is never missing for long, and none appears without having moved."""
+    model = folder / "slow.py"
+    page.context.add_cookies([{"name": "cad-making", "value": "on", "url": base}])
+    part = lambda i: (f"p{i} = Pos({i % 10 * 30}, {i // 10 * 30}, 0) * (Box(20, 20, 6) - Pos(0, 0, 3) * Cylinder(4, 6) "
+                      f"- Pos(6, 6, 0) * Cylinder(2, {6 + i % 7}))\np{i}.label = 'p{i}'\n")
+
+    def write(count, sleep=0, extra=""):
+        text = "import time\nfrom build123d import *\n" + (f"time.sleep({sleep})\n" if sleep else "")
+        shown = [f"p{i}" for i in range(count)] + (["big"] if extra else [])
+        model.write_text(text + "".join(part(i) for i in range(count)) + extra + f"show({', '.join(shown)})\n", "utf-8")
+
+    def save(count, sleep=0):
+        write(count, sleep)
+        assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+
+    def over():
+        shown = api("state")["build"]["shown"]
+        wait_until(page, f"app.viewer.model?.id === {shown} && !app.viewer.staged()", 120)
+        page.wait_for_timeout(300)
+
+    def check(refs, what):
+        frames = page.evaluate("window.frames")
+        for ref in refs:
+            mine = [f for f in frames if ref in f["refs"]]
+            gone = since = 0
+            for f in mine:
+                if ref in f["visible"] or ref in f["staged"]:
+                    since = 0
+                else:
+                    since = since or f["at"]
+                    gone = max(gone, f["at"] - since)
+            assert gone < 4500, f"{what}: {ref} is missing for {gone / 1000:.1f} s"
+            shown = next(i for i, f in enumerate(mine) if ref in f["visible"])
+            assert any(ref in f["moving"] for f in mine[:shown]), f"{what}: {ref} appears without having moved"
+            # no jump back to the outline once it has grown out of it
+            grown = next((i for i, f in enumerate(mine) if ref in f["moving"] and ref not in f["flat"]), len(mine))
+            assert not any(ref in f["flat"] for f in mine[grown:]), f"{what}: {ref} falls back to its outline"
+        return frames
+
+    save(1)
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    wait_until(page, "window.app")
+    over()
+    # The page is busy for longer than the making had, just as parts begin to be made: its copies still move.
+    page.evaluate(WATCH)
+    page.evaluate("""() => { const look = () => { if (!app.viewer.staged()?.items.some(i => !i.quiet)) return requestAnimationFrame(look);
+      const t = performance.now(); while (performance.now() - t < 13000); }; look(); }""")
+    copies = "".join(f"c{i} = Pos({i * 30}, -60, 0) * (Box(20, 20, 6) - Cylinder(4, 6))\nc{i}.label = 'c{i}'\n" for i in range(5))
+    model.write_text("from build123d import *\n" + part(0) + copies + "show(p0, c0, c1, c2, c3, c4)\n", "utf-8")
+    assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+    over()
+    check([f"c{i}" for i in range(5)], "a busy page")
+    save(1)
+    over()
+    # A save in the middle of a making, with the parts in another order: what is under way plays on first.
+    # The first has four holes and takes its time; the others have one each, of a size of their own.
+    at = [(-10, -10), (10, -10), (-10, 10), (10, 10)]
+    holes = lambda i: (f"a{i} = Pos({i * 60}, 60, 0) * (Box(40, 40, 6)" + "".join(f" - Pos({x}, {y}, 0) * Cylinder({3 + i}, 6)" for x, y in (at if i == 0 else at[:1]))
+                       + f")\na{i}.label = 'a{i}'\n")
+    five = [f"a{i}" for i in range(5)]
+    turned = lambda order: "from build123d import *\n" + part(0) + "".join(holes(i) for i in range(5)) + f"show(p0, {', '.join(order)})\n"
+    page.evaluate(WATCH)
+    model.write_text(turned(five), "utf-8")
+    assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+    wait_until(page, "app.viewer.staged()?.items.some(i => i.part.ref === 'a0' && !i.quiet && !i.flat)", 60)
+    model.write_text(turned(five[::-1]), "utf-8")
+    assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+    over()
+    frames = check(five, "a save in the middle")
+    mine = [f for f in frames if "a0" in f["refs"]]
+    began = next(i for i, f in enumerate(mine) if "a0" in f["moving"])
+    assert len({f["model"] for f in mine if "a0" in f["staged"]}) > 1, "the save did not come while a0 was being made"
+    assert all("a0" in f["visible"] or "a0" in f["staged"] for f in mine[began:]), "a save in the middle: a0 stops in its making"
+    save(1)
+    over()
+    # One new part whose search takes seconds, a second save at once, and that build takes 40 s.
+    big = "import gears\nbig = Pos(200, 0, 0) * gears.spur(2, 150, 10, bore=20, keyway=(6, 2.8))\nbig.label = 'big'\n"
+    page.evaluate(WATCH)
+    write(1, extra=big)
+    assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+    write(1, 40, big)
+    wait_until(page, "app.viewer.stagedAlone().includes('big')", 30)  # the ghost
+    wait_until(page, "app.viewer.model.parts.find(p => p.ref === 'big').visible", 60)
+    frames = check(["big"], "a slow build")
+    assert any("big" in f["ghost"] for f in frames), "no ghost stands in for a part that is not made"
+    assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+    over()
+    # Ten new parts with each save, a save every 5 s.
+    save(1)
+    over()
+    page.evaluate("window.frames.length = 0")
+    for round_ in range(1, 7):
+        began = time.monotonic()
+        save(1 + 10 * round_)
+        time.sleep(max(0, 5 - (time.monotonic() - began)))
+    over()
+    check([f"p{i}" for i in range(1, 61)], "saves every 5 s")
+
+
 def check(ready, model):
     base = f"http://127.0.0.1:{ready['port']}/"
 
@@ -1723,6 +1961,8 @@ def check(ready, model):
             "by_hand": lambda: by_hand(page, api, load, model.parent, errors),
             "made": lambda: made(page, api, load, model.parent, errors),
             "being_made": lambda: being_made(page, api, load, base, model.parent, errors),
+            "rhythm": lambda: rhythm(page, api, load, base, model.parent, errors),
+            "slow": lambda: slow(page, api, load, base, model.parent, errors),
             "stressed": lambda: stressed(page, api, load, model.parent),
             "spaced": lambda: spaced(page, api, load, model),
         }.items():

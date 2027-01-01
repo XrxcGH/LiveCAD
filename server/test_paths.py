@@ -256,7 +256,7 @@ process.exit();
         with tempfile.TemporaryDirectory() as folder:
             shutil.copy(HERE / "page" / "order.js", Path(folder, "order.mjs"))
             Path(folder, "run.mjs").write_text("""
-import { inWaves, inTurn, paced } from './order.mjs';
+import { inWaves, paced } from './order.mjs';
 const part = ref => ({ ref }), plate = part('plate'), lid = part('lid'), pins = [part('a'), part('b')];
 // the lid is made first in the script, but goes on last; the pins are bought and came with it
 const items = [{ lead: lid, parts: [lid, ...pins], old: new Map(), states: 'steps' }, { lead: plate, parts: [plate], old: new Map() }];
@@ -265,14 +265,13 @@ const got = inWaves(items, fit);
 const all = Array.from({ length: 30 }, (_, n) => ({ wave: n }));
 const { rate, least, end } = paced(all, 0, 10, () => 0.9);
 console.log(JSON.stringify({ order: got.map(i => i.parts.map(p => p.ref)), states: got.map(i => i.states ?? null),
-  turn: inTurn(got.slice(1)).length, seconds: end / 1000, real: least / rate, deadlines: all.map(i => i.deadline) }));
+  seconds: end / 1000, real: least / rate, deadlines: all.map(i => i.deadline) }));
 """, "utf-8")
             done = subprocess.run(["node", str(Path(folder, "run.mjs"))], capture_output=True, encoding="utf-8")
         assert done.returncode == 0, done.stderr
         got = json.loads(done.stdout)
         self.assertEqual(got["order"], [["plate"], ["a", "b"], ["lid"]])
         self.assertEqual(got["states"], [None, None, "steps"])
-        self.assertEqual(got["turn"], 1)
         self.assertAlmostEqual(got["real"], 0.5)  # also when 30 waves take longer than asked
         self.assertAlmostEqual(got["seconds"], 15)
         self.assertEqual(got["deadlines"], sorted(got["deadlines"]))

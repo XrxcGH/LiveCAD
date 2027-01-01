@@ -1604,7 +1604,12 @@ class Units(unittest.TestCase):
         self.assertEqual(app.tracing["ready"], ["a", "b"])
         with app.cond:  # the next build changed nothing
             app.plan_steps(2, "m.py", {"added": [], "changed": []})
-        self.assertEqual(list(app.tracing["parts"]), ["c"])  # only the one it never got to
+        owed = lambda: list(app.tracing["parts"])
+        self.assertEqual(owed(), ["c"])  # only the one it never got to
+        with app.cond:  # a kept part that was read again has another mesh, though the build says nothing changed
+            app.parts["a"] = {"mesh": "a2"}
+            app.plan_steps(3, "m.py", {"added": [], "changed": []})
+        self.assertEqual(owed(), ["a", "c"])
 
     def test_a_worker_is_given_back_when_its_build_cannot_be_accepted(self):
         app, traced = self.app, threading.Event()

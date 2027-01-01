@@ -3,6 +3,7 @@ import contextlib
 import functools
 import json
 import math
+import sys
 import time
 from bisect import bisect_left, bisect_right
 from pathlib import Path
@@ -28,7 +29,8 @@ from cad_states import read_steps
 MOST = 5       # earlier states of a part
 SEEN = ShapeMap()  # every shape that an operation made, without its place
 MADE = {}          # its number there -> (where it was then, the history of the operation that made it,
-                   #                      where each shape that it started from was then)
+                   #                      where each shape that it started from was then). For a shape that
+                   #                      library/keep.py kept: (where it was, None, the shapes it was made from)
 
 
 def single(shape):
@@ -81,6 +83,25 @@ def forget():
     MADE.clear()
 
 
+def noted(shape):
+    """The shapes a shape was made from, for library/keep.py to keep with it: it will not be made again."""
+    with contextlib.suppress(Exception):
+        states = states_of(shape)
+        if len(states) > MOST:  # the oldest and evenly spaced ones, as steps_of takes them
+            states = [states[i * len(states) // MOST] for i in range(MOST)]
+        return states
+    return []
+
+
+def remember(shape, states):
+    """What `noted` answered, back for the shape that was kept."""
+    with contextlib.suppress(Exception):
+        after = single(shape)
+        number = SEEN.Add(bare(after))
+        if states and number not in MADE:
+            MADE[number] = after.Location(), None, states
+
+
 @contextlib.contextmanager
 def watched(keep=False):
     """Watch two methods of build123d. A script gets what it got before: an error of ours only ends the steps.
@@ -88,12 +109,12 @@ def watched(keep=False):
     made_by, clean = getattr(Shape, "_made_by", None), getattr(Shape, "clean", None)
     if made_by:
         @functools.wraps(made_by)
-        def noted(self, history):
+        def made(self, history):
             result = made_by(self, history)
             with contextlib.suppress(Exception):
                 record(self, history)
             return result
-        Shape._made_by = noted
+        Shape._made_by = made
     if clean:
         @functools.wraps(clean)
         def cleaned(self):
@@ -105,9 +126,12 @@ def watched(keep=False):
                 carry(result, old)
             return result
         Shape.clean = cleaned
+    if keep:
+        sys.__dict__["_live_cad_history"] = noted, remember  # see library/keep.py
     try:
         yield
     finally:
+        sys.__dict__.pop("_live_cad_history", None)
         if made_by:
             Shape._made_by = made_by
         if clean:
@@ -126,13 +150,16 @@ def states_of(shape):
             return found[::-1]
         passed.add(number)
         at, history, before = MADE[number]
+        there = shape.Location().Multiplied(at.Inverted())  # how far it has moved since
+        if history is None:  # kept
+            return [state.Located(there.Multiplied(state.Location())) for state in before] + found[::-1]
         # read only now: build123d corrects what an operation started from after it has recorded it
         inputs = [s for s in map(single, history.before) if solid(s)]
         if len(inputs) != 1 or inputs[0].IsPartner(shape):
             return found[::-1]
         # the same shape: where it was then. One that build123d put there since: where it is
         stood = next((then for old, then in before if old.IsPartner(inputs[0])), inputs[0].Location())
-        shape = inputs[0].Located(shape.Location().Multiplied(at.Inverted()).Multiplied(stood))
+        shape = inputs[0].Located(there.Multiplied(stood))
         found.append(shape)
 
 
