@@ -1775,7 +1775,7 @@ WATCH = """() => { window.frames = []; const look = () => {
   const moving = i => !i.quiet && (i.flat || i.mesh.hash !== i.part.mesh.hash || !i.matrix.equals(i.matrix.clone().identity()));
   if (model) frames.push({ at: performance.now(), refs: model.parts.map(p => p.ref),
     visible: model.parts.filter(p => p.visible).map(p => p.ref), ghost: items.filter(i => i.quiet).map(i => i.part.ref),
-    moving: items.filter(moving).map(i => i.part.ref), staged: items.map(i => i.part.ref),
+    moving: items.filter(moving).map(i => i.part.ref), staged: items.map(i => i.part.ref), model: model.id,
     flat: items.filter(i => i.flat).map(i => i.part.ref) });
   requestAnimationFrame(look); }; look(); }"""
 
@@ -1834,6 +1834,27 @@ def slow(page, api, load, base, folder, errors):
     assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
     over()
     check([f"c{i}" for i in range(5)], "a busy page")
+    save(1)
+    over()
+    # A save in the middle of a making, with the parts in another order: what is under way plays on first.
+    # The first has four holes and takes its time; the others have one each, of a size of their own.
+    at = [(-10, -10), (10, -10), (-10, 10), (10, 10)]
+    holes = lambda i: (f"a{i} = Pos({i * 60}, 60, 0) * (Box(40, 40, 6)" + "".join(f" - Pos({x}, {y}, 0) * Cylinder({3 + i}, 6)" for x, y in (at if i == 0 else at[:1]))
+                       + f")\na{i}.label = 'a{i}'\n")
+    five = [f"a{i}" for i in range(5)]
+    turned = lambda order: "from build123d import *\n" + part(0) + "".join(holes(i) for i in range(5)) + f"show(p0, {', '.join(order)})\n"
+    page.evaluate(WATCH)
+    model.write_text(turned(five), "utf-8")
+    assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+    wait_until(page, "app.viewer.staged()?.items.some(i => i.part.ref === 'a0' && !i.quiet && !i.flat)", 60)
+    model.write_text(turned(five[::-1]), "utf-8")
+    assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+    over()
+    frames = check(five, "a save in the middle")
+    mine = [f for f in frames if "a0" in f["refs"]]
+    began = next(i for i, f in enumerate(mine) if "a0" in f["moving"])
+    assert len({f["model"] for f in mine if "a0" in f["staged"]}) > 1, "the save did not come while a0 was being made"
+    assert all("a0" in f["visible"] or "a0" in f["staged"] for f in mine[began:]), "a save in the middle: a0 stops in its making"
     save(1)
     over()
     # One new part whose search takes seconds, a second save at once, and that build takes 40 s.

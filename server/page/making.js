@@ -47,9 +47,9 @@ export function finishMaking(keep) {
 export function carryMaking() {
   const me = queue, parts = new Map();
   for (const item of me?.items ?? []) {
-    const done = item.at ?? item.from ?? 0; // as far as it was seen to come, not as far as the clock says
+    const done = item.at ?? item.from; // under way if there is one: as far as it was seen to come, not as far as the clock says
     for (const part of item.parts) {
-      if (me.held.has(part.ref)) parts.set(part.ref, { old: item.old.get(part.ref) ?? null, mesh: part.mesh.hash, deadline: item.deadline, last: item.last, born: item.born, states: item.states ?? undefined, done }); // not found yet: asked again
+      if (me.held.has(part.ref)) parts.set(part.ref, { old: item.old.get(part.ref) ?? null, mesh: part.mesh.hash, deadline: item.deadline, last: item.last, born: item.born, states: done === undefined ? item.states ?? undefined : item.states, done }); // not found yet: asked again
     }
   }
   const camera = me?.moved && !app.personMoved ? me.saved : null;
@@ -120,12 +120,12 @@ export function startMaking(model, before, change, left) {
     const was = left.parts.get(item.lead.ref);
     if (was?.mesh === item.lead.mesh.hash) [item.states, item.from] = [was.states, was.done];
   }
-  items.sort((a, b) => a.deadline - b.deadline);
+  // What was under way plays on, before all that has not begun.
+  items.sort((a, b) => (b.from !== undefined) - (a.from !== undefined) || a.deadline - b.deadline);
   queue = { build: model.id, items, at: 0, held: new Set(parts.map(p => p.ref)), saved: left.camera ?? app.heading(), moved: !!left.camera, size: 0 };
   // Whatever goes wrong or stops drawing, nothing stays hidden.
   queue.watchdog = setTimeout(finishMaking, Math.max(at, ...items.map(i => i.last)) - at + 12_000);
-  draw(queue, waiting(queue, items));
-  queue.next = requestAnimationFrame(step);
+  step(at); // at once: what was under way does not go for a frame
   return true;
 }
 
@@ -261,7 +261,7 @@ function begin(me, rest, now, still) {
   }
   const many = Math.max(1, Math.ceil(need)), rate = Math.max(1, need * Math.ceil(rest.length / many) / rest.length);
   let size = 1;
-  while (size < many && size < rest.length && prepare(me, rest[size])) size++;
+  while (size < rest.length && (size < many || rest[size].from !== undefined) && prepare(me, rest[size])) size++;
   const batch = rest.slice(0, size), box = new THREE.Box3();
   for (const item of batch) {
     item.rate = rate;
@@ -304,7 +304,8 @@ function step(now) {
     for (const item of batch) {
       if (item.done) continue;
       // No frame goes further than half a glide: however long the page was busy, every part is seen to move.
-      const s = Math.min((now - item.began) / 1000 * item.rate, (item.at ?? item.from ?? 0) + GLIDE / 2 * item.rate), { whole } = item, was = item.old.get(item.lead.ref);
+      const seenAt = item.at ?? item.from ?? 0; // it does not go back, and not further than half a glide
+      const s = Math.max(seenAt, Math.min((now - item.began) / 1000 * item.rate, seenAt + GLIDE / 2 * item.rate)), { whole } = item, was = item.old.get(item.lead.ref);
       // A changed part lights up where it changed as the new shape takes over.
       const swapped = !item.states && was && s >= whole / 2 && me.held.has(item.lead.ref);
       if (s >= whole || swapped) {
