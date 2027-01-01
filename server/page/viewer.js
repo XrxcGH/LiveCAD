@@ -260,6 +260,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     still(samples);
     return canvas;
   };
+  v.floor = () => ground.mesh.position.z;
   v.lost = () => renderer.getContext().isContextLost();
   v.dispose = () => {
     stopRefining();
