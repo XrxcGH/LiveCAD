@@ -759,7 +759,9 @@ def stressed(page, api, load, folder):
     turning = 'hinge(block, Axis((200, 165, 50), (0, 0, 1)), "Swing", limits=(0, 180))\nshow('
     loaded.write_text(LOADED.replace("SIZE", "12").replace("show(", turning), "utf-8")
     page.locator(".check-row.entry", has_text="Collide as Swing").wait_for(timeout=240_000)
-    page.locator("#track .slot").first.click()
+    # The build before the newest. The history holds every model that this server opened, so its first build may be
+    # of another part, with a joint of this name.
+    page.locator("#time").evaluate("t => { t.value = t.max - 1; t.dispatchEvent(new Event('input')); }")
     wait_until(page, "app.past && !app.viewer.model.joints.has('Swing')")
     page.wait_for_timeout(700)
     assert page.locator(".check-row.entry", has_text="Collide as Swing").count() == 1, "a collision of the newest build is left out"
@@ -1689,6 +1691,42 @@ SHADES = """() => {
     shades.push(sum / (w * h * 3));
   };
 }"""
+# A black post under an aluminum plate, seen from the front: how much the brightness changes round the post, and
+# from one end of the plate's face to the other.
+LAMP = """from build123d import *
+plate = Pos(0, 0, 50) * Box(120, 20, 20)
+plate.label, plate.material = "plate", "alu_g6061_t6"
+post = Cylinder(30, 60)
+post.label, post.color = "post", "#25272b"
+show(Compound(label="lamp", children=[plate, post]))
+"""
+LIT = """async () => {
+  const { look, frame, VIEWS } = await import('/static/camera.js'), { viewer } = app;
+  app.setCamera(frame(look(viewer.cam, ...VIEWS.front), viewer.boxOf([]), 4 / 3));
+  const image = new Image();
+  image.src = viewer.shot(800, 600, () => {});
+  await image.decode();
+  const ctx = new OffscreenCanvas(800, 600).getContext('2d');
+  ctx.drawImage(image, 0, 0);
+  const gray = (x, y) => { const p = ctx.getImageData(x, y, 1, 1).data; return (p[0] + p[1] + p[2]) / 3; };
+  const post = Array.from({ length: 45 }, (_, i) => gray(290 + 5 * i, 390));
+  return [Math.max(...post) - Math.min(...post), Math.abs(gray(630, 120) - gray(170, 120))];
+}"""
+
+
+def lit(page, api, load, folder):
+    lamp = folder / "lamp.py"
+    lamp.write_text(LAMP, "utf-8")
+    assert api("open", {"path": str(lamp), "wait": 240})["build"]["status"] == "ok"
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    wait_until(page, "window.app?.viewer.model.parts.length === 2")
+    post, plate = page.evaluate(LIT)
+    print(f"a black post changes by {post:.0f} of 255 round it, an aluminum face by {plate:.0f} along it", flush=True)
+    # Without the highlight on black and the gradient on metal these are 11 and 10.
+    assert post >= 25 and plate >= 14, f"black reads flat, or a large face is one tone: {post:.0f}, {plate:.0f}"
+
+
 # A picture from above, drawn on its own: how many pixels, left of the model in the middle row, are a little darker
 # than the background. That is the soft shadow on the floor; without one, only the smooth edge of the model is.
 SHADOW = """async () => {
@@ -1834,6 +1872,7 @@ def shading(page, api, load, folder):
         # moving frame are stronger than at rest.
         assert off < 0.12, f"the shading goes off and on during {name}: {[round(s, 2) for s in seen]}"
     filmed_shading(page, api, folder)
+    lit(page, api, load, folder)
 
 
 def check(ready, model):

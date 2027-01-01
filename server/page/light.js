@@ -15,17 +15,17 @@ export function environment(renderer) {
   const walls = new THREE.Mesh(new THREE.SphereGeometry(10, 32, 16), new THREE.MeshBasicMaterial({ side: THREE.BackSide, vertexColors: true }));
   const position = walls.geometry.getAttribute('position');
   const shade = new Float32Array(position.count * 3);
-  // Lighter above than below.
-  for (let i = 0; i < position.count; i++) shade.fill(0.22 + 0.3 * Math.max(0, position.getZ(i) / 10 + 0.3), i * 3, i * 3 + 3);
+  // Lighter above than below, and dark beside the soft boxes: a metal shows the difference as shading.
+  for (let i = 0; i < position.count; i++) shade.fill(0.1 + 0.28 * Math.max(0, position.getZ(i) / 10 + 0.3), i * 3, i * 3 + 3);
   walls.geometry.setAttribute('color', new THREE.BufferAttribute(shade, 3));
   room.add(walls);
-  panel(2.6, [5, 3], -5, -4, 5);
-  panel(1.4, [7, 7], 0, 0, 8);
-  panel(1.0, [2, 7], 7, -2, 1);
-  panel(1.6, [6, 1.2], 2, 7, 3);
+  // Three large soft boxes: the key, one from the right, one from behind.
+  panel(3.0, [8, 6], -6, -3, 6);
+  panel(1.3, [3, 10], 8, -3, 1);
+  panel(1.5, [10, 3], 1, 6, 5);
   // Tall narrow strips: the highlight that runs along a shaft.
-  panel(3.2, [0.8, 18], -7, -6, -2);
-  panel(2.2, [0.6, 18], 8, -5, -2);
+  panel(7.0, [0.8, 18], -7, -6, -2);
+  panel(4.5, [0.6, 18], 8, -5, -2);
   const generator = new THREE.PMREMGenerator(renderer);
   const texture = generator.fromScene(room, 0.03).texture;
   generator.dispose();
