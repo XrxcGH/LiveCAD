@@ -222,6 +222,16 @@ def control(t, joints): return {"Lift": 1}"""
         kept = os.listdir(os.path.join(os.path.dirname(path), "mesh"))
         self.assertEqual(sum(n.endswith(".coacd2.npz") for n in kept), 1, kept)
 
+    def test_a_mesh_with_a_gap_is_named(self):
+        tray = part(b.Box(120, 120, 40) - b.Pos(0, 0, 10) * b.Box(100, 100, 40), "Tray")
+        path = self.model(tray, box("Box", (30, 30, 30), (0, 0, 40)))
+        with np.load(path) as file:
+            arrays = {key: file[key][1:] if key.startswith("f_") else file[key] for key in file.files}
+        with open(path, "wb") as file:
+            np.savez(file, **arrays)
+        self.assertEqual(self.ask(path, 'free("M/Box")')["error"],
+                         "The surface of M/Tray has a gap, so what touches it cannot be simulated. Make it a closed solid.")
+
     def test_a_gripper_lifts_a_box(self):
         def pad(name, x, way):
             return slide(box(name, (10, 40, 40), (x, 0, 20)), b.Axis((x, 0, 20), (way, 0, 0)), name, limits=(0, 20))

@@ -54,16 +54,18 @@ const at = (p: Point) => `(${p.map(round).join(', ')})`
 const size = ([low, high]: [Point, Point]) => high.map((v, i) => round(v - low[i]!)).join(' x ')
 // Names come from the model file, so one cannot fill the page.
 const short = (name: string) => (name.length > 300 ? `${name.slice(0, 300)}…` : name)
-const some = (items: string[], most = 20) =>
-  items.slice(0, most).map(short).join(', ') + (items.length > most ? `, and ${items.length - most} more` : '')
+// These end in numbers, so each has shortened its own name.
+const few = (items: string[], most = 20) =>
+  items.slice(0, most).join(', ') + (items.length > most ? `, and ${items.length - most} more` : '')
+const some = (items: string[], most = 20) => few(items.map(short), most)
 type Limit = { ref: string; mass: number; max: number; missing: number }
-// "8.9 of 8.6 kg", and one that is over with as many digits as show it.
+// "8.9 of 8.6 kg", and one that is over with as many decimals as show it. By how much is the difference of these two.
 function ofLimit({ mass, max }: Limit): string {
   const [by, unit] = max < 1000 ? [1, 'g'] : [1000, 'kg']
-  let digits = 4
-  const told = (grams: number) => +(grams / by).toPrecision(digits)
-  while (mass > max && told(mass) <= told(max) && digits < 15) digits++
-  return `${told(mass)} of ${told(max)} ${unit}${mass > max ? `, ${+((mass - max) / by).toPrecision(3)} too much` : ''}`
+  let digits = 3
+  const told = (grams: number) => +(grams / by).toFixed(digits)
+  while (mass > max && told(mass) <= told(max) && digits < 9) digits++
+  return `${told(mass)} of ${told(max)} ${unit}${mass > max ? `, ${+(told(mass) - told(max)).toFixed(digits)} too much` : ''}`
 }
 // A line for each mass limit that is over, the first 20: each copy of a part has its own.
 function overLimits(mass: CadState['mass']): string[] {
@@ -78,12 +80,12 @@ function overLimits(mass: CadState['mass']): string[] {
 const ofName = (one: Limit) => `${short(one.ref)} ${ofLimit(one)}`
 function keptLimits(mass: CadState['mass']): string[] {
   const kept = (mass?.limits ?? []).filter(one => one.mass <= one.max && !one.missing)
-  return kept.length ? [`Mass limits kept: ${some(kept.map(ofName))}`] : []
+  return kept.length ? [`Mass limits kept: ${few(kept.map(ofName))}`] : []
 }
 // Those that parts without a mass leave open.
 function openLimits(mass: CadState['mass']): string[] {
   const open = (mass?.limits ?? []).filter(one => one.mass <= one.max && one.missing)
-  return open.length ? [`Mass limits not known to be kept: ${some(open.map(one => `${ofName(one)} without ${partCount(one.missing)} that ${one.missing === 1 ? 'has' : 'have'} no mass`))}`] : []
+  return open.length ? [`Mass limits not known to be kept: ${few(open.map(one => `${ofName(one)} without ${partCount(one.missing)} that ${one.missing === 1 ? 'has' : 'have'} no mass`))}`] : []
 }
 const partCount = (n: number) => `${n} ${n === 1 ? 'part' : 'parts'}`
 // Copies of a part (`screw`, `screw~2`) as one entry.
@@ -166,7 +168,7 @@ function describeSimulation({ build, seconds, running, done, output, summary, na
 }
 
 // What the checks after a build found. Mistakes first; what is as it should be, in short.
-function describeChecks({ build, seconds, running, error, overlaps, loose, motion, making, strength }: Checks, told: Set<string>, limits: string[]): string {
+function describeChecks({ build, seconds, running, error, overlaps, loose, unclosed = [], motion, making, strength }: Checks, told: Set<string>, limits: string[]): string {
   // What an earlier answer listed comes back as a number only.
   const before = [...told]
   if (!running) told.clear()
@@ -195,6 +197,7 @@ function describeChecks({ build, seconds, running, error, overlaps, loose, motio
       return `${short(one.a)} and ${short(one.b)}: ${short(one.joint)} from ${round(one.from)}${unit} to ${round(one.to)}${unit}, worst at ${round(one.worst)}${unit}, ${round(one.volume)} mm³`
     })),
     ...list('Loose: these touch nothing else', loose.map(([first, ...rest]) => short(first!) + (rest.length ? `, with ${rest.length} more that hold only to it` : ''))),
+    ...list('Overlaps with these can be missed, as built or in motion', unclosed.map(ref => `${short(ref)}, not a closed solid`)),
     ...list('Cannot be made as they are', [...wrong].map(([what, where]) => `${what} On: ${some(where)}`)),
     ...list('Strength', strength.map(one => `${short(one.refs[0]!)}${many(one.refs.length)}: ${one.ok ? 'passes' : 'FAILS'}` +
       (one.safety === null ? '' : `, safety ${round(one.safety)} of ${one.needs}, ${round(one.stress!)} MPa at ${at(one.where!)}, bends ${round(one.deflection!)} mm${one.limit ? ` of ${one.limit}` : ''}`) +

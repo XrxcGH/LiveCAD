@@ -4,6 +4,8 @@ import os
 import tempfile
 import time
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import build123d as b
 import manifold3d
@@ -12,7 +14,8 @@ from bd_warehouse.fastener import SocketHeadCapScrew
 from bd_warehouse.gear import InvoluteToothProfile
 
 import worker
-from cad_fit import TOUCH, fit, meet
+from cad_check import check
+from cad_fit import TOUCH, exact_common, fit, meet
 from cad_query import Build
 
 worker.send = lambda message: None  # its progress lines
@@ -47,6 +50,9 @@ class Case(unittest.TestCase):
         self.assertEqual(found["left"], 0)
         return found
 
+    def check(self, build):
+        return check({"data": self.folder.name, "build": build.number, "seconds": 60, "limits": {}})
+
     def cuts(self, volume=None, kind="overlap", **shapes):
         found = self.fit(**shapes)
         self.assertEqual([o["kind"] for o in found["overlaps"]], [kind], found)
@@ -55,7 +61,7 @@ class Case(unittest.TestCase):
         return found["overlaps"][0]
 
     def clean(self, **shapes):
-        self.assertEqual(self.fit(**shapes), {"overlaps": [], "loose": [], "left": 0})
+        self.assertEqual(self.fit(**shapes), {"overlaps": [], "loose": [], "unclosed": set(), "left": 0})
 
 
 class Found(Case):
@@ -108,6 +114,26 @@ class Found(Case):
     def test_long_shaft_in_a_hole_too_small(self):
         block = box(-20, -20, 0, 40, 40, 200) - rod(10, 0, 200)
         self.cuts(block=block, shaft=rod(10.3, 0, 200))
+
+    def test_an_open_surface_stops_no_check(self):
+        skin = b.Pos(0, 0, 5) * b.Face.make_rect(40, 40)
+        build = self.make(plate=box(-20, -20, 0, 40, 40, 5), rod=rod(5, -20, 30), skin=skin, far=box(90, 0, 0, 5, 5, 5),
+                          line=b.Edge.make_line((0, 0, 30), (0, 0, 40)))
+        found = self.check(build)
+        self.assertEqual((found["left"], found["unclosed"]), (0, ["skin"]), found)
+        self.assertEqual([{o["a"], o["b"]} for o in found["overlaps"]], [{"plate", "rod"}])
+        self.assertEqual(found["loose"], [["far"]])
+
+    def test_an_overlap_that_nothing_can_tell_is_named(self):
+        """The exact boolean fails on a part whose mesh is not closed either."""
+        block, post = box(0, 0, 0, 20, 20, 20), box(10, 5, 5, 20, 5, 5)
+        open_ = b.Compound([block, b.Pos(10, 10, 30) * b.Face.make_rect(5, 5)])
+        for shape, fails, hits, unclosed in ((block, True, 1, []), (open_, False, 1, []), (open_, True, 0, ["block"])):
+            with self.subTest(fails=fails, hits=hits), mock.patch("cad_fit.exact_common", **{"return_value": None} if fails else {"wraps": exact_common}):
+                build = self.make(block=shape, post=post)
+                Path(self.folder.name, "checks.json").unlink(missing_ok=True)
+                for found in self.check(build), self.check(build):  # the second from the kept answers
+                    self.assertEqual((len(found["overlaps"]), found["unclosed"]), (hits, unclosed), found)
 
     def test_screw_that_bottoms_out_is_not_a_fit(self):
         plate = box(-10, -10, -12, 20, 20, 12) - rod(2.1, -7, 0)
@@ -188,7 +214,7 @@ class Kept(Case):
     def test_what_is_bought_in_one_piece_and_bundled_wires(self):
         inside = {"race": rod(10, 0, 5), "ball": rod(3, 0, 5, x=10), "far": rod(3, 0, 5, x=40)}
         unit = {name: {"unit": "bearing"} for name in inside}
-        self.assertEqual(fit(self.make(unit, **inside), {}, 60), {"overlaps": [], "loose": [], "left": 0})
+        self.assertEqual(fit(self.make(unit, **inside), {}, 60), {"overlaps": [], "loose": [], "unclosed": set(), "left": 0})
         wires = {name: {"wire": {"name": name}} for name in ("red", "black")}
         found = fit(self.make(wires, red=rod(1, 0, 50), black=rod(1, 0, 50, x=1.5)), {}, 60)
         self.assertEqual([o["kind"] for o in found["overlaps"]], ["fit"])

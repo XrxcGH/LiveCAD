@@ -202,16 +202,20 @@ def lengths(solid):
     return [found for half in halves if not half.is_empty() for found in lengths(half)]
 
 
-def to_cut(points, faces):
+def to_cut(points, faces, ref):
     """What CoACD is given for one mesh: [(points, triangles)]."""
-    solid = manifold3d.Manifold(manifold3d.Mesh(points.astype(np.float32), faces.astype(np.uint32)))
+    try:
+        solid = manifold3d.Manifold(manifold3d.Mesh(points.astype(np.float32), faces.astype(np.uint32)))
+    except manifold3d.ManifoldError:  # CoACD would close it, in many minutes
+        raise ValueError(f"The surface of {ref} has a gap, so what touches it cannot be simulated. Make it a closed solid.")
     meshes = [] if solid.is_empty() else [half.to_mesh() for half in lengths(solid)]
     found = [(np.asarray(m.vert_properties)[:, :3], np.asarray(m.tri_verts)) for m in meshes]
     return found if len(found) > 1 else [(points, faces)]
 
 
 def pieces(data, names, folder, cut):
-    """{mesh: its convex pieces as point arrays}. With `cut`, what is hollow is cut up, once, and kept beside it."""
+    """{mesh: its convex pieces as point arrays}. With `cut`, what is hollow is cut up, once, and kept beside it.
+    `names`: {mesh: a part that has it}."""
     found, work = {}, []
     for name in names:
         kept = os.path.join(folder, f"{name}.coacd2.npz")  # the number goes up when the cutting changes
@@ -221,7 +225,7 @@ def pieces(data, names, folder, cut):
             with np.load(kept) as file:
                 found[name] = [file[k] for k in file.files]
         else:
-            work += [(name, mesh) for mesh in to_cut(data[f"v_{name}"], data[f"f_{name}"])]
+            work += [(name, mesh) for mesh in to_cut(data[f"v_{name}"], data[f"f_{name}"], names[name])]
 
     def convex(item):
         points, faces = item[1]
@@ -380,7 +384,7 @@ class Machine:
         self.geoms, self.thin, meshes, of_body = [], [], {}, {}
         meet = script.ground or script.loose or script.touches  # else nothing can touch, and shapes only cost time
         solid = [(ref, part) for ref, part in script.parts.items() if meet and not part["wire"]]
-        names_of = list(dict.fromkeys(part["mesh"] for _, part in solid))
+        names_of = {part["mesh"]: ref for ref, part in solid}
         # a plane needs only the hull: cut into pieces only when parts can meet each other
         for mesh_name, hulls in pieces(data, names_of, described["cache"], script.loose or script.touches).items():
             meshes[mesh_name] = []

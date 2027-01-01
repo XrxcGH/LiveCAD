@@ -47,7 +47,7 @@ function limited({ limits = [], missing = [], surfaces = [] }) {
 
 // What there is to show, as groups of entries, the most serious first.
 function found(checks, weighed) {
-  const { overlaps = [], loose = [], motion = [], making = [], strength = [] } = checks ?? {};
+  const { overlaps = [], loose = [], unclosed = [], motion = [], making = [], strength = [] } = checks ?? {};
   const name = ref => shownName(ref);
   const paint = (refs, color) => Object.fromEntries(refs.map(r => [r, color]));
   const overlap = o => {
@@ -90,11 +90,14 @@ function found(checks, weighed) {
       more: solved ? s.notes ?? [] : [], refs: s.refs, highlight: paint(s.refs, s.ok ? SECOND : FIRST), stress: solved && s.field ? s.refs[0] : null,
     };
   });
+  const unsure = unclosed.map(ref => ({ key: `unclosed ${ref}`, title: name(ref), value: '', text: 'Not a closed solid: overlaps with it can be missed, as built or in motion.',
+    refs: [ref], highlight: paint([ref], SECOND) }));
   const weak = strong.filter(s => s.bad).length;
   const heavy = limited(weighed ?? {}), over = heavy.filter(s => s.bad).length;
+  const left = [[heavy.filter(s => s.open).length, 'limit'], [unsure.length, 'part']].filter(([n]) => n);
   return {
     things: clashes.length + moving.length + lone.length + made.length + weak + over,
-    open: heavy.filter(s => s.open).length,
+    left: left.map(([n, what]) => `${num(n)} ${what}${n === 1 ? '' : 's'}`).join(' and '),
     groups: [
       { title: 'Mass limits', count: over ? `${num(over)} of ${num(heavy.length)} over` : num(heavy.length), entries: heavy },
       { title: 'Overlaps', count: num(clashes.length), entries: clashes, fits },
@@ -102,6 +105,7 @@ function found(checks, weighed) {
       { title: 'Loose parts', count: num(lone.length), entries: lone },
       { title: 'Making', count: num(made.length), entries: made },
       { title: 'Strength', count: weak ? `${num(weak)} of ${num(strong.length)} failed` : `${num(strong.length)} passed`, entries: strong },
+      { title: 'Not fully checked', count: num(unsure.length), entries: unsure },
     ].filter(g => g.entries.length || g.fits?.length),
   };
 }
@@ -170,20 +174,34 @@ function light(entry) {
   const before = lit?.before ?? { ...Object.fromEntries(KEYS.map(k => [k, app.view[k]])), camera: structuredClone(app.viewer.cam) };
   const { parts, set } = lights(entry, before.hidden);
   if (!parts.length) return say('Those parts are not in the model now.');
-  lit = { key: entry.key, before, set, ours: KEYS, build: app.state.build.shown };
+  lit = { key: entry.key, before, set, ours: KEYS, build: app.state.build.shown, path: app.state.model?.path };
   app.update({ ...set });
   app.fit(parts);
 }
 
-// The one that is lit has other parts or another color now, as when a material set in the window brings a mass under its limit,
-// or a build added parts around it.
+// The one that is lit has other parts, another color, or another worst pose now, as when a material set in the window brings a
+// mass under its limit, or a build added parts around it.
 function relight(entry) {
   const { parts, set } = lights(entry, lit.before.hidden);
-  const keys = ['highlight', 'ghost'].filter(k => lit.ours.includes(k) && !same(set[k], lit.set[k]));
+  const keys = ['highlight', 'ghost', 'pose'].filter(k => lit.ours.includes(k) && !same(set[k], lit.set[k]));
   if (app.viewer.model?.id !== app.state.build.shown || !parts.length || !keys.length) return;
   const changes = Object.fromEntries(keys.map(k => [k, set[k]]));
   Object.assign(lit.set, changes);
   app.update(changes);
+}
+
+// At every change of the page, also while the panel is closed: what is lit stays as the checks have it, or goes.
+export function follow() {
+  if (!lit) return;
+  // The stress picture could not be drawn, or someone else changed it; or another model was opened.
+  if (lit.set.stress && app.view.stress !== lit.set.stress || lit.path !== app.state.model?.path) return release();
+  settle();
+  const { checks, mass } = app.state, seen = JSON.stringify([checks, mass, app.viewer.model?.id]);
+  if (seen === lit.seen) return;
+  lit.seen = seen;
+  const entry = found(checks, mass).groups.flatMap(g => [...g.entries, ...g.fits ?? []]).find(e => e.key === lit.key);
+  if (entry) relight(entry);
+  else if (checks && !checks.running) release();  // one that runs has not found everything yet
 }
 
 // Before keys.js, so that Escape first puts the view back.
@@ -274,18 +292,11 @@ export function checksPanel(host) {
 
   function update() {
     const checks = app.state?.checks, running = !!checks?.running;
-    // The stress picture could not be drawn, or someone else changed it.
-    if (lit?.set.stress && app.view.stress !== lit.set.stress) release();
-    if (lit && !app.past) settle();
     const weighed = app.state?.mass;
     const key = JSON.stringify([checks, weighed, app.viewer.model?.id, !!app.past, inInches()]);
     if (key === drawn) return paint();
     drawn = key;
-    const { groups, things, open } = found(checks, weighed);
-    const entries = groups.flatMap(g => [...g.entries, ...g.fits ?? []]);
-    const still = lit && !app.past && entries.find(e => e.key === lit.key);
-    if (still) relight(still);
-    else if (lit) release();
+    const { groups, things, left } = found(checks, weighed);
     const at = rows[cursor]?.entry?.key;
     rows = groups.flatMap(g => [{ kind: 'group', title: g.title, count: g.count }, ...g.entries.map(entry => ({ kind: 'entry', entry })),
       ...g.fits?.length ? [{ kind: 'fold', count: g.fits.length }, ...unfolded ? g.fits.map(entry => ({ kind: 'entry', entry })) : []] : []]);
@@ -298,13 +309,13 @@ export function checksPanel(host) {
       : checks.error ? `The checks could not run. ${checks.error}`
       : running ? `Checking${progress?.label ? ` ${progress.label}` : ''}`
         : things ? `${num(things)} ${things === 1 ? 'thing' : 'things'} to look at`
-        : open ? `Passed, ${num(open)} ${open === 1 ? 'limit' : 'limits'} not checked` : 'All checks passed';
+        : left ? `Passed, ${left} not checked` : 'All checks passed';
     took.textContent = running ? progress ? `${num(progress.done)} of ${num(progress.total)}` : ''
       : app.past ? 'Of the current model' : checks?.seconds != null ? `${num(checks.seconds, 1)} s` : '';
     bar.hidden = !running;
     if (progress) Object.assign(bar, { max: progress.total || 1, value: progress.done });
     else bar.removeAttribute('value');
-    head.classList.toggle('passed', !!checks && !running && !checks.error && !things && !open);
+    head.classList.toggle('passed', !!checks && !running && !checks.error && !things && !left);
     scroller.hidden = !rows.length;
     let none = root.querySelector('.none');
     if (!checks) {

@@ -275,6 +275,7 @@ class Binder:
                 "overlaps": list(cuts.values()),
                 "motion": [{**m, "a": name(m["a"]), "b": name(m["b"])} for m in c["motion"]],
                 "loose": [[name(r) for r in group] for group in c["loose"]],
+                "unclosed": list(dict.fromkeys(map(name, c["unclosed"]))),
                 "making": [{"name": name(m["refs"][0]), "quantity": len(m["refs"]), "process": m["name"],
                             "findings": [f["text"] for f in m["findings"]]} for m in c["making"]],
                 "strength": [{"name": name(s["refs"][0]), **{k: s.get(k) for k in (
@@ -299,7 +300,7 @@ class Binder:
                      "wires": wires, "assemblies": assemblies,
                      "checks": self.checked(), "method": METHOD,
                      "summary_of_model": {"parts": len(self.parts), "different": len(make) + len(buy), "mass": self.weighed["total"],
-                                          "size": [b - a for a, b in zip(low, high)], "missing_mass": len(self.weighed["missing"])},
+                                          "size": [b - a for a, b in zip(low, high)], "missing_mass": len(self.weighed["missing"]) + len(self.weighed["surfaces"])},
                      "builds": [{"id": e["id"], "time": e["time"], "seconds": e["seconds"], "parts": e["summary"]["parts"],
                                  "mass": (e.get("mass") or {}).get("total"), "change": built_text(e["summary"], e["change"])[0]}
                                 for e in self.history.values()

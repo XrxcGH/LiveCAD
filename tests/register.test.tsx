@@ -327,6 +327,13 @@ test('a finding comes in full once, then as a number, and all lists it again', a
   expect(second).toContain('1 listed before is gone.')
   expect(second).not.toContain('asm/lid')
   expect(await check({ all: true })).toContain('- asm/base and asm/lid')
+  // One part in two lists: each is news by itself.
+  state.checks = { ...checks, overlaps: [], unclosed: ['asm/skin'] } as any
+  await check()
+  state.checks = { ...checks, overlaps: [], unclosed: ['asm/skin'], loose: [['asm/skin']] } as any
+  expect(await check()).toContain('Loose: these touch nothing else (1):\n- asm/skin\n')
+  state.checks = { ...checks, overlaps: [], unclosed: ['asm/skin'] } as any
+  expect(await check()).toContain('1 listed before is gone.')
 })
 
 test('a build, a check, and a look name the mass limits', async ($, on) => {
@@ -336,7 +343,12 @@ test('a build, a check, and a look name the mass limits', async ($, on) => {
     { ref: 'Arm', mass: 1000, max: 2000, missing: 2 },
     { ref: 'Clip', mass: 1.5, max: 2.4, missing: 0 },
     { ref: 'Plate', mass: 5000.004, max: 5000, missing: 0 },
+    { ref: 'Mast', mass: 12345.2, max: 12345, missing: 0 },
+    { ref: 'Boom', mass: 12345.6, max: 8600, missing: 0 },
     ...Array.from({ length: 24 }, (_, n) => ({ ref: `Link~${n + 2}`, mass: 2, max: 1, missing: 0 })),
+    { ref: 'Base', mass: 12345, max: 12345, missing: 0 },
+    { ref: `${'k'.repeat(290)}/Rod`, mass: 1200, max: 5000, missing: 0 },
+    { ref: `${'u'.repeat(400)}/Rod`, mass: 1300, max: 5000, missing: 1 },
   ]
   const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [] }
   await begin($, on, { state: { ...OK, checks, mass: { ...OK.mass, limits, surfaces: ['Arm/Skin'] } } })
@@ -344,8 +356,11 @@ test('a build, a check, and a look name the mass limits', async ($, on) => {
   const built = String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)
   expect(built).toContain(over)
   expect(built).toContain('Plate, 5.000004 of 5 kg, 0.000004 too much\n')  // never as if it were kept
-  expect(built).toContain('Link~19, 2 of 1 g, 1 too much\nand 6 more over their mass limits\n')
-  expect(built).toContain('Mass limits kept: Climber 4.8 of 5 kg, Clip 1.5 of 2.4 g\n')
+  expect(built).toContain('Mast, 12.3452 of 12.345 kg, 0.0002 too much\n')
+  expect(built).toContain('Boom, 12.346 of 8.6 kg, 3.746 too much\n')  // what is read adds up
+  expect(built).toContain('Link~17, 2 of 1 g, 1 too much\nand 8 more over their mass limits\n')
+  expect(built).toContain(`Mass limits kept: Climber 4.8 of 5 kg, Clip 1.5 of 2.4 g, Base 12.345 of 12.345 kg, ${'k'.repeat(290)}/Rod 1.2 of 5 kg\n`)
+  expect(built).toContain(`, ${'u'.repeat(300)}… 1.3 of 5 kg without 1 part that has no mass\n`)
   expect(built).toContain('not in the mass: Arm/Skin')
   expect(built).toContain('Mass limits not known to be kept: Arm 1 of 2 kg without 2 parts that have no mass')
   const checked = String((await $.tool.call({ tool: 'mcp__live-cad__check' })).result)
@@ -357,10 +372,11 @@ test('a build, a check, and a look name the mass limits', async ($, on) => {
 
 test('a strength study tells buckling and the lowest frequency', async ($, on) => {
   const one = { refs: ['asm/post'], ok: false, safety: 10.8, needs: 2, stress: 25, where: [0, 0, 0], deflection: 0.1, limit: null, buckling: 1.4, frequency: 202.7, above: 250, notes: [] }
-  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [one] }
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [one], unclosed: ['asm/skin'] }
   await begin($, on, { state: { ...OK, checks } })
   const answer = String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1' } as any)).result)
   expect(answer).toContain('bends 0.1 mm, buckles at 1.4 times the loads of 2 needed, 202.7 Hz of 250 needed')
+  expect(answer).toContain('Overlaps with these can be missed, as built or in motion (1):\n- asm/skin, not a closed solid')
 })
 
 test('simulate runs the code and says what each joint did, or why it stopped', async ($, on) => {

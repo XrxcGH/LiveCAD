@@ -67,6 +67,29 @@ LOSE = """async () => {
   lose.restoreContext();
   await wait(1500);
 }"""
+# A finding is clicked and Escape pressed within a tenth of a second, and a build drops one of the see-through parts
+# meanwhile; then the same with a change by Claude: what the page takes over, and what it sends. Last, a part is shown and
+# hidden again before either was sent, and later Claude shows it.
+LATE = """async () => {
+  const { viewSync, pageId } = await import('/static/net.js'), { fetch } = window, sent = [], taken = [];
+  window.fetch = async (path, { body }) => { sent.push(JSON.parse(body).ghost); return new Response('{}'); };
+  for (const by of [pageId, 'claude']) {
+    const sync = viewSync(() => {});
+    sync.external({ ghost: [], by: 'claude' });
+    sync.send({ ghost: ['a', 'b'] });
+    sync.send({ ghost: [] });
+    taken.push(sync.external({ ghost: ['a', 'b'], by: pageId }), sync.external({ ghost: ['a'], by }));
+    await new Promise(done => setTimeout(done, 300));
+  }
+  const sync = viewSync(() => {});
+  sync.external({ hidden: ['e'], by: 'claude' });
+  for (const change of [{ compare: 1 }, { hidden: [] }, { hidden: ['e'] }]) sync.send(change);
+  await new Promise(done => setTimeout(done, 300));
+  sync.external({ compare: 1, hidden: ['e'], by: pageId });
+  taken.push(sync.waiting(), sync.external({ hidden: [], by: 'claude' }));
+  window.fetch = fetch;
+  return [taken, sent];
+}"""
 # What a film writes on its frames.
 NOTE_TEXT = """() => {
   const { prototype } = OffscreenCanvasRenderingContext2D, { fillText } = prototype;
@@ -342,12 +365,42 @@ def fixed(page, api, load, picture, folder, errors):
     run_tool(page, "Checks panel")
     page.locator(".check-row.entry", has_text="pin").first.click()
     assert len(settle()["view"]["ghost"]) == 2, "the other parts are not see-through"
-    page.locator("#bPlay").click()
-    page.locator("#bLive").click()
-    view = settle()["view"]
-    assert (view["highlight"], view["ghost"]) == ({}, []), "playback leaves the colors of a finding behind"
-    page.locator(".check-row.entry", has_text="pin").first.click()
-    assert len(settle()["view"]["ghost"]) == 2, "a finding does not light up after playback"
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+
+    def older():
+        page.locator("#track .slot").first.click()
+        page.wait_for_function("app.past")
+        page.locator("#bBack").click()
+
+    def glimpse():  # back before the server has answered
+        page.evaluate("""async () => {
+          document.querySelector('#bPlay').click();
+          while (!app.past) await new Promise(requestAnimationFrame);
+          document.querySelector('#bLive').click();
+        }""")
+
+    for look in older, glimpse:
+        look()
+        view = settle()["view"]
+        for seen in view, page.evaluate("app.view"):
+            assert (seen["highlight"], seen["ghost"]) == ({}, []), f"{look.__name__} leaves the colors of a finding behind"
+        page.locator(".check-row.entry", has_text="pin").first.click()
+        assert len(settle()["view"]["ghost"]) == 2, "a finding does not light up after playback"
+    assert page.evaluate(LATE) == [[{}, {}, {}, {"ghost": ["a"]}, {}, {"hidden": []}], [["a", "b"], [], ["a", "b"], None, None, None]], \
+        "Escape right after a click is lost, or a later change by Claude"
+    # It stays lit while a new build is checked that still has it, also in a narrow window with the panel closed.
+    page.set_viewport_size({"width": 600, "height": 1290})
+    page.locator("#dockClose").click()
+    lit, shown = settle()["view"], api("state")["build"]["shown"]
+    machine.write_text(MACHINE + "# again\n", "utf-8")
+    for _ in range(240):
+        state = settle()
+        assert (state["view"]["highlight"], state["view"]["ghost"]) == (lit["highlight"], lit["ghost"]), "a finding goes out while it is checked again"
+        if state["build"]["shown"] != shown and (state["checks"] or {}).get("build") == state["build"]["shown"] and not state["checks"]["running"]:
+            break
+    assert state["build"]["shown"] != shown and not state["checks"]["running"], "the new build was not checked"
+    page.set_viewport_size({"width": 850, "height": 1290})
+    run_tool(page, "Checks panel")
     sound = MACHINE.replace("(0, 20)", "(0, 10)").replace("[Compound(label=\"Gearbox\", children=pins), plate]",
                                                           "[Compound(label=\"Gearbox\", children=pins)]")
     machine.write_text(sound, "utf-8")
@@ -387,7 +440,16 @@ def fixed(page, api, load, picture, folder, errors):
     assert page.get_by_text("Over its limit by 0.000004 g.").count(), "the excess reads as nothing"
     api("look", {"refs": ["machine/Gearbox/pin~2"], "density": 0.4})
     page.locator(".checks-head.passed").wait_for()
-    assert settle()["view"]["highlight"]["machine/Gearbox/pin~2"] != red, "a limit that is kept now stays red"
+    blue = settle()["view"]["highlight"]["machine/Gearbox/pin~2"]
+    assert blue != red, "a limit that is kept now stays red"
+    # In a narrow window the finding is looked at with the panel closed.
+    page.set_viewport_size({"width": 600, "height": 1290})
+    page.locator("#dockClose").click()
+    for density, color in (1, red), (0.4, blue):
+        api("look", {"refs": ["machine/Gearbox/pin~2"], "density": density})
+        assert settle()["view"]["highlight"] == {"machine/Gearbox/pin~2": color}, "a finding keeps its old color while the panel is closed"
+    page.set_viewport_size({"width": 850, "height": 1290})
+    run_tool(page, "Checks panel")
     # Someone shows the other parts again: a later build that colors the lit one anew leaves that alone.
     api("view", {"ghost": [], "by": "claude"})
     settle()
@@ -399,10 +461,16 @@ def fixed(page, api, load, picture, folder, errors):
             break
     assert (view["highlight"], view["ghost"]) == ({"machine/Gearbox/pin~2": red}, []), view
     api("look", {"refs": ["machine/Gearbox/pin~2"], "density": None})
+
+    # A surface stops no check, and is named as the one that was not checked.
+    skin = sound.replace("plate = Pos", "skin = Pos(0, 0, 5) * Face.make_rect(10, 10)\nskin.label = 'skin'\nplate = Pos")
+    machine.write_text(skin.replace("children=pins)]", "children=pins), skin]"), "utf-8")
+    page.locator(".check-row.entry", has_text="Not a closed solid: overlaps with it can be missed, as built or in motion.").wait_for(timeout=240_000)
+    page.locator(".checks-head b", has_text="Passed, 1 part not checked").wait_for(timeout=240_000)
+    assert page.locator(".checks-head.passed").count() == 0, "a surface that is not checked passes"
     page.locator("#dockClose").click()
 
     # A build that is played back lists its own parts, without those that it took out.
-    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
     taken = 0
     for slot in page.locator("#track .slot").all()[:-1]:
         slot.click()

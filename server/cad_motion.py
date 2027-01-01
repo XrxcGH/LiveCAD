@@ -342,9 +342,11 @@ def harmless(build, pair):
 
 
 def collide(build, pair):
-    """[from, to, worst value, volume there] where the two cut into each other, or None."""
+    """[from, to, worst value, volume there] where the two cut into each other, or None; False when a mesh that is not closed hides it."""
     a, b = solid(build, pair.x), solid(build, pair.y)
-    if a.manifold is None or b.manifold is None or harmless(build, pair):
+    if a.manifold is None or b.manifold is None:
+        return False
+    if harmless(build, pair):
         return None
 
     def cut(value, far=FAR):
@@ -399,15 +401,16 @@ def collide(build, pair):
 
 
 def sweep(build, kept, seconds):
-    """{"motion": [...], "left": n}: what collides while each joint goes through its range, the others as built."""
+    """{"motion": [...], "unclosed": {ref}, "left": n}: what collides while each joint goes through its range, the others as
+    built, and the parts that were not looked at, because their mesh is not closed."""
     if not build.joints.all:
-        return {"motion": [], "left": 0}
+        return {"motion": [], "unclosed": set(), "left": 0}
     end = time.monotonic() + seconds
     where = build.data, build.number
     if where not in LAST:
         LAST.clear()
         LAST[where] = [(p, p.key(build)) for p in pairs_of(build, build.joints)]
-    found, left, done = [], 0, 0
+    found, unclosed, left, done = [], set(), 0, 0
     for pair, key in LAST[where]:
         if key not in kept:
             if done and time.monotonic() >= end:
@@ -415,7 +418,9 @@ def sweep(build, kept, seconds):
                 continue
             kept[key] = collide(build, pair)
             done += 1
-        if kept[key]:
+        if kept[key] is False:
+            unclosed |= {ref for ref in (pair.x, pair.y) if solid(build, ref).manifold is None}
+        elif kept[key]:
             low, high, worst, volume = kept[key]
             found.append({"joint": pair.joint, "kind": build.joints.all[pair.joint]["kind"], "a": pair.x, "b": pair.y, "from": low, "to": high, "worst": worst, "volume": volume})
-    return {"motion": sorted(found, key=lambda f: -f["volume"]), "left": left}
+    return {"motion": sorted(found, key=lambda f: -f["volume"]), "unclosed": unclosed, "left": left}
