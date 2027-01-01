@@ -10,6 +10,10 @@ What changed for you in each version.
 - **Screw lengths and inch threads.** `screw_length` of `machining` gives the shortest standard length that holds, and `tapped` and `engagement` take inch sizes such as `#10-32` and `1/4-20`.
 - **Requirements that every build checks.** Claude can write a requirement into the model: a size, a gap to another part, a mass, or a number such as a gear ratio, also with the joints in a position that you name. Every build then says whether it is kept, broken, or not known. The Checks panel lists them first and shows the two parts and the position, and the report says which results were measured and which were written by hand.
 
+### Motion
+
+- `motor()` takes `limit=`, the largest torque where the current is limited, so the speed under load stays right.
+
 ### Fixed
 
 - A finding that is lit no longer puts its old view over a reset by Claude or over another window.

@@ -298,7 +298,7 @@ The server keeps its data in `--data`: every build, the activity, and how the vi
                                    // gets the opposite, turned by the joint's value at that time.
                                    // The moment is about the joint's point, which goes along on a slide
       "drive": [0.5, 1.8],         // of a joint that follows another: the most that it gets from it, N·m or N
-      "torque": [1.67, 1.8], "power": 3.5, "stall": 0.93,   // with a motor: the largest at the joint, in W, and its share of the stall torque
+      "torque": [1.67, 1.8], "power": 3.5, "stall": 0.93,   // with a motor: the largest at the joint, in W, and its share of the stall torque (not of `limit=`)
       "goals": [ { "target": 35, "settled": 0.47, "overshoot": 0.66 } ] } },   // settled: seconds to within 2%, or "never"
     "energy_J": 0.49,
     "contacts": [ { "a": ref, "b": "floor", "force": 20, "t": 1 } ],   // the five hardest
