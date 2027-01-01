@@ -2000,10 +2000,10 @@ def being_made(page, api, load, base, folder, errors):
     slow_answers = """() => { const Real = Worker; window.Worker = class extends Real {
       set onmessage(told) { super.onmessage = event => setTimeout(() => told(event), 6000); } }; }"""
     begin()
+    page.evaluate(slow_answers)  # before the first search, which starts the worker
     save(post)
     done()
     frames()
-    page.evaluate(slow_answers)
     save(post, *pins, base_plate)  # the screws first in the script
     done()
     seen = frames()
@@ -2011,7 +2011,48 @@ def being_made(page, api, load, base, folder, errors):
     shown = {ref: next(i for i, f in enumerate(seen) if ref in f["visible"]) for ref in ("base", "left", "right")}
     assert shown["base"] < min(shown["left"], shown["right"]), f"a screw is there before what it goes into: {shown}"
 
-    # A search that never answers: a ghost stands in, and the part fades in at its place in the end.
+    # A whole set in one save: the search for steps and the one for the order are both under way, and neither goes
+    # without its answer: the made parts start from their outlines, and everything goes on in the order of assembly.
+    holes = " - ".join(f"Pos({x}, {y}, 0) * Cylinder(2, 6)" for x in (-30, 30) for y in (-20, 20))
+    drilled = f"Box(80, 60, 6) - {holes}"
+    corners = [(x, y) for x in (-30, 30) for y in (-20, 20)]
+    stack = [f"deck = {drilled}\ndeck.label = 'deck'\n", f"lid = Pos(0, 0, 26) * ({drilled})\nlid.label = 'lid'\n"]
+    stack += [f"post{n} = Pos({x}, {y}, 13) * (Cylinder(5, 20) - Cylinder(2, 20))\npost{n}.label = 'post{n}'\n"
+              for n, (x, y) in enumerate(corners)]
+    stack += [f"screw{n} = Pos({x}, {y}, 29) * (Cylinder(3, 3, align=(Align.CENTER, Align.CENTER, Align.MIN))"
+              f" + Pos(0, 0, -6) * Cylinder(2, 12))\nscrew{n}.label, screw{n}.process = 'screw{n}', 'bought'\n"
+              for n, (x, y) in enumerate(corners)]
+    begin()
+    save(post)
+    done()
+    frames()
+    save(post, *reversed(stack))  # the screws first in the script
+    done()
+    seen = frames()
+    for ref in ("deck", "lid", "post0"):
+        assert any(item[0] == ref and item[1] for f in seen for item in f["items"]), f"{ref} is not made from its steps"
+    shown = {ref: next(i for i, f in enumerate(seen) if ref in f["visible"])
+             for ref in ["deck", "lid", *(f"{k}{n}" for k in ("post", "screw") for n in range(4))]}
+    assert shown["deck"] <= shown["post0"] <= shown["lid"] < min(shown[f"screw{n}"] for n in range(4)), shown
+
+    # Parts that come to their places from below do not drag the floor after them.
+    holes = " - ".join(f"Pos({x}, -60, 0) * Cylinder(2, 6)" for x in (-20, 0, 20))
+    shelf = f"shelf = Pos(0, -60, 0) * Box(60, 20, 6) - {holes}\nshelf.label = 'shelf'\n"
+    pegs = [(f"peg{n} = Pos({x}, -60, -3) * (Cylinder(3, 3, align=(Align.CENTER, Align.CENTER, Align.MAX))"
+             f" + Pos(0, 0, 6) * Cylinder(2, 12))\npeg{n}.label, peg{n}.process = 'peg{n}', 'bought'\n") for n, x in enumerate((-20, 0, 20))]
+    begin()
+    save(shelf)
+    done()
+    frames()
+    page.evaluate("() => { window.floors = []; (function note() { floors.push(app.viewer.floor()); requestAnimationFrame(note); })(); }")
+    save(shelf, *pegs)
+    done()
+    page.wait_for_timeout(2000)
+    floors = page.evaluate("window.floors")
+    seen = frames()
+    assert any(item[0] == "peg0" for f in seen for item in f["items"]), "the pegs do not come in"
+    assert min(floors) > floors[-1] - 1, f"the floor follows parts on their way: {min(floors):.1f}, rests at {floors[-1]:.1f}"
+
     clip = "clip = Pos(0, -40, 0) * Box(5, 5, 5)\nclip.label, clip.process = 'clip', 'bought'\n"
     page.route("**/static/paths.js", lambda route: route.fulfill(content_type="text/javascript", body=""))
     begin()
@@ -2480,11 +2521,11 @@ post.label = "post"
 show(Compound(label="rig", children=[{}]))
 """
 # A video with a camera that stands still: how much each frame differs from the one before, and when builds come.
-STEPS = """async () => {
+STEPS = """async name => {
   const [{ layOut, makeStudio, disposeStudio, drawFrame }, { createReplay }, { loadHistory }] = await Promise.all(
     ['/static/film.js', '/static/replay.js', '/static/playback.js'].map(m => import(m)));
   const history = await loadHistory();
-  const from = history.builds.find(b => b.path.endsWith('under.py') && b.summary.parts).id;
+  const from = history.builds.find(b => b.path.endsWith(name) && b.summary.parts).id;
   const options = { from, seconds: 9, camera: 'still', captions: false, specs: false, background: 'light' };
   const timeline = await layOut(history, options), studio = makeStudio('light');
   const replay = createReplay(studio.viewer, timeline, 2, true), size = [480, 270], steps = [], floor = [];
@@ -2516,13 +2557,18 @@ STEPS = """async () => {
 
 def filmed_shading(page, api, folder):
     """In a video the floor moves softly, and a part that only got another place in the tree stays."""
-    under = folder / "under.py"
+    # A post that is made from its steps, and a bought one, which comes up to its place from below.
+    for name, extra in ("under.py", ""), ("carried.py", "post.process = 'bought'\n"):
+        filmed_floor(page, api, folder / name, UNDER.replace("show(", extra + "show("))
+
+
+def filmed_floor(page, api, under, source):
     for children in "plate", "plate, post", 'plate, Compound(label="drive", children=[post])':
         old = page.evaluate("app.state.build.shown")
-        under.write_text(UNDER.replace("{}", children), "utf-8")
+        under.write_text(source.replace("{}", children), "utf-8")
         assert api("open", {"path": str(under), "wait": 240})["build"]["status"] == "ok"
         wait_until(page, f"app.viewer.model?.id > {old} && app.viewer.model.id === app.state.build.shown", 120)
-    seen = page.evaluate(STEPS)
+    seen = page.evaluate(STEPS, under.name)
     steps, floor, starts = seen["steps"], seen["floor"], seen["starts"]
     assert len(starts) >= 3, f"the video lacks builds: {starts}"
     second, third = (round(s * 15) for s in starts[1:3])

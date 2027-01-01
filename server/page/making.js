@@ -244,7 +244,10 @@ function scene(me, item, s, whole, still) {
       const k = Math.max(0, Math.min(1, (s - whole + long) / long));
       // one without a free way only fades in, at its place, from the ghost that may have stood there
       const opacity = item.fit.paths[part.ref]?.legs.length ? 1 : away(item) ? Math.max(k, 0.14) : k;
-      if (!item.states || s > whole - long) add(part, part.mesh, gliding(part, item.fit, k), false, opacity);
+      if (!item.states || s > whole - long) {
+        add(part, part.mesh, gliding(part, item.fit, k), false, opacity);
+        shown.at(-1).box = part.worldBox.clone(); // the floor and the view count it where it comes to rest
+      }
     }
     // A copy that waits for the end of its part does not go away again.
     if (!before && away(item) && !shown.some(i => i.part === part)) shown.push(ghost(part));

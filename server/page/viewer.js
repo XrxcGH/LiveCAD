@@ -168,8 +168,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     const box = new THREE.Box3();
     // A part that glides in or out does not drag the floor with it: it counts where it comes to rest.
     for (const part of v.model.parts) {
-      const glide = part.visible && v.effects?.get(part.ref)?.offset;
-      if (part.visible) box.union(glide ? part.worldBox.clone().translate(glide.clone().negate()) : part.worldBox);
+      if (part.visible) box.union(part.glide ? part.worldBox.clone().translate(part.glide.clone().negate()) : part.worldBox);
     }
     for (const item of staged?.items ?? []) box.union(item.box);
     ground.update(box, v.ease);
@@ -460,7 +459,8 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     if (move) shift.add(vec(move.position));
     const glide = v.effects?.get(part.ref)?.offset;
     // its way is found in the axes of the part as built: it turns with what the part is on
-    if (glide) shift.add(joint ? glide.clone().applyMatrix3(new THREE.Matrix3().setFromMatrix4(joint)) : glide);
+    part.glide = glide && (joint ? glide.clone().applyMatrix3(new THREE.Matrix3().setFromMatrix4(joint)) : glide);
+    if (glide) shift.add(part.glide);
     const q = new THREE.Quaternion();
     if (move) q.setFromEuler(new THREE.Euler(...move.rotation.map(d => d * DEG), 'XYZ'));
     part.pose.compose(middle.clone().sub(middle.applyQuaternion(q)).add(shift), q, new THREE.Vector3(1, 1, 1));
