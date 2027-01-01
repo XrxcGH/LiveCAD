@@ -14,7 +14,7 @@ What changed for you in each version.
 
 ### Fixed
 
-- A material set in the window runs the strength study again, also after you worked on another model in between. Before, the old result could stay there as passed.
+- After you set another material in the window, an old strength result no longer stands as passed, also when you worked on another model in between. The check says which material it was solved for and asks you to set the new one in the script.
 - The title block of a drawing has taller rows. Before, letters such as g and y touched the line under them.
 - The parts list of an assembly drawing writes out a long material when the names leave room for it.
 

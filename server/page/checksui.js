@@ -116,19 +116,20 @@ let lit = null, redraw = null, unfolded = false;
 // Claude can show a part's stress too: that entry counts as lit.
 const isLit = entry => lit?.key === entry.key || !!app.view.stress && entry.refs.includes(app.view.stress) && !!entry.stress;
 
-// Is this key of the view as the finding set it, and not changed by someone since?
-function ours(key) {
-  const { set, build } = lit, now = app.view[key], was = set[key];
-  if (!(key in set)) return false;
-  // After a build the server has dropped what is gone from the view: what is left of ours is still ours.
-  return JSON.stringify(now) === JSON.stringify(was) || app.state.build.shown !== build && !!now && typeof now === 'object'
-    && (Array.isArray(now) ? now.every(x => was.includes(x)) : Object.entries(now).every(([k, v]) => was[k] === v));
-}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// Is the one what a build left of the other? The server drops what is gone from the view.
+const rest = (now, was) => same(now, was) || !!now && typeof now === 'object'
+  && (Array.isArray(now) ? now.every(x => was.includes(x)) : Object.entries(now).every(([k, v]) => was[k] === v));
 
-// What someone has changed stays theirs, also when a later build leaves of it what could be ours.
+// Which keys of the view are as the finding set them? Someone may change one and change it back, so it is theirs for good
+// only when a build comes in between: what that leaves of it could pass for ours.
 function settle() {
-  lit.set = Object.fromEntries(KEYS.filter(ours).map(k => [k, app.view[k]]));
-  lit.build = app.state.build.shown;
+  const { shown } = app.state.build;
+  if (shown !== lit.build) {
+    lit.set = Object.fromEntries(lit.ours.filter(k => rest(app.view[k], lit.set[k])).map(k => [k, app.view[k]]));
+    lit.build = shown;
+  }
+  lit.ours = Object.keys(lit.set).filter(k => same(app.view[k], lit.set[k]));
 }
 
 // Puts back what the finding changed, unless someone has changed it since.
@@ -137,9 +138,10 @@ function release() {
     if (app.view.stress) app.update({ stress: null });
     return;
   }
-  const { before } = lit, back = KEYS.filter(ours);
+  settle();
+  const { before, ours } = lit;
   lit = null;
-  app.update(Object.fromEntries(back.map(k => [k, before[k]])));
+  app.update(Object.fromEntries(ours.map(k => [k, before[k]])));
   app.go(before.camera, null);
 }
 
@@ -164,16 +166,18 @@ function light(entry) {
   const before = lit?.before ?? { ...Object.fromEntries(KEYS.map(k => [k, app.view[k]])), camera: structuredClone(app.viewer.cam) };
   const { parts, set } = lights(entry, before.hidden);
   if (!parts.length) return say('Those parts are not in the model now.');
-  lit = { key: entry.key, before, set, build: app.state.build.shown };
+  lit = { key: entry.key, before, set, ours: KEYS, build: app.state.build.shown };
   app.update({ ...set });
   app.fit(parts);
 }
 
-// The one that is lit has other parts or another color now, as when a material set in the window brings a mass under its limit.
+// The one that is lit has other parts or another color now, as when a material set in the window brings a mass under its limit,
+// or a build added parts around it.
 function relight(entry) {
-  const { parts, set } = lights(entry, lit.before.hidden), was = lit.set.highlight;
-  if (app.viewer.model?.id !== app.state.build.shown || !parts.length || !was || JSON.stringify(set.highlight) === JSON.stringify(was)) return;
-  const changes = Object.fromEntries(['highlight', 'ghost'].filter(k => k in lit.set).map(k => [k, set[k]]));
+  const { parts, set } = lights(entry, lit.before.hidden);
+  const keys = ['highlight', 'ghost'].filter(k => lit.ours.includes(k) && !same(set[k], lit.set[k]));
+  if (app.viewer.model?.id !== app.state.build.shown || !parts.length || !keys.length) return;
+  const changes = Object.fromEntries(keys.map(k => [k, set[k]]));
   Object.assign(lit.set, changes);
   app.update(changes);
 }
