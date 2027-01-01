@@ -988,9 +988,14 @@ result = Box(1, 1, 1)
         deep = self.folder / "deep" / "a" / "b" / "c"
         deep.mkdir(parents=True)
         (deep / "size.py").write_text("SIDE = 2\n")
+        half = self.folder / "half" / "plates"  # and when a package fails halfway, after it took one from such a folder
+        half.mkdir(parents=True)
+        (half / "front.py").write_text("X = 1\n")
+        (half.parent / "__init__.py").write_text("from half.plates.front import X\nraise RuntimeError('half')\n")
         pids = []
         for turn in range(5):
             build = self.open("nested.py", "import os\nfrom build123d import *\nfrom deep.a.b.c.size import SIDE\n"
+                                           "try:\n    import half\nexcept RuntimeError:\n    pass\n"
                                            f"print(os.getpid())\nresult = Box(SIDE, 1, {turn + 1})\n")["build"]
             self.assertEqual(build["status"], "ok", build)
             pids.append(build["log"])
