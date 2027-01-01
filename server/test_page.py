@@ -1690,11 +1690,13 @@ FILMED = """async last => {
   disposeStudio(studio);
   return { seen, kept, came };
 }"""
-# Every frame: what is staged as [ref, flat, as it is in the build], what shows in the model, and the line.
+# Every frame: what is staged as [ref, flat, as it is in the build], what stands there faintly until its turn, what shows
+# in the model, and the line.
 RECORD = """() => { window.seen = []; const look = () => {
   const v = app.viewer, model = v.model;
   if (model) seen.push({ b: model.id, items: (v.staged()?.items ?? []).filter(i => !i.quiet).map(i => [i.part.ref, !!i.flat,
     i.mesh.hash === model.byRef.get(i.part.ref)?.mesh.hash && i.matrix.equals(i.matrix.clone().identity())]),
+    ghosts: (v.staged()?.items ?? []).filter(i => i.quiet).map(i => i.part.ref),
     visible: model.parts.filter(p => p.visible).map(p => p.ref), line: app.making, at: performance.now(),
     // what a screen reader is given of the line
     said: [...document.getElementById('nowText').childNodes].filter(n => n.ariaHidden !== 'true').map(n => n.textContent).join('') });
@@ -2047,7 +2049,8 @@ def being_made(page, api, load, base, folder, errors):
              for ref in ["deck", "lid", *(f"{k}{n}" for k in ("post", "screw") for n in range(4))]}
     assert shown["deck"] <= shown["post0"] <= shown["lid"] < min(shown[f"screw{n}"] for n in range(4)), shown
     came = page.evaluate(FILMED, 2)["came"]
-    assert came["deck"] <= came["post0"] <= came["lid"] < min(came[f"screw{n}"] for n in range(4)), f"in a video: {came}"
+    # the screws set out at the moment when the lid is finished
+    assert came["deck"] <= came["post0"] <= came["lid"] <= min(came[f"screw{n}"] for n in range(4)), f"in a video: {came}"
 
     # Parts that come to their places from below do not drag the floor after them.
     holes = " - ".join(f"Pos({x}, -60, 0) * Cylinder(2, 6)" for x in (-20, 0, 20))
@@ -2076,7 +2079,7 @@ def being_made(page, api, load, base, folder, errors):
     save(post, clip)
     done()
     seen = frames()
-    ghost = next(f["at"] for f in seen if any(item[0] == "clip" for item in f["items"]))
+    ghost = next(f["at"] for f in seen if "clip" in f["ghosts"])
     came = next(f["at"] for f in seen if "clip" in f["visible"])
     assert ghost - seen[0]["at"] < 6000, f"nothing stands for a part for {ghost - seen[0]['at']:.0f} ms"
     assert came - seen[0]["at"] < 32_000, f"a part waits {came - seen[0]['at']:.0f} ms for its way"
