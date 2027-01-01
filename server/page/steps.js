@@ -34,19 +34,26 @@ export async function tracksOf(parts, steps) {
   }));
 }
 
-const faceKey = f => `${f.type} ${f.area.toFixed(2)} ${f.center.map(c => c.toFixed(2))}`;
+// `at`: a matrix that takes the face to where the ones it is compared with are.
+function faceKey(f, at) {
+  const center = at ? new THREE.Vector3(...f.center).applyMatrix4(at).toArray() : f.center;
+  return `${f.type} ${f.area.toFixed(2)} ${center.map(c => Math.round(c * 100))}`; // -0 reads as 0
+}
 // The numbers (from 0) of the faces of a mesh that another one does not have.
-export function newFacesOf(mesh, old) {
-  const had = new Set(old.faces.map(faceKey));
-  return mesh.faces.flatMap((f, i) => had.has(faceKey(f)) ? [] : [i]);
+export function newFacesOf(mesh, old, at) {
+  const had = new Set(old.faces.map(f => faceKey(f)));
+  return mesh.faces.flatMap((f, i) => had.has(faceKey(f, at)) ? [] : [i]);
 }
 // The same shape, whether or not it is written the same: a state of a part, or a kept part that was made again, has
 // another hash.
-export const sameShape = (a, b) => a.hash === b.hash || a.faces.length === b.faces.length && !newFacesOf(a, b).length;
+export const sameShape = (a, b, at) => !at && a.hash === b.hash || a.faces.length === b.faces.length && !newFacesOf(a, b, at).length;
 
 // A changed part starts from what was there, when that is one of its states; null when it is not.
-export function statesSince(states, mesh) {
-  const from = mesh ? states.findIndex(s => sameShape(s.mesh, mesh)) : 0;
+export function statesSince(states, part, old) {
+  // A state stands where its matrix puts it, so the two are compared where they are in the model. The outline that a
+  // blank grows out of is its own mesh pressed flat: no part was ever that.
+  const back = old && old.world.clone().invert().multiply(part.world);
+  const from = old ? states.findIndex(s => !s.flat && sameShape(s.mesh, old.mesh, back.clone().multiply(s.matrix))) : 0;
   return from < 0 ? null : states.slice(from);
 }
 

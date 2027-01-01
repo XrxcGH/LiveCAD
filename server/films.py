@@ -65,13 +65,14 @@ class Films:
         """What the window is to show being made in build `number_`: {ref: mesh} of its new and changed parts, and of
         those that the build before it owes. Call with the lock held."""
         before = self.tracing or {"parts": {}, "ready": []}
-        refs = {r for r, m in before["parts"].items() if m not in before["ready"]}
+        # All that were told of so far: a part that was kept and read again has another mesh, which needs steps too.
+        refs = set(before["parts"])
         refs.update(self.parts if change is None else change["added"] + change["changed"])
         wanted = {r: p["mesh"] for r, p in self.parts.items()
                   if r in refs and p.get("process") not in ("bought", "wire") and "wire" not in p}
         if not path.lower().endswith(".py"):
             wanted = {}
-        ready = sorted({m for m in wanted.values() if (self.data / "mesh" / f"{m}.steps").exists()})
+        ready = sorted({m for m in wanted.values() if m in before["ready"] or (self.data / "mesh" / f"{m}.steps").exists()})
         self.tracing = {"build": number_, "parts": wanted, "ready": ready, "running": False}
 
     def trace(self, worker, number_):

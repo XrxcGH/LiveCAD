@@ -1382,6 +1382,17 @@ def being_made(page, api, load, base, folder, errors):
     page.wait_for_timeout(700)
     assert page.evaluate("app.viewer.cam.height") > height * 0.8, "the camera stays close when there is nothing to make"
 
+    save(plate, block, post)
+    done()
+    # A view without a fit, aimed during a close view, starts from where the view was before.
+    save(plate, block, post, tip, wait=False)
+    wait_until(page, f"app.viewer.cam.height < {height / 2}", 60)
+    api("view", {"goto": {"view": "front"}, "by": "claude"})
+    done()
+    page.wait_for_timeout(700)
+    assert page.evaluate("app.viewer.cam.height") > height * 0.8, "a view aimed during a making stays close up"
+    begin()  # aimed: this page leaves the camera there from now on
+
     # Hidden during its making, a part leaves the stage at once.
     restart()
     api("view", {"hidden": ["plate", "block"]})
@@ -1436,7 +1447,8 @@ def being_made(page, api, load, base, folder, errors):
     popped = []
     for ref in (f"m{i}" for i in range(40)):
         shown = next(k for k, f in enumerate(seen) if ref in f["visible"])
-        if not any(k < shown for k in staged_at(seen, ref)):
+        # every one of these has steps: it shows as an outline first
+        if not any(item[0] == ref and item[1] for f in seen[:shown] for item in f["items"]):
             popped.append(ref)
     assert not popped, f"parts appear finished out of nowhere: {popped}"
 
@@ -1643,6 +1655,120 @@ def spaced(page, api, load, model):
     assert not faults, "\n".join(faults)
 
 
+# Six kept parts as a designer makes them, none of them a plain prism, one more with each save.
+RHYTHM = """
+from build123d import *
+import gears
+from keep import kept
+
+@kept
+def pinion():
+    body = gears.spur(2, 16, 12) + Pos(0, 0, 12) * Cylinder(14, 10, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    body -= Cylinder(5, 60)
+    return body - Pos(0, 0, 17) * Rot(0, 90, 0) * Cylinder(2.5, 40)
+
+@kept
+def wheel():
+    body = gears.spur(2, 40, 12, bore=10, keyway=(3, 1.4))
+    return body - Pos(0, 0, 12) * Cylinder(25, 8)
+
+@kept
+def shaft():
+    body = Cylinder(10, 120) + Pos(0, 0, 65) * Cylinder(7, 10)
+    for z in (-40, 20):
+        body -= Pos(0, 0, z) * (Cylinder(11, 2) - Cylinder(8.5, 2))
+    return body - Pos(10, 0, -10) * Box(5, 5, 30) - Pos(7, 0, 65) * Box(3, 3, 8)
+
+@kept
+def second():
+    body = gears.spur(2, 20, 16, bore=10) + Pos(0, 0, 16) * Cylinder(16, 6, align=(Align.CENTER, Align.CENTER, Align.MIN))
+    return body - Pos(0, 0, 19) * Cylinder(5, 10)
+
+@kept
+def output():
+    body = Cylinder(12, 90) - Pos(0, 0, 45) * Cylinder(4, 40) - Pos(12, 0, 0) * Box(6, 6, 40)
+    return chamfer(body.edges().filter_by(GeomType.CIRCLE).group_by(Axis.Z)[0], 1)
+
+@kept
+def fourth():
+    body = gears.spur(2, 30, 14, bore=24)
+    return body - Pos(0, 0, 14) * (Cylinder(24, 8) - Cylinder(16, 8))
+"""
+SIX = ("pinion", "wheel", "shaft", "second", "output", "fourth")
+
+
+def rhythm(page, api, load, base, folder, errors):
+    """A designer who saves again at once: every part is still made, also the kept ones. Then two faults of the making."""
+    model = folder / "six.py"
+    page.context.add_cookies([{"name": "cad-making", "value": "on", "url": base}])
+
+    def save(text):
+        model.write_text(text, "utf-8")
+        assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+
+    def done():
+        # the build that was just answered: the page may not have heard of it yet
+        shown = api("state")["build"]["shown"]
+        wait_until(page, f"app.viewer.model?.id === {shown} && !app.state.tracing?.running "
+                         "&& !app.viewer.staged()", 120)
+        page.wait_for_timeout(300)
+
+    base_part = "plate = Box(60, 40, 6)\nplate.label = 'plate'\n"
+    head = "from build123d import *\n" + base_part
+    save(head + "show(plate)\n")
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    wait_until(page, "window.app")
+    done()
+    # What is on the stage in another shape than it ends up: the parts that are seen being made, and the lines.
+    page.evaluate("""() => { window.made = new Set(); window.flat = new Set(); window.lines = new Set();
+      const look = () => {
+        for (const i of app.viewer.staged()?.items ?? []) {
+          if (i.flat) flat.add(i.part.ref);
+          if (i.flat || i.mesh.hash !== i.part.mesh.hash) made.add(i.part.ref);
+        }
+        if (app.making) lines.add(app.making);
+        requestAnimationFrame(look); };
+      look(); }""")
+
+    began = time.monotonic()
+    for count in range(1, len(SIX) + 1):
+        shows = "".join(f"{name}_ = Pos({80 + 90 * i}, 0, 0) * {name}()\n{name}_.label = '{name}'\n"
+                        for i, name in enumerate(SIX[:count]))
+        save(RHYTHM + base_part + shows + f"show(plate, {', '.join(n + '_' for n in SIX[:count])})\n")
+        print(f"rhythm: save {count} answered after {time.monotonic() - began:.1f} s", flush=True)
+        time.sleep(0.5)
+    done()
+    print(f"rhythm: all shown after {time.monotonic() - began:.1f} s", flush=True)
+    # Each has steps. One that only glides in, in its finished shape, does not count.
+    unmade = set(SIX) - set(page.evaluate("[...made]"))
+    assert not unmade, f"parts appear finished out of nowhere when saves come at once: {sorted(unmade)}"
+    # These two begin as an outline. The steps of a spur gear begin with its toothed blank.
+    assert {"shaft", "output"} <= set(page.evaluate("[...flat]")), "a part comes in without its outline"
+
+    # The first hole of a plain plate grows from the blank: the plate never falls back to a flat outline.
+    save(head + "show(plate)\n")
+    done()
+    page.evaluate("flat.clear(); made.clear()")
+    save("from build123d import *\nplate = Box(60, 40, 6) - Cylinder(5, 6)\nplate.label = 'plate'\nshow(plate)\n")
+    wait_until(page, "app.viewer.model?.id === app.state.build.shown", 60)
+    done()
+    assert page.evaluate("made.has('plate')"), f"the first hole of a plate is not made: {page.evaluate('[[...made], [...lines]]')}"
+    assert not page.evaluate("[...flat]"), "a plate that gets its first hole collapses to its outline"
+
+    # A new part stays new when a bought one that comes with it changed.
+    screw = "screw = Pos(0, 60, 0) * Box(4, 4, {})\nscrew.label = 'screw'\nscrew.process = 'bought'\n"
+    save(head + screw.format(12) + "show(plate, screw)\n")
+    done()
+    page.evaluate("lines.clear()")
+    save(head + screw.format(16) + "bracket = Pos(0, 72, 0) * (Box(20, 20, 8) - Cylinder(3, 8))\n"
+         "bracket.label = 'bracket'\nshow(plate, screw, bracket)\n")
+    wait_until(page, "app.viewer.model?.id === app.state.build.shown", 60)
+    done()
+    lines = page.evaluate("[...lines]")
+    assert lines and not any(line.startswith("Changing bracket") for line in lines), f"a new part is called changed: {lines}"
+
+
 def check(ready, model):
     base = f"http://127.0.0.1:{ready['port']}/"
 
@@ -1679,6 +1805,7 @@ def check(ready, model):
             "by_hand": lambda: by_hand(page, api, load, model.parent, errors),
             "made": lambda: made(page, api, load, model.parent, errors),
             "being_made": lambda: being_made(page, api, load, base, model.parent, errors),
+            "rhythm": lambda: rhythm(page, api, load, base, model.parent, errors),
             "stressed": lambda: stressed(page, api, load, model.parent),
             "spaced": lambda: spaced(page, api, load, model),
         }.items():

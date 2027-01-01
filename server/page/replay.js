@@ -32,7 +32,7 @@ async function turnsOf(before, now) {
   for (const part of fresh) {
     if (!turns.has(part.mesh.hash)) {
       const [track] = await tracksOf([part], steps);
-      turns.set(part.mesh.hash, { states: track && statesSince(track.states, before?.byRef.get(part.ref)?.mesh), parts: [], old: [] });
+      turns.set(part.mesh.hash, { states: track && statesSince(track.states, part, before?.byRef.get(part.ref)), parts: [], old: [] });
     }
     const turn = turns.get(part.mesh.hash), was = before?.byRef.get(part.ref);
     turn.parts.push(part);

@@ -11,6 +11,7 @@ import { $, store } from './ui.js';
 import { app } from './store.js';
 
 const BEHIND = 10; // seconds: however much was made, it is all shown this long after its build
+const LATE = 30; // seconds: unless its steps are still being searched, as they are while saves keep coming
 const GLIDE = 0.9, LIT = 1, STILL = 0.3, UNKNOWN = 2.5; // natural lengths of an item, before any rate
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const AS_BUILT = new THREE.Matrix4();
@@ -19,6 +20,8 @@ let queue = null;
 
 export const showingMade = () => store('cad-making') !== 'off';
 export const setShowingMade = on => { store('cad-making', on ? 'on' : 'off'); if (!on) finishMaking(); };
+// Where the view was before it moved in: someone who aims it now starts from there.
+export const movedFrom = () => queue?.moved && !app.personMoved ? queue.saved : null;
 export const heldMaking = () => queue && { parts: queue.items.flatMap(i => [...i.parts, ...i.old.values(), ...i.states ?? []]) };
 
 // Everything shows at once. True when something played. `keep`: what it fetched is about to be used again.
@@ -45,7 +48,7 @@ export function carryMaking() {
   for (const item of me?.items ?? []) {
     const done = item.began === undefined ? item.from ?? 0 : (now - item.began) / 1000 * item.rate;
     for (const part of item.parts) {
-      if (me.held.has(part.ref)) parts.set(part.ref, { old: item.old.get(part.ref) ?? null, mesh: part.mesh.hash, deadline: item.deadline, states: item.states, done });
+      if (me.held.has(part.ref)) parts.set(part.ref, { old: item.old.get(part.ref) ?? null, mesh: part.mesh.hash, deadline: item.deadline, last: item.last, states: item.states ?? undefined, done }); // not found yet: asked again
     }
   }
   const camera = me?.moved && !app.personMoved ? me.saved : null;
@@ -105,25 +108,46 @@ export function startMaking(model, before, change, left) {
   for (const item of items) {
     // A carried part keeps its first deadline, and its progress while its shape is the same.
     item.deadline = Math.min(at + BEHIND * 1000, ...item.parts.flatMap(p => left.parts.get(p.ref)?.deadline ?? []));
+    item.last = Math.min(at + LATE * 1000, ...item.parts.flatMap(p => left.parts.get(p.ref)?.last ?? []));
     const was = left.parts.get(item.lead.ref);
     if (was?.mesh === item.lead.mesh.hash) [item.states, item.from] = [was.states, was.done];
   }
   items.sort((a, b) => a.deadline - b.deadline);
   queue = { build: model.id, items, at: 0, held: new Set(parts.map(p => p.ref)), saved: left.camera ?? app.heading(), moved: !!left.camera, size: 0 };
   // Whatever goes wrong or stops drawing, nothing stays hidden.
-  queue.watchdog = setTimeout(finishMaking, items.at(-1).deadline - at + 2000);
+  queue.watchdog = setTimeout(finishMaking, Math.max(...items.map(i => i.last)) - at + 2000);
   draw(queue, waiting(queue, items));
   queue.next = requestAnimationFrame(step);
   return true;
 }
 
-// One answer for the build, asked again only when a mesh is not in it.
+// One answer for the build, shared, and asked again only when a mesh is not in it.
 function stepsFor(me, mesh) {
-  if (!me.asking || me.answer && !me.answer[mesh]) {
-    me.answer = null;
-    me.asking = api(`steps?b=${me.build}`).then(r => r.json()).then(steps => me.answer = steps);
+  const ask = () => {
+    const asking = me.asking = api(`steps?b=${me.build}`).then(r => r.json());
+    asking.catch(() => { if (me.asking === asking) me.asking = null; }); // the next part asks for itself
+    return asking;
+  };
+  const first = me.asking ?? ask();
+  // An answer that was on its way may be older than this mesh.
+  return first.then(steps => steps[mesh] ? steps : me.asking === first ? ask() : me.asking);
+}
+
+// Is this mesh still to be searched? One set for each word of the server: there can be thousands.
+let told = null, owed = new Set();
+function owes(run, mesh) {
+  if (run !== told) {
+    const ready = new Set(run.ready);
+    [told, owed] = [run, new Set(Object.values(run.parts).filter(m => !ready.has(m)))];
   }
-  return me.asking;
+  return owed.has(mesh);
+}
+
+// Whether the server may still have steps to tell of. A save ends the search and the next build goes on with it: until
+// that one is here, the part waits.
+function searching(me, mesh) {
+  const { build, tracing: run } = app.state;
+  return build.shown !== me.build || run?.build === me.build && (run.running || build.status === 'building') && owes(run, mesh);
 }
 
 // What is to be seen of an item: its states when its steps are there, false while they are being found.
@@ -132,14 +156,14 @@ function prepare(me, item) {
   const part = item.lead, mesh = part.mesh.hash, was = item.old.get(part.ref);
   const none = () => { item.states = null; };
   if (!made(part) || was?.mesh.hash === mesh) return none(), true;
-  const run = app.state.tracing;
-  if (run?.build === me.build && run.running && !run.ready.includes(mesh) && Object.values(run.parts).includes(mesh)) return false;
+  if (searching(me, mesh)) return false;
   // Also a part of an earlier build may have them.
   if (!item.asked) {
     item.asked = true;
     stepsFor(me, mesh).then(steps => tracksOf([part], steps)).then(([track]) => {
-      if (!track) return none();
-      const states = statesSince(track.states, was?.mesh);
+      // An answer from before a save ended the search is not the last word.
+      if (!track) return searching(me, mesh) ? item.asked = false : none();
+      const states = statesSince(track.states, part, was);
       item.states = states && states.length > 1 ? states : null;
     }).catch(none);
   }
@@ -150,7 +174,7 @@ function prepare(me, item) {
 function natural(item, still) {
   if (item.states) return secondsOf(item.states, still) + STILL;
   if (item.states === undefined && made(item.lead)) return UNKNOWN;
-  return still ? STILL : item.old.size ? LIT : GLIDE;
+  return still ? STILL : item.old.has(item.lead.ref) ? LIT : GLIDE;
 }
 
 // Where a new part glides in from, k of the way there: along the way it is put in.
@@ -212,7 +236,7 @@ function look(me, box) {
 
 // What the line says of an item, and of how many more are made at the same time.
 function tell(item, more = 0, phase = '') {
-  const verb = item.old.size ? 'Changing' : made(item.lead) ? 'Making' : 'Adding';
+  const verb = item.old.has(item.lead.ref) ? 'Changing' : made(item.lead) ? 'Making' : 'Adding';
   say(`${verb} ${item.lead.info.label}${more ? ` and ${more} more` : ''}`, more ? '' : phase);
 }
 
@@ -242,17 +266,24 @@ function step(now) {
   try {
     const still = reduced.matches, { viewer } = app;
     if (viewer.model?.id !== me.build) return finishMaking();
+    // Ahead of their turns, so that none waits for its meshes. What is still searched for gets time to be played.
+    for (const item of me.items.slice(me.at)) if (!prepare(me, item)) item.deadline = Math.max(item.deadline, Math.min(item.last, now + 3000));
     // A safety only: what is past its time shows at once.
-    for (; me.items[me.at]?.deadline < now; me.at++, me.size = 0) me.held = without(me.held, me.items[me.at].parts);
+    // One that has not had its turn yet is not skipped: it still plays, as fast as it takes.
+    const over = item => item && (item.began === undefined ? item.last : item.deadline) < now;
+    for (; over(me.items[me.at]); me.at++, me.size = 0) me.held = without(me.held, me.items[me.at].parts);
     const rest = me.items.slice(me.at);
     if (!rest.length) return finishMaking();
     me.next = requestAnimationFrame(step);
-    for (const item of rest) prepare(me, item); // ahead of their turns, so that none waits for its meshes
     if (!me.size) {
-      if (!prepare(me, rest[0])) {
+      const next = rest.findIndex(item => prepare(me, item));
+      if (next < 0) {
         tell(rest[0]);
         return draw(me, waiting(me, rest));
       }
+      // One whose steps are there does not wait behind one that is still searched.
+      rest.unshift(...rest.splice(next, 1));
+      me.items.splice(me.at, rest.length, ...rest);
       me.size = begin(me, rest, now, still);
     }
     const batch = rest.slice(0, me.size), shown = [], lit = [];

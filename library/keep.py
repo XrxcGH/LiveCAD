@@ -45,7 +45,7 @@ from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape
 
 MEMORY_LIMIT = 3000
 DISK_LIMIT = 2_000_000_000
-MAGIC = b"livecad-kept-2\n"
+MAGIC = b"livecad-kept-3\n"
 
 LIBRARY = os.path.normcase(os.path.dirname(os.path.abspath(__file__))) + os.sep
 INSTALLED = tuple(os.path.normcase(os.path.abspath(p)) + os.sep for p in {sys.prefix, sys.base_prefix})
@@ -466,8 +466,20 @@ def decode(tree, shapes):
 
 # ---------- memory and disk ----------
 
-def store(key, tree, shapes):
-    _memory[key] = [tree, shapes, time.time()]
+def noting():
+    """(noted, remember) of server/cad_steps.py while a build notes how its parts are made: what is not made again
+    then still shows how it was made."""
+    return sys.__dict__.get("_live_cad_history")
+
+
+def recall(shapes, history):
+    if hook := noting():
+        for shape, states in zip(shapes, history):
+            hook[1](shape, states)
+
+
+def store(key, tree, shapes, history):
+    _memory[key] = [tree, shapes, time.time(), history]
     while len(_memory) > MEMORY_LIMIT:
         _memory.popitem(last=False)
     for i, shape in enumerate(shapes):  # so that passing it to a kept function need not read it byte by byte
@@ -494,16 +506,16 @@ def touch(key):
             os.utime(path_of(key))
 
 
-def save(key, tree, shapes):
+def save(key, tree, shapes, history):
     if not folder():
         return
     # one compound holds all shapes, so that what they share is written once and stays shared
     builder, together, out = BRep_Builder(), TopoDS_Compound(), io.BytesIO()
     builder.MakeCompound(together)
-    for shape in shapes:
+    for shape in (*shapes, *(state for states in history for state in states)):
         builder.Add(together, shape)
     BinTools.Write_s(together, out)
-    text = json.dumps(tree).encode()
+    text = json.dumps([tree, [len(states) for states in history]]).encode()
     data = b"%d\n" % len(text) + text + out.getvalue()
     os.makedirs(folder(), exist_ok=True)
     temporary = f"{path_of(key)}.{os.getpid()}.tmp"
@@ -544,9 +556,13 @@ def load(key):
         while each.More():
             shapes.append(downcast(each.Value()))
             each.Next()
-        tree = json.loads(rest[:int(length)])
+        tree, counts = json.loads(rest[:int(length)])
+        first = len(shapes) - sum(counts)
+        shapes, states = shapes[:first], iter(shapes[first:])
+        history = [[next(states) for _ in range(count)] for count in counts]
         result = decode(tree, shapes)
-        store(key, tree, shapes)
+        store(key, tree, shapes, history)
+        recall(shapes, history)
         touch(key)
         return (result,)
     except Exception:  # missing, damaged or foreign: build it anew
@@ -589,6 +605,7 @@ def kept(function):
             if time.time() - entry[2] > 3600:
                 entry[2] = time.time()
                 touch(key)
+            recall(entry[1], entry[3])
             return decode(entry[0], entry[1])
         found = load(key)
         if found:
@@ -600,9 +617,11 @@ def kept(function):
         except Exception as error:
             tell(function, described(error))
             return result
-        store(key, tree, shapes)
+        hook = noting()
+        history = [hook[0](shape) for shape in shapes] if hook else []
+        store(key, tree, shapes, history)
         try:
-            save(key, tree, shapes)
+            save(key, tree, shapes, history)
         except Exception as error:
             tell(function, f"on disk, its result ({type(error).__name__}: {error})")
         return copy
