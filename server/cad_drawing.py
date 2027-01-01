@@ -27,7 +27,7 @@ from OCP.TopAbs import TopAbs_ShapeEnum as Kind
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf
 
-from cad_gaps import entry_for, number
+from cad_gaps import entry_for, number, seated
 from cad_flat import _tube, _unfold
 from cad_making import Part
 from cad_mesh import bounds, keys, placement, submap
@@ -2980,7 +2980,8 @@ def sheets(parts, options=None):
     for part in parts:
         shape, start = _solids(part["shape"]), len(made)
         given, hit, met, overall = part.get("drawing") or {}, set(), {}, False
-        part = {**part, "drawing": {**given, "_hit": hit, "_met": met}}
+        round_ = [2 * r for f in shape.faces().filter_by(b.GeomType.CYLINDER) if (r := f.radius)] if given.get("fits") else []
+        part = {**part, "drawing": {**given, "fits": seated(given.get("fits") or [], round_), "_hit": hit, "_met": met}}
         try:
             made += _one(part, shape, options)
         except Exception as error:  # a made part is never refused: it gets its overall sizes

@@ -90,6 +90,15 @@ class Print(unittest.TestCase):
         self.assertEqual(("120 F8" in texts(sheets), sheets[0]["left"]), (True, []))
 
 
+    def test_a_plain_hole_of_the_same_size_is_not_the_seat(self):
+        from machining import bore
+
+        cuts = b.Pos(-15, 0, 0) * bore(22, 7, "slide"), b.Pos(15, 0, 0) * b.Cylinder(11, 60)
+        sheets, said = drawn(block(*cuts), {"fits": [{"diameter": 22, "text": "H7"}]})
+        self.assertEqual(texts(sheets).count("22 H7"), 1)
+        self.assertEqual([name for name, _ in said if name == "fit"], [])
+
+
 class Thread(unittest.TestCase):
     def test_the_size(self):
         [(name, text)] = thread("M6 - 6H", 4.2)

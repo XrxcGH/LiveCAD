@@ -249,7 +249,7 @@ What is ordered and not drawn, such as sheets, wire, connectors, glue, or tape, 
 | --- | --- |
 | `tolerance` | General tolerance, such as `"±0.1 mm unless stated"`. |
 | `finish` | Surface finish, such as `"Ra 1.6"`. |
-| `fits` | `[ { "diameter": 22, "text": "H7" } ]`: added to every hole or shaft of that diameter. |
+| `fits` | `[ { "diameter": 22, "text": "H7" } ]`: added to every hole or shaft of that diameter, and where `bore()` of `machining` cut a seat for it, only there. |
 | `threads` | `[ { "diameter": 8.5, "text": "M10×1.5 - 6H" } ]`: a hole of that diameter is tapped. With `"depth": 8`, the screw check counts no more than that many mm of thread from the end where the screw goes in. The fit check takes an overlap no deeper than a thread as meant where the hole, or what is in it, has that diameter. Screws and nuts of `bd_warehouse` name their thread by themselves, and retaining rings their groove; a bought part with a modeled thread there needs no name. |
 | `datum` | `[x, y, z]`: where the sizes start, in the part's own coordinates. |
 | `notes` | `[text]`. |

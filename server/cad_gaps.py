@@ -28,6 +28,23 @@ def holds(band, d):
     return bool(band) and band[0] - ROUND <= d <= band[1] + ROUND
 
 
+def seated(fits, diameters):
+    """The fit entries, each one that a hole is modeled for held to it: bore() of library/machining.py cuts at the middle of
+    the tolerance, and then a plain hole of the nominal diameter is another one."""
+    out = []
+    for entry in fits:
+        try:
+            band = limits(entry["text"], float(entry["diameter"]))
+        except (KeyError, TypeError, ValueError):
+            band = None
+        middle = band and sum(band) / 2
+        # a class that has the nominal size in the middle says nothing about which hole is meant
+        if middle and abs(middle - float(entry["diameter"])) > 0.003 and any(abs(d - middle) < 0.002 for d in diameters):
+            entry = {**entry, "only": middle}
+        out.append(entry)
+    return out
+
+
 def entry_for(entries, d):
     """The number of the designer's entry that stands on a diameter, or None: one whose limits hold it, then the nearest."""
     best = None
@@ -35,6 +52,8 @@ def entry_for(entries, d):
         try:
             given = float(entry["diameter"])
         except (KeyError, TypeError, ValueError):  # the script can write anything there
+            continue
+        if isinstance(entry.get("only"), float) and abs(d - entry["only"]) >= 0.002:
             continue
         inside = holds(limits(entry.get("text"), given), d)
         if inside or abs(given - d) < 0.05:
