@@ -47,7 +47,7 @@ const PANE = {
 const tools: Record<string, any> = {} // what the plugin registered, by name
 
 // Stands for the engine and the server. Answers the requests the plugin sent.
-async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', exported = EXPORTED as any, clock = {} as any, ran = () => {}, report = {} as any, saved = { at: 1 }, stopped = new Promise<void>(() => {}) } = {}) {
+async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', exported = EXPORTED as any, clock = {} as any, ran = () => {}, report = {} as any, saved = { at: 1 }, quiet = undefined as string | undefined, stopped = new Promise<void>(() => {}) } = {}) {
   const sent: { path: string; port: number; token: string; body: any }[] = []
   Object.assign(clock, { advance: mock.clock(on).advance })
   on('command.register', () => ({ value: { command: 'cad' } }))
@@ -55,7 +55,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
   on('tool.call', { tool: 'Edit' }, () => ({ result: 'edited' }))
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, (_: unknown, e: any) => (ran(), e.command.startsWith('false') ? { isError: true, result: 'exit 1', text: 'exit 1' } : { result: 'ran' }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
-  on('env.get', () => ({ value: '/root' }))
+  on('env.get', (_: unknown, e: any) => ({ value: e.name === 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC' ? quiet : '/root' }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   const said = new Set()
   on('fs.exists', (_: unknown, e: any) => ({ value: !missing || !e.path.endsWith(missing) }))
@@ -774,10 +774,10 @@ const release = (tag_name: string, more: object = {}) => JSON.stringify({ tag_na
 
 // Stands for GitHub, the store, and the host's commands. `run` answers a command's exit code and error text.
 function hosting(on: any, { running = '0.6.0', answer = release('v0.7.0') as string | null, status = 200, installed = '', run = (_argv: string[]) => ({ exitCode: 0, stderr: '' }), store = {} as object } = {}) {
-  const asked: any[] = [], ran: string[] = []
+  const asked: any[] = [], ran: string[] = [], host = { asked, ran, running }
   let root = '' // of the plugin under test, known once it reads its manifest
   mock.store(on, store as any)
-  on('fs.read', (_: unknown, e: any) => ((root = e.path.replace(/.\.claude-plugin.plugin\.json$/, '')), { value: JSON.stringify({ version: running }) }))
+  on('fs.read', (_: unknown, e: any) => ((root = e.path.replace(/.\.claude-plugin.plugin\.json$/, '')), { value: JSON.stringify({ version: host.running }) }))
   on('http.fetch', { url: 'https://api.github.com/repos/XrxcGH/LiveCAD/releases/latest' }, (_: unknown, e: any) => {
     asked.push(e)
     if (answer === null) throw new Error('offline')
@@ -790,13 +790,13 @@ function hosting(on: any, { running = '0.6.0', answer = release('v0.7.0') as str
     ran.push(command)
     return { value: { stdout: '', ...run(e.argv) } }
   })
-  return { asked, ran }
+  return host
 }
 
 // The panel after the check had its turn.
 async function panel($: any, on: any, options: object = {}) {
-  const clock: any = {}
-  await begin($, on, { clock })
+  const { clock = {} } = options as any
+  await begin($, on, { ...options, clock })
   await clock.advance(1)
   return $.ui.mount({ ...PANE, surface: 'desktop' })
 }
@@ -865,6 +865,22 @@ test('with the option off no request is made and nothing is said', { options: { 
   const ui = await panel($, on)
   expect(asked).toEqual([])
   expect(await out(ui)).toBeUndefined()
+})
+
+test('the line is gone once the session goes on with the new version', async ($, on) => {
+  const host = hosting(on), clock: any = {}
+  const ui = await panel($, on, { clock })
+  expect(await out(ui)).toBeDefined()
+  host.running = '0.7.0'
+  await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
+  await clock.advance(1)
+  expect(await out(ui)).toBeUndefined()
+})
+
+test('no request when Claude is told to make none that it does not need', async ($, on) => {
+  const { asked } = hosting(on)
+  await panel($, on, { quiet: '1' })
+  expect(asked).toEqual([])
 })
 
 test('a dismissed version stays dismissed, and the next one is said', async ($, on) => {

@@ -49,6 +49,8 @@ async function isUpdatable($: EngineInterface): Promise<boolean> {
 }
 
 export async function lookForUpdate($: EngineInterface) {
+  await update($, notice, () => null) // what a session from before an update still held
+  if (await $.env.get('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC')) return
   const { version } = JSON.parse(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))
   const latest = await latestRelease($)
   if (!latest || !isNewer(latest, version) || latest === (await $.store.get('dismissed'))) return
