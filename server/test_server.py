@@ -1487,6 +1487,13 @@ class Units(unittest.TestCase):
         with self.assertRaisesRegex(Bad, "changed while the report was made"):
             self.reported(pictured)
 
+    def test_a_report_while_checks_run_does_not_say_that_there_are_none(self):
+        with self.app.cond:
+            self.app.checks = {"build": 1, "running": True}
+        answer = self.reported(lambda folder, name: [])
+        self.assertTrue(answer["checking"])
+        self.assertNotIn("checks of this build", answer["missing"])
+
     def test_troubles_counts_mass_limits_that_are_over(self):
         app = self.app
         app.checks = {"overlaps": [], "loose": [], "motion": [], "making": [], "strength": [], "unclosed": ["M/Skin~2"],

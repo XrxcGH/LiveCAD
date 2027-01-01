@@ -775,9 +775,10 @@ export const register: Register = on => {
     if (older) return { deny: `${older}Fix the build first, so that the report describes the model as it is.` }
     await keep($, key, await call($, key, 'check', { wait: 240 })) // starts the server that the next line needs
     await flush($, key)
-    const { path, pages, missing, undrawn = [], film } = await call<{ path: string; pages: number; missing: string[]; undrawn?: string[]; film?: string | null }>($, key, 'report', { ...words, path: absolute(String(words.path)), by: 'claude' })
+    const { path, pages, missing, undrawn = [], film, checking } = await call<{ path: string; pages: number; missing: string[]; undrawn?: string[]; film?: string | null; checking?: boolean }>($, key, 'report', { ...words, path: absolute(String(words.path)), by: 'claude' })
     const unfilmed = !film ? '' : film === 'still running' ? ' The film is still being made, so it is not in it.' : ` The film failed: ${film}.`
-    return { result: `Saved ${path}, ${pages} pages.${missing.length ? ` Not in it, because there are none: ${missing.join(', ')}.` : ''}${undrawn.length ? ` Drawings: ${undrawn.join('; ')}.` : ''}${unfilmed}` }
+    const unchecked = checking ? ' The checks still run, so their results are not in it.' : ''
+    return { result: `Saved ${path}, ${pages} pages.${missing.length ? ` Not in it, because there are none: ${missing.join(', ')}.` : ''}${undrawn.length ? ` Drawings: ${undrawn.join('; ')}.` : ''}${unfilmed}${unchecked}` }
   }).catch(refuse)
 
   on('tool.run', { tool: 'mcp__live-cad__look' }, async ($, e) => {

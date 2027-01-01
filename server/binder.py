@@ -372,9 +372,9 @@ class Binder:
             self.touch()
         lost = [what for what, there in (("requirements", facts["requirements"]), ("documents", notes["document"]),
                                          ("decisions", notes["decision"]), ("pictures", facts["pictures"]),
-                                         ("checks of this build", facts["checks"]), ("requests", told["requests"])) if not there]
+                                         ("checks of this build", facts["checks"] or facts["checking"]), ("requests", told["requests"])) if not there]
         return {"path": path, "pages": answer["pages"], "missing": lost, "undrawn": undrawn,
-                "film": film}
+                "film": film, "checking": facts["checking"]}
 
 
 def check_report(body):

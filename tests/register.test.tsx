@@ -588,6 +588,8 @@ test('a report says when its film failed or is not done', async ($, on) => {
   expect(await report(null)).toBe('Saved /work/r.pdf, 3 pages.')
   expect(await report('still running')).toContain('The film is still being made, so it is not in it.')
   expect(await report('the page was closed')).toContain('The film failed: the page was closed.')
+  Object.assign(exported, { checking: true })
+  expect(await report(null)).toContain('The checks still run, so their results are not in it.')
 })
 
 test('a measurement is a few short lines, without the mesh', async ($, on) => {
