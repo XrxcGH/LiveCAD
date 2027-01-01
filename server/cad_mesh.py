@@ -223,13 +223,18 @@ def vertices(data, name):
     return np.concatenate([floats[:faces], floats[faces + normals:]]).reshape(-1, 3)
 
 
-def mesh_of(shape, data):
-    """The hash of a shape without place, meshing it only if no build has before. None if empty."""
+def hashed(shape):
+    """(the name of its mesh, its shape file, that without what differs between equal shapes) of a shape without place."""
     text = io.BytesIO()
     BRepTools.Write_s(shape, text, False, False, TopTools_FormatVersion.TopTools_FormatVersion_VERSION_1)
     # The seven flags of each sub-shape record what was done to it, not what it is.
     stable = re.sub(rb"(?m)^[01]{7}\r?$", b"", text.getvalue())
-    name = hashlib.sha256(stable).hexdigest()[:32]
+    return hashlib.sha256(stable).hexdigest()[:32], text.getvalue(), stable
+
+
+def mesh_of(shape, data):
+    """The hash of a shape without place, meshing it only if no build has before. None if empty."""
+    name, text, stable = hashed(shape)
     path = os.path.join(data, "mesh", name)
     if os.path.exists(path):
         try:
@@ -248,7 +253,7 @@ def mesh_of(shape, data):
     if box is None:
         return None
     deflection = min(max(0.001 * math.dist(*box), 0.01), 0.5)
-    write(path + ".brep", text.getvalue())
+    write(path + ".brep", text)
     positions, normals, indices, lines, faces, edges = mesh_part(shape, deflection)
     solids = [properties(s, BRepGProp.VolumeProperties_s) for s in keys(submap(shape, Kind.TopAbs_SOLID))]
     solids = [{"volume": v, "center": c} for v, c in solids]

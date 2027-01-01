@@ -78,6 +78,7 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
   "notes": [ { "id": 3, "ref": "bracket/post#face2", "point": [x,y,z], "text": "too thin", "by": "person", "done": false } ],
   "film": null,                    // or { "id", "path", "done": 0.4, "error": null } while one is made and until the next
   "simulation": null,              // or the last one, see Simulation
+  "steps": null,                   // or { "build": 6, "running": true, "made": 0, "left": 0, "error": null }, see Steps
   "activity": [                    // what happened, oldest first, the last 200
     { "id": 12, "time": 1790000000.0, "kind": "build", "by": "server", "text": "Changed Post", "detail": "Changed: BRK-102 Post\nVolume: -120 mm³", "refs": ["bracket/post"], "ok": true, "build": 7 } ]
 }
@@ -122,6 +123,8 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `POST /api/record` | `{ "entries": [...] }` | Adds to the project record, see Report. |
 | `POST /api/report` | See Report | Writes the project report, answers `{ "path", "pages", "missing": [...], "undrawn": [...] }`: sections with nothing to say, and what the drawings lack. |
 | `GET /api/model.json?b=6` | | The build's parts, see Build files. 404 when it is gone. |
+| `POST /api/steps` | `{}` | Starts the job that finds how the parts of the shown build were made, and answers the state at once, see Steps. 400 without a build of a script, 409 while one runs. |
+| `GET /api/steps?b=6` | | `{ MESH: [ { "mesh", "matrix" } ] }` for the parts of build 6 that have steps, see Steps. 404 when the build is gone. |
 | `GET /api/field?key=KEY` | | A stress result, see Checks. |
 | `GET /api/mesh/HASH` | | One mesh, see Build files. It never changes. |
 
@@ -426,6 +429,12 @@ A mesh is a little-endian block: a uint32 with the length of the JSON, the JSON 
 Everything in the state, in requests, and in the answer of Measuring is in place, not in the mesh's own coordinates.
 
 The `bbox` of a part turned by another angle than a quarter turn comes from the mesh, and can be up to 0.1% of its size too small. `parts[ref].bounding_box()` in `run` gives exact limits.
+
+## Steps
+
+A build keeps nothing about how a part was made. `POST /api/steps` runs the script once more in a warm worker, one job at a time, and every `@kept` function is called again without reading or writing what is kept. For each part's mesh of the shown build, the largest first, it writes `mesh/MESH.steps`: at most 5 earlier states of the part, oldest first. After the script has run it stops at 60 s and keeps what it has; `made` counts the files it wrote and `left` the meshes it had no time for. A mesh that the script no longer makes gets nothing, and neither does a part that is bought or a wire.
+
+Each state is a mesh and where it stood in the coordinates of the part's mesh; a matrix that presses the first one flat stands for the outline of its sketch. The states come from build123d's boolean operations, fillets, and chamfers, and for a plate or another prism from its outline, then its round holes, then the rest, an order that is inferred and not the script's. A damaged file means no steps. Tidying keeps the meshes that the steps of a used mesh name.
 
 ## Scripts
 

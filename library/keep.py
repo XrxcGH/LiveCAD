@@ -571,6 +571,8 @@ def kept(function):
 
     @functools.wraps(function, updated=())
     def call(*args, **kwargs):
+        if sys.__dict__.get("_live_cad_again"):  # the worker watches how each part is made: nothing kept is used
+            return function(*args, **kwargs)
         key = None
         if _get_build_scope() is not None:  # it would add to the builder, which a kept result cannot
             tell(function, "a call inside a BuildPart, BuildSketch, BuildLine or Locations block")

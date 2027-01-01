@@ -1334,6 +1334,21 @@ result = Compound(label="M", children=[post, bar])
         time.sleep(1)
         self.assertFalse(alive(pid))
 
+    def test_9z_steps_are_made_when_asked_for(self):
+        self.open("stepped.py", "from build123d import *\nplate = Box(40, 30, 5) - Cylinder(3, 5)\n")
+        build = self.server.ok("/api/state")["build"]["shown"]
+        self.assertEqual(self.server.ok(f"/api/steps?b={build}"), {})
+        self.assertTrue(self.server.ok("/api/steps", {})["steps"]["running"])
+        for _ in range(600):
+            steps = self.server.ok("/api/state")["steps"]
+            if not steps["running"]:
+                break
+            time.sleep(0.1)
+        self.assertEqual(steps, {"build": build, "running": False, "made": 1, "left": 0, "error": None})
+        [found] = self.server.ok(f"/api/steps?b={build}").values()
+        self.assertEqual(self.mesh(found[-1]["mesh"])[0]["volume"], 6000)
+        self.assertEqual(self.server.request("/api/steps?b=999999")[0], 404)
+
 
 class FakeWorker:
     """Stands for a worker process: ready at once unless told otherwise."""

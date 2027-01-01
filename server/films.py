@@ -5,9 +5,12 @@ import threading
 import time
 from pathlib import Path
 
+from builder import BUILD_LIMIT
 from checks import Bad, need
+from history import read_steps
 
 FILM_LIMIT = 4 * 1024 ** 3
+STEP_SECONDS = 60  # of finding steps, after the script has run
 
 
 class Films:
@@ -27,6 +30,42 @@ class Films:
         if not answered:
             raise Bad("the page did not answer", 504)
         return shot[1]
+
+    def make_steps(self):
+        """Start the job that finds how the parts of the shown build were made. Its state is in `steps`."""
+        with self.cond:
+            shown = self.shown()
+            need(self.shown_path.lower().endswith(".py"), "only a script has steps")
+            if self.steps and self.steps["running"]:
+                raise Bad("the steps are already being made", 409)
+            job = {"job": "steps", "path": self.shown_path, "data": shown["data"],
+                   "meshes": sorted({p["mesh"] for p in self.parts.values()}), "seconds": STEP_SECONDS}
+            run = self.steps = {"build": shown["build"], "running": True, "made": 0, "left": 0, "error": None}
+            self.touch()
+        threading.Thread(target=self.made_steps, args=(run, job), daemon=True).start()
+
+    def made_steps(self, run, job):
+        answer = {"error": "the steps stopped"}
+        try:
+            reply = self.query(job, BUILD_LIMIT + job["seconds"])
+            answer = {"made": reply["made"], "left": reply["left"]}
+        except Exception as e:
+            answer = {"error": str(e) or type(e).__name__}
+        finally:  # its state must not stay `running`
+            with self.cond:
+                run.update(answer, running=False)
+                self.touch()
+
+    def steps_of_build(self, build):
+        """{mesh: steps} for the parts of a build that have them."""
+        try:
+            tubes = {}
+            for part in self.load_parts(build).values():
+                tubes.setdefault(part["mesh"], part.get("process") == "tube")
+        except (OSError, ValueError, KeyError, TypeError, RecursionError):
+            raise Bad("that build is gone", 404)
+        folder = self.data / "mesh"
+        return {mesh: found for mesh, tube in tubes.items() if (found := read_steps(folder, mesh, tube))}
 
     def start_film(self, path, options, overwrite, by):
         with self.cond:

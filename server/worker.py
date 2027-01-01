@@ -32,6 +32,7 @@ from cad_materials import catalog
 from cad_memory import memory
 from cad_mesh import HEADERS, Placer, hex_color, write
 from cad_query import Build, diff, export, measure, nested, run
+import cad_steps
 from cad_script import SHOWN, Empty, captured, collect, described, imported, new_project, parts_of, run_script
 
 
@@ -103,6 +104,18 @@ def save(parts, joints, limits, data, out, build_id):
             "bbox": [[min(x[0][k] for x in boxes) for k in range(3)],
                      [max(x[1][k] for x in boxes) for k in range(3)]],
             "warnings": warnings}
+
+
+def stepped(job):
+    """Run the script again, every kept function too, and keep how the wanted parts were made. It writes no build."""
+    sys.__dict__["_live_cad_again"] = True  # see library/keep.py
+    try:
+        with captured(os.devnull), cad_steps.watched():
+            sys.pycache_prefix = os.path.join(job["data"], "pycache")  # never load stale bytecode
+            parts = parts_of(collect(run_script(job["path"])))[0]
+            return cad_steps.make(job["data"], parts, set(job["meshes"]), job["seconds"])
+    finally:
+        del sys.__dict__["_live_cad_again"]
 
 
 # ---------- the process ----------
@@ -184,7 +197,7 @@ def main():
     sys.dont_write_bytecode = True  # leave no __pycache__ in the user's folder
     clean = Clean()
     handlers = {"build": build, "measure": measure, "run": run, "export": export, "nest": nested, "diff": diff,
-                "check": check, "bodies": weighed,
+                "check": check, "bodies": weighed, "steps": stepped,
                 "materials": lambda job: {"materials": catalog()}}
     builds = 0
     send({"ready": os.getpid()})
@@ -194,7 +207,7 @@ def main():
             reply = handlers[job["job"]](job)
         except Exception as e:
             reply = {"error": str(e) or type(e).__name__}
-        builds += job["job"] == "build"
+        builds += job["job"] in ("build", "steps")
         retire = builds >= 100 or clean.broken()
         send({**reply, "retire": retire})
         if retire:

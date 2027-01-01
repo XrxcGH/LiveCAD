@@ -7,7 +7,7 @@ import shutil
 import sys
 import time
 
-from checks import RECORDED, number
+from checks import MESH, RECORDED, number, vector
 
 DISK_LIMIT = 1_000_000_000
 NUMBERED = re.compile(r"^[A-Z][A-Z0-9]{1,5}-\d{2,5}\s+")  # the part number before a name
@@ -70,6 +70,22 @@ def add_line(path, record):
 
 def mesh_names(file):
     return {p["mesh"] for p in json.loads(file.read_bytes())["parts"]}
+
+
+def read_steps(folder, name, tube):
+    """The steps that NAME.steps in the mesh folder holds for a part, or None: none, damaged, or made for a tube when
+    the part is none (or the other way round)."""
+    try:
+        kept = json.loads((folder / f"{name}.steps").read_bytes())
+        for step in kept["steps"]:
+            mesh, matrix = step["mesh"], step["matrix"]
+            if not MESH.fullmatch(mesh) or not (matrix is None or vector(matrix, 16)):  # nor NaN
+                return None
+            with open(folder / mesh, "rb") as f:
+                json.loads(f.read(int.from_bytes(f.read(4), "little")))
+        return kept["steps"] if tube is None or kept["tube"] == tube else None
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return None
 
 
 def read_entry(folder):
@@ -202,6 +218,7 @@ class History:
 
     def tidy(self, age=600):
         """Keep the builds under the disk limit and remove meshes that no build uses."""
+        steps = {}  # mesh -> the meshes of its steps, so that each file is read once
         # with `spared` unknown no mesh is removed, so removing builds would not end
         while self.spared is not None and size(self.data, self.counted()) > DISK_LIMIT:
             with self.cond:
@@ -211,20 +228,27 @@ class History:
                     break
                 del self.history[oldest]
             shutil.rmtree(self.data / f"b{oldest}", ignore_errors=True)
-            self.collect(age=0)
-        self.collect(age)  # younger ones may belong to a comparison still being made
+            self.collect(0, steps)
+        self.collect(age, steps)  # younger ones may belong to a comparison still being made
 
     def counted(self):
         """What can be freed: the meshes and the listed builds."""
         with self.cond:
             return {"mesh", *(f"b{n}" for n in self.history)}
 
-    def collect(self, age):
+    def collect(self, age, steps=None):
         with self.cond:
             if self.spared is None:
                 return
             used = set(self.spared).union(*(e["meshes"] for e in self.history.values()))
-        for file in (self.data / "mesh").iterdir():
+        folder, steps = self.data / "mesh", {} if steps is None else steps
+        files, parts = list(folder.iterdir()), set(used)
+        for file in files:  # the meshes that the steps of a used mesh name are used too
+            if file.suffix == ".steps" and file.stem in parts:
+                if file.stem not in steps:
+                    steps[file.stem] = {s["mesh"] for s in read_steps(folder, file.stem, None) or ()}
+                used |= steps[file.stem]
+        for file in files:
             try:
                 if file.name.split(".")[0] not in used and time.time() - file.stat().st_mtime >= age:
                     file.unlink()

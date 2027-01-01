@@ -113,6 +113,10 @@ class Routes:
         self.app.clear_history()
         self.send(200, self.app.state())
 
+    def post_steps(self, body):
+        self.app.make_steps()
+        self.send(200, self.app.state())
+
     def post_film(self, body):
         path, by = self.file_path(body), self.by(body)
         overwrite, wait = body.get("overwrite", False), body.get("wait", 120)
