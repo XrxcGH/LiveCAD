@@ -160,7 +160,7 @@ def runs_along(face, direction):
     return True
 
 
-def prism(shape, deadline=math.inf):
+def prism(shape, deadline=math.inf, stop=lambda: False):
     """(face, normal, point, depth) of the largest flat end of a straight prism, or None."""
     if submap(shape, Kind.TopAbs_SOLID).Extent() != 1:
         return None
@@ -173,7 +173,7 @@ def prism(shape, deadline=math.inf):
     faces.sort(key=lambda f: (-round(f[0], 3), *np.round(f[2][::-1], 6)))
     order = [-round(f[0], 3) for f in faces]
     for area, face, normal, point in faces:
-        if time.monotonic() > deadline:
+        if stop() or time.monotonic() > deadline:
             raise TimeoutError
         slack = 1e-6 * area + 1e-3  # only faces of about this area, which lie together
         for other, end, opposite, far in faces[bisect_left(order, -area - slack):bisect_right(order, slack - area)]:
@@ -212,12 +212,12 @@ def matrix_of(array):
     return None if np.allclose(array, np.eye(4), rtol=0, atol=1e-12) else array.T.ravel().tolist()
 
 
-def steps_of(shape, process, deadline=math.inf):
+def steps_of(shape, process, deadline=math.inf, stop=lambda: False):
     """At most MOST earlier states of a shape without place, oldest first: (shape without place, matrix or None)."""
     states, first = states_of(shape), []
     oldest = states[0] if states else shape
     plain, at = split(oldest)
-    if found := prism(plain, deadline):
+    if found := prism(plain, deadline, stop):
         face, normal, point, depth = found
         at = np.eye(4) if at is None else np.array(at).reshape(4, 4).T
         forward = TopoDS.Face(face.Oriented(TopAbs_Orientation.TopAbs_FORWARD))
@@ -245,11 +245,11 @@ def steps_of(shape, process, deadline=math.inf):
     return first + [split(state) for state in states]
 
 
-def new_steps(data, shape, name, process, deadline):
-    """The steps of a mesh, meshed. Raises TimeoutError when there is no time left."""
+def new_steps(data, shape, name, process, deadline, stop):
+    """The steps of a mesh, meshed. Raises TimeoutError when there is no time left, or at `stop()`."""
     steps = []
-    for state, matrix in steps_of(shape, process, deadline):
-        if time.monotonic() > deadline:
+    for state, matrix in steps_of(shape, process, deadline, stop):
+        if stop() or time.monotonic() > deadline:
             raise TimeoutError  # the meshes made so far are there for the next job
         mesh = mesh_of(state, data)
         if mesh and (mesh, matrix) != (name, None):
@@ -286,7 +286,7 @@ def ordered(points):
 def make(data, parts, meshes, seconds, told=None, stop=lambda: False):
     """Write NAME.steps for the meshes of {ref: mesh} that have steps, made from the parts of `parts_of` of the same
     refs, for at most `seconds` or until `stop()`: the largest first, or with `told` in the order of the parts, calling
-    it with each mesh when it is done with. Returns how many were written and how many there was no time for."""
+    it with each mesh when it is done with. With `told`, the parts must be those that the meshes are of. Returns how many were written and how many there was no time for."""
     folder, deadline = Path(data, "mesh"), time.monotonic() + seconds
     wanted = {}
     for ref, *_, placed, extra in parts:
@@ -295,29 +295,33 @@ def make(data, parts, meshes, seconds, told=None, stop=lambda: False):
         name = meshes.get(ref)
         if name and name not in wanted:  # not a copy
             with contextlib.suppress(Exception):  # its mesh is gone
-                header, plain = read_header(folder / name), split(placed)[0]
-                if header["volume"] and fits(plain, header):
+                plain = split(placed)[0]
+                if told:  # of the same build: comparing them all would keep a stop waiting
+                    wanted[name] = 0, plain, extra.get("process")
+                elif (header := read_header(folder / name))["volume"] and fits(plain, header):
                     wanted[name] = header["volume"], plain, extra.get("process")
     made, left, held = 0, 0, set(HEADERS)
     try:
         for name, (_, plain, process) in wanted.items() if told else sorted(wanted.items(), key=lambda w: -w[1][0]):
             if stop():
                 break
-            tube = process == "tube"
+            tube, cut = process == "tube", False
             try:
                 if read_steps(folder, name, tube) is not None:
                     continue
                 if time.monotonic() > deadline:
                     raise TimeoutError
-                if steps := new_steps(data, plain, name, process, deadline):
+                if steps := new_steps(data, plain, name, process, deadline, stop):
                     write(folder / f"{name}.steps", json.dumps({"tube": tube, "steps": steps}).encode())
                     made += 1
             except TimeoutError:
+                if cut := stop():  # not done with: a later build asks again
+                    break
                 left += 1
             except Exception:  # ends the steps of this part only
                 pass
             finally:
-                if told:
+                if told and not cut:
                     told(name)
     finally:  # nothing reads the headers of step meshes again, and the memory of the worker is measured next
         for name in set(HEADERS) - held:

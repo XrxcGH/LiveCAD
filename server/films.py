@@ -81,7 +81,7 @@ class Films:
         if run and run["build"] == number_ and left() >= LOW:
             parts = {r: m for r, m in run["parts"].items() if m not in run["ready"]}
             run["running"] = bool(parts)
-        self.tracer = worker
+        self.tracer, worker.halt = worker, False
         job = {"job": "traced", "data": str(self.data), "parts": parts, "seconds": TRACE_SECONDS}
         threading.Thread(target=self.traced, args=(worker, run, job), daemon=True).start()
 

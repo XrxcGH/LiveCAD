@@ -33,6 +33,7 @@ class Worker:
         self.script = script
         self.pid = None
         self.killed = False
+        self.halt = False  # a stop was asked for, maybe before the thread of the job had written it
         self.used = False  # has it had a job
         self.most = 0  # memory seen at this job
         self.started = threading.Event()  # set when ready, or when it died before that
@@ -95,6 +96,8 @@ class Worker:
             self.process.stdin.flush()
         except (OSError, ValueError, AttributeError):
             return None
+        if self.halt:  # the worker forgets a stop that came before the job
+            self.stop()
         deadline, look = time.monotonic() + timeout, time.monotonic() + 1
         while True:
             now = time.monotonic()
@@ -126,6 +129,7 @@ class Worker:
 
     def stop(self):
         """End the job under way at its next step. Only `traced` looks."""
+        self.halt = True
         try:
             self.process.stdin.write(b'{"job": "stop"}\n')
             self.process.stdin.flush()

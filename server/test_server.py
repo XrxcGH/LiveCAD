@@ -1484,6 +1484,7 @@ class Units(unittest.TestCase):
         import pool
         self.folder = Path(tempfile.mkdtemp(prefix="cad-unit-"))
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        self.real = pool.Worker
         patch = mock.patch.object(pool, "Worker", FakeWorker)
         patch.start()
         self.addCleanup(patch.stop)
@@ -1554,6 +1555,33 @@ class Units(unittest.TestCase):
 
     def test_live_making_starts_no_more_workers(self):
         self.assertEqual(len(self.saves(4)), 2)  # one builds and one waits
+
+    def test_a_check_stops_the_search_when_no_worker_is_warm(self):
+        app, stopped = self.app, threading.Event()
+        cold, tracer = FakeWorker(), FakeWorker()
+        cold.pid = None
+        cold.started.clear()
+        tracer.stop = stopped.set
+        with app.cond:
+            app.idle, app.tracer = [cold], tracer
+            app.workers = {cold, tracer}
+        self.show(1)
+        self.assertTrue(stopped.wait(10))
+        with app.cond:  # as the thread of the search gives it back
+            app.tracer = None
+        app.give(tracer)
+        self.until(self.checked(1))
+
+    def test_a_stop_before_its_job_is_said_again(self):
+        import app  # noqa: F401  (pool is patched, so this class is the real one)
+        worker = self.real.__new__(self.real)
+        lines = []
+        worker.process = mock.Mock(stdin=mock.Mock(write=lines.append))
+        worker.replies, worker.pid, worker.halt = queue.Queue(), None, False
+        worker.replies.put({"made": 0, "left": 0})
+        worker.stop()  # before the thread of the search has written its job
+        worker.ask({"job": "traced"}, 10)
+        self.assertEqual([json.loads(line)["job"] for line in lines], ["stop", "traced", "stop"])
 
     def test_troubles_counts_mass_limits_that_are_over(self):
         app = self.app

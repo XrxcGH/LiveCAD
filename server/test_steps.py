@@ -481,6 +481,26 @@ class Builds(Case):
             clean.restore()
         self.assertEqual((len(told), reply), (1, {"made": 1, "left": 0}))
 
+    def test_a_stop_ends_the_telling_within_a_part(self):
+        clean, told, meshed = worker.Clean(), [], []  # the script runs in its folder
+        model, _ = self.build(TWO)
+        real = cad_steps.mesh_of
+
+        def one(state, data):
+            meshed.append(state)
+            return real(state, data)
+
+        try:
+            with cad_steps.watched():
+                parts = worker.parts_of(worker.collect(worker.run_script(self.script(TWO))))[0]
+                # nothing is compared first: that would take every part before a stop is looked at
+                with mock.patch.object(cad_steps, "mesh_of", one), mock.patch.object(cad_steps, "fits") as compared:
+                    reply = cad_steps.make(self.data, parts, self.job(model)["parts"], 60, told.append, lambda: bool(meshed))
+        finally:
+            clean.restore()
+        self.assertEqual((len(meshed), told, reply, compared.call_count), (1, [], {"made": 0, "left": 0}, 0))
+        self.assertEqual(list(self.meshes.glob("*.steps")), [])
+
     def test_a_step_that_raises(self):
         model, _ = self.build(TWO)
         with mock.patch.object(cad_steps, "mesh_of", side_effect=RuntimeError("no")):
