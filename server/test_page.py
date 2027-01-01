@@ -1666,6 +1666,8 @@ SHADES = """() => {
     shades.push(sum / (w * h * 3));
   };
 }"""
+# The most that a video frame may differ from the one before while a part comes, of 255, on average.
+JUMP = 1
 # One wall is made anew for nine frames, each of which takes 150 ms.
 SLOW = """async () => {
   const { Matrix4 } = await import('three'), { viewer } = app;
@@ -1685,6 +1687,56 @@ TURN = """async () => {
     await new Promise(done => setTimeout(done, 400));
   }
 }"""
+
+# A plate, then a post that comes under it, then the same post as part of a group.
+UNDER = """from build123d import *
+plate = Box(80, 60, 6)
+plate.label = "plate"
+post = Pos(0, 0, -43) * Cylinder(15, 80)
+post.label = "post"
+show(Compound(label="rig", children=[{}]))
+"""
+# A video with a camera that stands still: how much each frame differs from the one before, and when builds come.
+STEPS = """async () => {
+  const [{ layOut, makeStudio, disposeStudio, drawFrame }, { createReplay }, { loadHistory }] = await Promise.all(
+    ['/static/film.js', '/static/replay.js', '/static/playback.js'].map(m => import(m)));
+  const history = await loadHistory();
+  const from = history.builds.find(b => b.path.endsWith('under.py') && b.summary.parts).id;
+  const options = { from, seconds: 9, camera: 'still', captions: false, specs: false, background: 'light' };
+  const timeline = await layOut(history, options), studio = makeStudio('light');
+  const replay = createReplay(studio.viewer, timeline, 2, true), size = [480, 270], steps = [];
+  const ctx = new OffscreenCanvas(...size).getContext('2d', { willReadFrequently: true });
+  let before = null;
+  for (let i = 0; i < timeline.seconds * 15; i++) {
+    await drawFrame(studio, replay, i / 15, options, size, app.viewer.cam, ctx);
+    const now = ctx.getImageData(0, 0, ...size).data;
+    let sum = 0;
+    for (let k = 0; before && k < now.length; k += 4) sum += Math.abs(now[k] - before[k]);
+    steps.push(sum / (now.length / 4));
+    before = now;
+  }
+  replay.forget();
+  disposeStudio(studio);
+  return { steps, starts: timeline.starts };
+}"""
+
+
+def filmed_shading(page, api, folder):
+    """In a video the floor moves softly, and a part that only got another place in the tree stays."""
+    under = folder / "under.py"
+    for children in "plate", "plate, post", 'plate, Compound(label="drive", children=[post])':
+        old = page.evaluate("app.state.build.shown")
+        under.write_text(UNDER.replace("{}", children), "utf-8")
+        assert api("open", {"path": str(under), "wait": 240})["build"]["status"] == "ok"
+        wait_until(page, f"app.viewer.model?.id > {old} && app.viewer.model.id === app.state.build.shown", 120)
+    seen = page.evaluate(STEPS)
+    steps, starts = seen["steps"], seen["starts"]
+    assert len(starts) >= 3, f"the video lacks builds: {starts}"
+    second, third = (round(s * 15) for s in starts[1:3])
+    jump, moved = max(steps[second - 3:third - 3]), max(steps[third - 3:third + 12])
+    print(f"video: largest step as the post comes {jump:.2f}, as it changes its group {moved:.2f} of 255", flush=True)
+    assert moved < 0.1, f"a part that changed its group leaves and comes again: {moved:.2f}"
+    assert jump < JUMP, f"the floor or its shadow jumps: {jump:.2f}"
 
 
 def shading(page, api, load, folder):
@@ -1718,6 +1770,7 @@ def shading(page, api, load, folder):
         off = max(abs(shade - rest) for shade in seen)
         print(f"{name}: {len(seen)} frames, at most {off:.2f} of 255 from the resting {rest:.2f}", flush=True)
         assert off < 0.25, f"the shading goes off and on during {name}: {[round(s, 2) for s in seen]}"
+    filmed_shading(page, api, folder)
 
 
 def check(ready, model):
