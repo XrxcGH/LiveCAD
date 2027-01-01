@@ -169,6 +169,7 @@ export const badge = state => found(state?.checks).things + (state?.mass?.limits
 // ---- One finding lit up in the view ----
 
 const KEYS = ['highlight', 'ghost', 'hidden', 'selection', 'pose', 'stress'];
+const PLAIN = { highlight: {}, ghost: [], hidden: [], selection: [], pose: {}, stress: null };  // as `reset` of Claude's view tool sets them
 let lit = null, redraw = null, unfolded = false;
 
 // Claude can show a part's stress too: that entry counts as lit.
@@ -261,7 +262,9 @@ function relight(entry) {
 export function follow() {
   if (!lit) return;
   // Someone else changed the stress picture, or opened another model: the view is theirs, and nothing is put back.
-  if (lit.set.stress && app.view.stress !== lit.set.stress && lit.build === app.state.build.shown || lit.path !== app.state.model?.path) return void (lit = null);
+  // Claude reset it: also a finding without a stress picture shows nothing of that.
+  const reset = app.state.view.by === 'claude' && KEYS.every(k => same(app.view[k], PLAIN[k])) && KEYS.some(k => !same(lit.set[k], PLAIN[k]));
+  if ((lit.set.stress && app.view.stress !== lit.set.stress || reset) && lit.build === app.state.build.shown || lit.path !== app.state.model?.path) return void (lit = null);
   settle();
   const { checks, mass, build } = app.state, measured = build.summary?.requirements;
   const seen = JSON.stringify([checks, mass, measured, app.viewer.model?.id]);

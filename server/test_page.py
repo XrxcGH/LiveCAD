@@ -1048,6 +1048,21 @@ def escape_after_a_build_that_takes_a_part_and_lowers_a_limit(page, api, load, f
     assert here == {"pose": {}, "selection": []}, f"the page after Escape: {here}"
 
 
+def a_reset_under_a_finding_without_colors(page, api, load, folder, errors):
+    """Claude's reset also stands under a finding that has no stress picture."""
+    opened(page, api, load, folder, "cleared.py", window_text())
+    api("view", {"pose": {"Swing": 40}, "selection": ["win/stop"], "by": "claude"})
+    settled(page, api)
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["highlight"], "no finding is lit"
+    api("view", {"pose": {}, "selection": [], "highlight": {}, "ghost": [], "hidden": [], "stress": None, "by": "claude"})
+    settled(page, api)
+    page.locator("#gl").focus()
+    page.keyboard.press("Escape")
+    view = settled(page, api)["view"]
+    assert (view["pose"], view["selection"]) == ({}, []), f"the old view is over Claude's reset: {view}"
+
+
 def faults(page, api, load, folder, errors, each):
     for fault in each:
         page.set_viewport_size({"width": 850, "height": 1290})
@@ -1501,7 +1516,8 @@ def check(ready, model):
                 live_after_an_older_build, section_of_another_model, said_for_a_build,
                 film_of_an_encoder_that_fails_or_stalls,
                 a_tab_shown_all_while_an_older_build_is_looked_at,
-                escape_after_a_build_that_takes_a_part_and_lowers_a_limit)),
+                escape_after_a_build_that_takes_a_part_and_lowers_a_limit,
+                a_reset_under_a_finding_without_colors)),
             "spaced": lambda: spaced(page, api, load, model),
         }.items():
             if name in (sys.argv[1:] or [name]):
