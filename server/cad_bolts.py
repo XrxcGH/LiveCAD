@@ -243,7 +243,7 @@ def judge(build, ref, beside, told, materials, whole):
             if what == "open":
                 why = OPEN
                 continue
-            if what in ("modeled", "foreign", "misbuilt"):
+            if what in ("modeled", "foreign", "misbuilt", "faceted"):
                 maybe = {"modeled": MODELED, "foreign": FOREIGN, "misbuilt": MISBUILT, "faceted": FACETED}[what]
                 continue
             if what == "hole":
