@@ -77,7 +77,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
     sent.push({ path, port, token: e.init.headers['X-Token'], body: e.init.body && JSON.parse(e.init.body) })
     const own = port === 5 ? state : { ...state, model: { path: '/work/arm.py', name: 'arm.py', files: ['/work/arm.py', '/work/sizes.py'] } }
     const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'report' ? report : path === 'export' ? sent.at(-1)!.body?.sheets ? LAID : exported : own)
-    if (path === refused) return { value: { status: 400, ok: false, headers: {}, text: '{"error":"no such part: asm/bolt"}' } }
+    if (path === refused || sent.at(-1)!.body?.path === refused) return { value: { status: 400, ok: false, headers: {}, text: '{"error":"no such part: asm/bolt"}' } }
     return { value: { status: 200, ok: true, headers: {}, text } }
   })
   await $.session.start({ cwd, surface: 'desktop', isInteractive: true })
@@ -187,6 +187,17 @@ test('a session that is opened again offers its last model and runs nothing by i
   expect(started.length).toBe(1)
   expect(kept).toMatchObject([{ value: { value: '/work/bracket.py' }, lasts: 'transcript' }])
   await ui.unmount()
+})
+
+test('a file that the server refuses takes neither the button nor the next question', async ($, on) => {
+  const kept: any[] = []
+  on('state.set', { plugin: 'live-cad', key: 'last' } as const, (_: unknown, e: any, next: any) => (kept.push(e.value.value), next(e)))
+  const sent = await begin($, on, { state: OK, refused: '/work/notes.txt' })
+  await show($, 'bracket.py')
+  expect(JSON.stringify(await show($, 'notes.txt'))).toContain('no such part')
+  expect(kept).toEqual(['/work/bracket.py'])
+  await $.tool.call({ tool: 'mcp__live-cad__inspect' })
+  expect(sent.at(-1)!.port).toBe(5)
 })
 
 test('view sends only what was asked, and reset clears the rest', async ($, on) => {

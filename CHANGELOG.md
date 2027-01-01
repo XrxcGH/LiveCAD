@@ -9,7 +9,7 @@ What changed for you in each version.
 - **Drag a part that moves.** A part on a hinge or a slide follows the mouse in the view, stops at its limits, and takes along what hangs on it. Escape puts it back. The right-click menu has "Turn or slide…" for the same by slider and number.
 - **Cut where you point.** The section goes through the face, edge, or part that is selected, and through the center of a hole. While the Section dialog is open, an arrow in the view pulls the cut.
 - **Loads from a simulation.** Claude can give a simulation a name, such as "Lift", and the strength study of a part then takes its loads from that run. They are the forces and moments in the joints of the part, and its own weight and acceleration, at the moment when they are largest. The Checks panel says when the run is out of date, such as after a part got heavier or a joint moved. The loads are in `NAME.loads.json` beside the model.
-- **Your last model again.** When you come back to a conversation, the CAD panel offers the model that was open last. Nothing runs until you click it.
+- **The model opened last.** When you come back to a conversation, the CAD panel offers the model that was opened last. Nothing runs until you click it.
 - **An add-on for student competition robots.** [live-cad-robotics](https://github.com/XrxcGH/LiveCAD-Robotics) has motors, drive math, and season checks. It is a plugin of its own in the same marketplace, so Live CAD does not grow or slow down if you leave it out.
 
 ### Changed
@@ -37,7 +37,7 @@ What changed for you in each version.
 - Checks start again when the process that they wait for has stopped, such as for want of memory. If it cannot start, they say why.
 - When a mass limit is not known to be kept because of an open surface, the report counts that surface among the parts without a mass.
 - Claude reads a mass limit in kg with three decimals, such as 12.345, and still sees the numbers when the name of the part is very long.
-- A model that rests while you work on another one is still checked when its build used a lot of memory or left something running, and no longer holds on to memory after a failed build or when its window loads again.
+- A model that rests while you work on another one is still checked when its build used a lot of memory or left something running, and no longer holds on to memory after a failed build or when its window loads again, except where it has to measure what is selected.
 - While an earlier build plays back, the part list no longer shows parts that the build took out.
 - Bushings, keys, retaining rings, sprockets, O-rings, pipe flanges, and the rails and motors of `bd_warehouse` count as bought without a word in the script. Before, the cut list and the report had them as parts to make, and each got a drawing.
 - A pin, a bushing, or another part without a thread that is a little too large for its hole is now always an overlap. Before, it passed as a screw in its thread when one of the two parts was bought or had a thread somewhere else. A bought screw from a file that is drawn without its thread is then an overlap too, until Claude names the thread on the drawing of the part with the hole. The finding says how.

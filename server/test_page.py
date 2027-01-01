@@ -54,11 +54,69 @@ WHERE = """([ref, point]) => {
   const { x, y } = viewer.project(point, viewer.model.byRef.get(ref));
   return [box.x + x, box.y + y];
 }"""
+# What a drag makes of a joint, in numbers, at 5 pixels for each mm. The part is on a joint that follows the one that
+# moves, at `speed`. How far it stays behind the pointer: a lid on a hinge 2 mm above its top, seen from above, also at a
+# tenth of the speed of its crank, an arm seen edge-on that goes round by 270 degrees, and a latch that moves by 20 pixels
+# with the pointer up to 100 beside it. A full turn seen from a corner, and a hinge seen almost edge-on: the largest step
+# while the pointer moves on by 5 degrees and shakes. A slide seen along its line, also through a lens: where it ends. A
+# pinion that turns 7 times as fast: where it is when the pointer is at 90 degrees, outside of it.
+NEAREST = """async () => {
+  const [{ nearest, turnOf }, { placer }, { Vector3, OrthographicCamera, PerspectiveCamera }] = await Promise.all(['/static/drag.js', '/static/joints.js', 'three'].map(m => import(m)));
+  const joint = (kind, point, direction) => ({ kind, point, direction, on: null, follows: null });
+  function seen(joint, point, eye, up, lens, speed = 1) {
+    const camera = lens ? new PerspectiveCamera(30, 1, 1, 2000) : new OrthographicCamera(-100, 100, 100, -100, 1, 2000);
+    camera.position.set(...eye).setLength(400);
+    camera.up.set(...up);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    const joints = new Map([['J', joint], ['P', { ...joint, follows: ['J', speed] }]]);
+    return Object.assign(value => {
+      const p = new Vector3(...point), moved = placer(joints, { pose: { J: value } })('', 'P');
+      if (moved) p.applyMatrix4(moved);
+      return p.project(camera).multiplyScalar(500).setZ(0);
+    }, { joints });
+  }
+  const drag = (at, pointer, from, range) => nearest(value => at(value).sub(pointer), from, range, turnOf(at.joints, 'P', range));
+  const late = (at, goal, from, range) => at(drag(at, at(goal), from, range)).distanceTo(at(goal));
+  const behind = [[0, 1], [5, 1], [0, 0.1]].map(([from, speed]) => {
+    const lid = seen(joint('hinge', [0, 0, 2], [1, 0, 0]), [0, 40, 0], [0, 0, 1], [0, 1, 0], false, speed);
+    return Math.max(...[10, 30, 60, 90, 115].map(goal => late(lid, goal / speed, from / speed, [0, 120 / speed])));
+  });
+  const round = joint('hinge', [0, 0, 0], [0, 0, 1]), steps = (eye, from, to, range) => {
+    const at = seen(round, [40, 0, 0], eye, [0, 0, 1]);
+    let value = from, most = 0;
+    for (let goal = from; goal <= to; goal += 5) {
+      const next = drag(at, at(goal).add(new Vector3(0, goal % 10 ? 10 : -10, 0)), value, range);
+      most = Math.max(most, Math.abs(next - value));
+      value = next;
+    }
+    return [most, value];
+  };
+  behind.push(late(seen(round, [0, 40, 0], [0, -1, 0], [0, 0, 1]), 270, 0, [0, 270]));
+  const latch = seen(joint('slide', [0, 0, 0], [1, 0, 0]), [0, 0, 0], [0, 0, 1], [0, 1, 0]);
+  behind.push(Math.max(...[30, 60, 100].map(beside => {
+    let value = 0, most = 0;
+    for (let goal = 0; goal <= 4; goal += 0.2) {
+      value = drag(latch, latch(goal).add(new Vector3(0, beside, 0)), value, [0, 4]);
+      most = Math.max(most, latch(value).distanceTo(latch(goal)));
+    }
+    return most;
+  })));
+  const pinion = range => 7 * drag(seen(round, [40, 0, 0], [0, 0, 1], [0, 1, 0], false, 7), new Vector3(0, 220, 0), 0, range);
+  const slide = lens => { const at = seen(joint('slide', [0, 0, 0], [0, 1, 0]), [3, 0, 5], [0, -1, 0], [0, 0, 1], lens); return drag(at, at(5).add(new Vector3(-80, 40, 0)), 5, [0, 20]); };
+  return { behind, turn: steps([1, -1, 1], 0, 190, [-180, 180]), edge: steps([0, -1, 0.1], 30, 90, [-180, 180]), slides: [slide(false), slide(true)], pinions: [pinion([-180, 180]), pinion([-Infinity, Infinity])] };
+}"""
 # As if a simulation had moved the whole machine.
 AWAY = """() => import('three').then(({ Matrix4 }) => {
   app.viewer.placed = { pose: { Swing: 20 }, free: [], base: new Matrix4().makeTranslation(0, 12, 0) };
   app.viewer.apply(app.view);
 })"""
+# The menu of a part that leaves together with its joint, as the history draws it.
+LEAVING = """() => {
+  const { viewer } = app, { model } = viewer;
+  viewer.model = { ...model, joints: new Map() };
+  try { app.contextMenu({ refs: ['hand/plate'] }, 100, 100); } finally { viewer.model = model; }
+}"""
 LOSE = """async () => {
   const lose = document.querySelector('#gl').getContext('webgl2').getExtension('WEBGL_lose_context');
   const wait = ms => new Promise(done => setTimeout(done, ms));
@@ -654,6 +712,11 @@ def by_hand(page, api, load, folder, errors):
             page.wait_for_timeout(500)
         raise AssertionError(f"never: {text}")
 
+    found = page.evaluate(NEAREST)
+    assert max(found["behind"]) < 1, f"a part does not follow the mouse: {found}"
+    assert all(abs(at - 90) < 1 for at in found["pinions"]), f"a pinion does not follow the mouse: {found}"
+    assert found["turn"][0] < 20 and found["turn"][1] == 180 and found["edge"][0] < 20, f"a part jumps to the other side: {found}"
+    assert found["slides"] == [5, 5], f"a slide seen along its line moves: {found}"
     for explode in 0, 0.5:
         view(explode=explode, pose={})
         shift = page.evaluate("app.viewer.model.byRef.get('hand/plate').offset.toArray()")
@@ -743,6 +806,32 @@ def by_hand(page, api, load, folder, errors):
     assert pose["Swing"] == 30, f"Escape does not put the joint back during a build: {pose}"
     assert not errors, errors
 
+    # Escape puts the part back while a finding is lit, and the next one clears the finding.
+    view(pose={"Swing": 30})
+    run_tool(page, "Checks panel")
+    page.locator(".check-row.entry", has_text="wheel").first.click(timeout=240_000)
+    assert view()["highlight"], "no finding is lit"
+    camera = page.evaluate("app.viewer.cam")
+    tread = (40, 20, 5)
+    # Also when the part has only been pressed.
+    for stops in [], [where(None, turned(tread, -20))]:
+        press(where("hand/wheel", tread), *stops)
+        assert not stops or abs(page.evaluate("app.view.pose.Swing") - 20) < 1, "the wheel does not move while a finding is lit"
+        page.keyboard.press("Escape")
+        page.mouse.move(*where(None, turned(tread, -40)))
+        page.mouse.up()
+        after = view()
+        assert after["pose"] == {} and after["highlight"], f"Escape belongs to the finding, not to the hand: {after}"
+    assert page.evaluate("app.viewer.cam") == camera, "Escape during a drag moves the camera"
+    page.evaluate("app.setPlacing(true)")
+    page.keyboard.press("Escape")
+    assert view()["highlight"] and not page.evaluate("app.placing"), "Escape does not end the placing of a note first"
+    page.keyboard.press("Escape")
+    after = view()
+    assert (after["highlight"], after["pose"]) == ({}, {"Swing": 30}), f"the next Escape does not clear the finding: {after}"
+    page.locator("#dockClose").click()
+    view()  # which is wider now
+
     # Once round and a bit more: the panel goes on from there.
     rim = [where(None, (40 - 13 * math.sin(a * math.pi / 4), 45 + 13 * math.cos(a * math.pi / 4), 2)) for a in range(10)]
     spun = drag(*rim)["pose"]["Spin"]
@@ -751,6 +840,10 @@ def by_hand(page, api, load, folder, errors):
     page.mouse.click(*where("hand/block", (-55, 5, 10)), button="right")
     page.get_by_role("menuitem", name="Move…").wait_for()
     assert page.get_by_role("menuitem", name="Turn or slide…").count() == 0, "a part without a joint can be turned"
+    page.keyboard.press("Escape")
+    page.evaluate(LEAVING)
+    page.get_by_role("menuitem", name="Move…").wait_for()
+    assert page.get_by_role("menuitem", name="Turn or slide…").count() == 0, "a part whose joint is gone can be turned"
     page.keyboard.press("Escape")
     page.mouse.click(*where(plate, grip), button="right")
     page.get_by_role("menuitem", name="Turn or slide…").click()
@@ -812,7 +905,14 @@ def by_hand(page, api, load, folder, errors):
     page.get_by_role("button", name="Keep the history").wait_for()
     assert not page.evaluate(arrow), "the arrow stays when another dialog takes the place of its own"
     page.keyboard.press("Escape")
-    view(section=None)
+    # A page that loads again shows what was measured, and wakes no worker for it.
+    view(section=None, pose={}, selection=[plate, "hand/block"])
+    page.locator("#dim", has_text="mm").wait_for()
+    asked = []
+    page.on("request", lambda request: asked.append(request.url))
+    load("light")
+    page.locator("#dim", has_text="mm").wait_for()
+    assert not [url for url in asked if url.endswith("/api/measure")], "the page measures again when it loads again"
 
 
 def check(ready, model):

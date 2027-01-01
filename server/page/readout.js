@@ -39,6 +39,9 @@ function askMeasure() {
   const selected = view.selection;
   // The server measures the current shapes, not an old build's.
   if (selected.length !== 2 || !app.viewer.model || measured || app.past) return;
+  // What the server has measured of this build already, as when the page loads again: to ask would wake its workers.
+  const known = app.state.measure;
+  if (known?.a === selected[0] && known.b === selected[1]) { measured = known; return; }
   const key = `${app.viewer.model.id} ${selected.join(' ')}`;
   if (key === asked) return;
   asked = key;
