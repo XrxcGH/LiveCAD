@@ -49,11 +49,9 @@ The first model takes a few minutes, because the CAD kernel is a large download.
 
 ### Updates
 
-Claude Code updates a plugin by itself only after you turn that on, once: start `claude` in a terminal, enter `/plugin`, open the **Marketplaces** tab, select **livecad**, and turn on auto-update. New versions then come from this GitHub page after a session starts, and the next session uses them.
+**Updates can come by themselves** once you turn them on: start `claude` in a terminal, enter `/plugin`, open the **Marketplaces** tab, select **livecad**, and turn on auto-update. In a terminal session, Claude Code then looks for a new version up to ten minutes after your first message, and the next session uses it. For the desktop app, quit and reopen it after you turn this on. We have not tested automatic updates ourselves.
 
-The desktop app uses the same plugins as the terminal, but we know of no switch for automatic updates in it. Turn them on in a terminal as above.
-
-To update by hand, run both commands in a terminal, then start a new session:
+**If you still have an old version,** run both commands in a terminal, then start a new session:
 
 ```
 claude plugin marketplace update livecad
