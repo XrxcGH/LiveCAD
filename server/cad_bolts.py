@@ -24,6 +24,9 @@ from cad_fit import candidates, cylinder, solid
 PLAY = 0.02  # mm that meshing may move an axis or a length
 OFF = 0.1  # mm that a screw may be beside its thread
 SKEW = math.sin(math.radians(0.5))
+LOOSE = ("Behind its thread the screw goes on into a clearance hole of a part that no screw holds. Is it a relief hole? "
+         "If that part is meant to be held, put the thread in it, or a nut behind it, and a clearance hole in the part "
+         "under the head.")
 MINOR = 1.082532  # basic minor diameter of an internal thread (ISO 68-1, and ASME B1.1): d less this times the pitch
 TOO_NARROW = 0.95  # of the minor diameter: under this, no tap drill
 HOLDS = 50  # % of a full thread: a wider hole holds nothing
@@ -134,10 +137,17 @@ def around(build, y, rel, tip):
 
 
 def walled(build, y, rel, tip, inner, outer):
-    """Does part `y` have the wall of a hole around the shank: points of its mesh between these two radii?"""
+    """Does part `y` have the wall of a hole around the shank: points of its mesh between these two radii, on all sides?
+    A shaft that a set screw presses on has them on one side only."""
     points = solid(build, y).points @ rel[:3, :3].T + rel[:3, 3]
     radius = np.hypot(points[:, 0], points[:, 1])
-    return int(((radius >= inner) & (radius <= outer) & (points[:, 2] <= PLAY) & (points[:, 2] >= -tip - PLAY)).sum()) >= 6
+    wall = points[(radius >= inner) & (radius <= outer) & (points[:, 2] <= PLAY)]
+    near = wall[wall[:, 2] >= -tip - PLAY]
+    angles = np.sort(np.arctan2(near[:, 1], near[:, 0]))
+    if len(near) < 6 or np.diff(angles, append=angles[0] + 2 * math.pi).max() >= math.radians(110):
+        return None
+    # from and to, measured from the head down: a hole through a wall has points at its ends only, past the tip too
+    return max(float(-wall[:, 2].max()), 0.0), float(-wall[:, 2].min())
 
 
 def along(a, axis, low, high, rel, tip):
@@ -192,8 +202,8 @@ def look(build, x, y, rel):
             share = min(max(float(-at[i] @ way / (way @ way or 1)), 0), 1)
             if math.hypot(*(at[i] + share * way)) < radius[i]:
                 return found + [["open", 0, float(2 * radius[i]), float(start[i]), float(end[i])]]
-    if not found and walled(build, y, rel, tip, (d - MINOR * screw["pitch"]) * TOO_NARROW / 2, d):
-        return [["faceted", *unread]]
+    if not found and (wall := walled(build, y, rel, tip, (d - MINOR * screw["pitch"]) * TOO_NARROW / 2, d)):
+        return [["faceted", 0, 0, *wall]]
     return found
 
 
@@ -224,8 +234,9 @@ def loose(beside, holders, d, pitch, tip):
     return None
 
 
-def judge(build, ref, beside, told, materials, whole, tapped):
+def judge(build, ref, beside, told, materials, whole, tapped, gripped):
     """([(rule, part or None, text)], why it is not checked or None) of one screw. Fills `told` with (screw, part),
+    `gripped` with (part, screw) of each part that the screw has its thread in or clamps,
     `whole` with the screw when a tapped hole that says no depth counts over its whole length, and `tapped` with
     (part, hole diameter, screw diameter, pitch) of each hole that the screw holds in."""
     screw = build.part(ref)["fastener"]
@@ -239,6 +250,8 @@ def judge(build, ref, beside, told, materials, whole, tapped):
     findings, why, holders = {}, None, {}
     maybe = None  # why something may hold the screw that cannot be judged
     wider = {}  # part: its hole that is too wide to hold
+    unsure = []  # (from, to, why) of a hole that may be the one to hold in
+    spans_of = {}  # part: (from, to) of its holes
     for other, found in beside:
         for what, off, wide, low, high in found:
             if what == "open":
@@ -246,13 +259,17 @@ def judge(build, ref, beside, told, materials, whole, tapped):
                 continue
             if what in ("modeled", "foreign", "misbuilt", "faceted"):
                 maybe = {"modeled": MODELED, "foreign": FOREIGN, "misbuilt": MISBUILT, "faceted": FACETED}[what]
+                if what == "faceted":
+                    unsure.append((low, high, FACETED))
                 continue
             if what == "hole":
                 if wide > 2 * d:  # a bore that the screw stands in, not its clearance hole
                     continue
+                spans_of.setdefault(other, []).append((low, high))
                 if wide >= d - PLAY:
                     if wide <= d + PLAY:
                         maybe = maybe or LEVEL
+                        unsure.append((low, high, LEVEL))
                     play = max(wide - d, 0)
                     if off > play / 2 + PLAY:
                         told.add((ref, other))
@@ -297,10 +314,27 @@ def judge(build, ref, beside, told, materials, whole, tapped):
             findings["short", other] = (
                 f"The plain shank reaches {number(start - into)} mm into the "
                 f"{'tapped hole' if what == 'thread' else what}: take a shorter screw, or one threaded to the head.")
-    if holders and not why and not maybe and (other := loose(beside, holders, d, pitch, end)):
-        findings["held", other] = (
-            "Behind its thread the screw goes on into a clearance hole, and nothing there holds that part. Put the thread "
-            "in it, or a nut behind it, and a clearance hole in the part under the head.")
+    far = max((min(high, end) for spans in holders.values() for _, high in spans), default=0)
+
+    def too_wide(wide, full):
+        return (f"The hole does not hold the screw: {number(wide)} mm gives {math.floor(full)}% of a full thread, "
+                f"under {HOLDS}%. Drill it {number(d - pitch)} mm and tap it.")
+
+    def behind(low, high):  # wholly behind what holds, and entered by more than a pitch
+        return holders and low >= far - PLAY and min(high, end) - max(low, 0) > pitch + PLAY
+
+    # a set screw pushes: what its tip stands in is not held by it
+    if holders and not screw.get("set"):
+        why = why or next((reason for low, high, reason in unsure if behind(low, high)), None)
+        if not why and not maybe and (other := loose(beside, holders, d, pitch, end)):
+            findings["loose", other] = LOOSE
+        for other, (wide, full) in wider.items():
+            if not why and all(behind(*span) for span in spans_of[other]):
+                told.add((ref, other))
+                findings["held", other] = too_wide(wide, full)
+    for other in {other for other, _ in holders} | set(spans_of) if holders else ():
+        if findings.get(("loose", other)) is None and other not in wider:
+            gripped.add((other, ref))
     short, unknown = [], None
     # what counts is what holds furthest from the head: what is nearer is clamped, however much thread it has
     furthest = max((min(low for low, _ in spans) for spans in holders.values()), default=0)
@@ -326,9 +360,7 @@ def judge(build, ref, beside, told, materials, whole, tapped):
     if not holders and not why:  # else it is a tight hole that the screw passes
         for other, (wide, full) in wider.items():
             told.add((ref, other))
-            findings["held", other] = (
-                f"The hole does not hold the screw: {number(wide)} mm gives {math.floor(full)}% of a full thread, "
-                f"under {HOLDS}%. Drill it {number(d - pitch)} mm and tap it.")
+            findings["held", other] = too_wide(wide, full)
     if short and unknown is None and maybe is None:
         if screw.get("set"):
             why = why or "the length of thread of a set screw, which pushes and does not pull"
@@ -399,16 +431,24 @@ def bolts(build, kept, seconds, materials={}):
             return found
         kept[key] = look(build, refs[x], refs[y], place)
         done += 1
+    judged, gripped = [], set()
     for i in np.flatnonzero(screws).tolist():
         ref = refs[i]
         if parts[i].get("unit") and "thread" in fasteners[i]:  # what is bought in one piece holds together
             continue
-        made, why = judge(build, ref, [(other, kept[key]) for other, key in beside.get(i, [])], told, materials, whole, tapped)
+        made, why = judge(build, ref, [(other, kept[key]) for other, key in beside.get(i, [])], told, materials, whole, tapped,
+                          gripped)
         if why:
             skipped.setdefault(why, []).append(ref)
         else:
             found["checked"] += 1
+        judged.append((i, ref, made))
+    for i, ref, made in judged:
         for rule_, other, text in made:  # equal joints are one finding
+            if rule_ == "loose":  # another screw may hold that part: then this hole is a relief
+                if any(part == other and screw != ref for part, screw in gripped):
+                    continue
+                rule_ = "held"
             key = rule_, parts[i]["mesh"], other and build.part(other)["mesh"], text
             entry = findings.setdefault(key, {"rule": rule_, "text": text, "count": 0, "screws": [], "parts": []})
             entry["count"] += 1

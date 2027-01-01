@@ -360,6 +360,44 @@ class Kept(Case):
         self.assertEqual(rule().ENGAGEMENT["aluminum"], 1.5)
 
 
+class Behind(Case):
+    """What lies behind the part that holds."""
+
+    def flange(self, *more):
+        shapes = {"lid": plate(0, 6, [(5.5, 0, 0), (5.5, 20, 20)]), "flange": plate(-8, 0, [(4.2, 0, 0), (5.5, 20, 20)]),
+                  "housing": plate(-20, -8, [(6, 0, 0), (4.2, 20, 20)]), "screw": cap(6, 18)}
+        return shapes | {f"other{i}": shape for i, shape in enumerate(more)}
+
+    def test_a_relief_hole_in_a_part_that_other_screws_hold(self):
+        self.assertEqual(self.screws(self.flange(cap(6, 25, 20, 20)))["findings"], [])
+        self.assertIn("Is it a relief hole?", self.only("held", self.flange()))
+
+    def test_a_set_screw_in_the_spot_of_a_shaft(self):
+        hub = rod(16, 0, 9) - rod(8, 0, 9) - b.Pos(8, 0, 4.5) * b.Rot(0, 90, 0) * b.Cylinder(1.65, 8)
+        shaft = rod(8, 0, 9) - b.Pos(4, 0, 4.5) * b.Rot(0, 90, 0) * b.Cylinder(2.25, 3)
+        found = self.screws({"hub": of(hub, "alloysteel_g4140_quenched_tempered"), "shaft": of(shaft),
+                             "set": b.Pos(6.5, 0, 4.5) * b.Rot(0, 90, 0) * SetScrew("M4-0.7", 4)})
+        self.assertEqual(found["findings"], [], found)
+
+    def test_a_shaft_under_a_set_screw_is_not_a_hole(self):
+        hub = rod(16, 0, 9) - rod(8, 0, 9) - b.Pos(8, 0, 4.5) * b.Rot(0, 90, 0) * b.Cylinder(1.65, 8)
+        found = self.screws({"hub": of(hub, "alloysteel_g4140_quenched_tempered"), "shaft": of(rod(8, -5, 3)),
+                             "set": b.Pos(7.5, 0, 4.5) * b.Rot(0, 90, 0) * SetScrew("M4-0.7", 4)})
+        self.assertNotIn("STL", str(found["skipped"]), found)
+
+    def base(self, cut):
+        return {"cover": plate(0, 10, [(4.2, 0, 0)]), "base": of(plate(-12, 0) - cut), "screw": cap(10, 20)}
+
+    def test_a_base_that_may_or_may_not_hold_is_not_checked(self):
+        self.skipped("a hole as wide as the screw: plain, or tapped and drawn at the thread's diameter",
+                     self.base(rod(5, -12, 0)))
+        self.skipped("a hole without a round face, as in a mesh from an STL file",
+                     self.base(b.Pos(0, 0, -12) * b.extrude(b.RegularPolygon(2.1, 24), 12)))
+
+    def test_a_base_too_wide_to_hold_is_said(self):
+        self.assertIn("34% of a full thread", self.only("held", self.base(rod(4.7, -12, 0))))
+
+
 class Gearboxes(Case):
     """Small copies of the joints of two gearboxes that were built with the plugin."""
 
