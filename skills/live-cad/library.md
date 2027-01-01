@@ -229,3 +229,4 @@ Standard parts, millimeters. They count as bought. Cut their holes with `bore` a
 - `bd_warehouse.shaft_key`: `ShaftKey(shaft_diameter, length)`, `Keyway(key, keyway_type="shaft" or "hub", fit="Loose", "Sliding", or "Tight")`.
 - `bd_warehouse.retaining_ring`: `ExternalSnapRing("10")` for a 10 mm shaft and `InternalSnapRing("26")` for a 26 mm bore, `RetainingRingGroove(ring)`. A ring is drawn as it is before it is fitted.
 - `bd_warehouse.sprocket`: `Sprocket(num_teeth, chain_pitch=12.7, roller_diameter=7.9375, thickness=2.1336, bore_diameter=0)`.
+- `bd_warehouse.open_builds`: rails, plates, motors, and whole actuators such as `CBeamAssembly`, which are bought in one piece. A part of your own among the children of one needs a `process`, or it counts as bought with it and is not checked.

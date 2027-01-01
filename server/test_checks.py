@@ -214,6 +214,14 @@ class Tests(unittest.TestCase):
             saved(20)
             ok, _, notes = strong()
             self.assertTrue(ok, notes)
+
+            # a forearm that stands 3 mm further to the side hangs on the elbow by another arm, with the same mass
+            text = file.read_text("utf-8")
+            file.write_text(text.replace("fore = Pos(100, 0, 0)", "fore = Pos(100, 3, 0)"), "utf-8")
+            server.ok("/api/open", {"path": str(file), "wait": 600})
+            ok, _, notes = strong()
+            self.assertFalse(ok)
+            self.assertIn("The center of what Elbow moves is 3 mm from where it was in the simulation: simulate Lift again.", notes)
             server.ok("/api/history/clear", {})
             self.assertTrue(kept.exists())  # it is the person's, like the script
 

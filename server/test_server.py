@@ -1506,17 +1506,20 @@ class Units(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "only a script"):
             app.simulate("", 1, "Lift")
 
+    DOWN = dict.fromkeys(("moment", "force"), {"pull": [0, 0, -1]})  # the loads of a joint that is at rest when the most goes through it
+
     def test_loads_of_a_study_are_compared_with_their_run(self):
         app, still = self.app, [float(i % 5 == 0) for i in range(16)]
-        elbow = {"kind": "hinge", "point": [100, 0, 0], "direction": [0, 1, 0], "on": "Shoulder"}
+        elbow = {"kind": "hinge", "point": [100, 0, 0], "direction": [0, 1, 0], "on": "Shoulder", "limits": None, "follows": None}
         joints = {"Shoulder": {**elbow, "point": [0, 0, 0], "on": None}, "Elbow": elbow}
         source = {"run": "Lift", "id": "one", "holder": "Shoulder", "carried": ["Elbow"], "raw": 1.2, "held": 50, "place": still}
 
         def compare(change=None, run=None, elbow=elbow, part=None, fore=1, reactions=(0, 30, 40)):
             app.joints = {"Shoulder": joints["Shoulder"], **({"Elbow": elbow} if elbow else {})}
-            app.parts = {"M/Arm": {"mesh": "arm", "matrix": None, "density": 1, "joint": "Shoulder", **(part or {})},
-                         "M/Fore": {"mesh": "fore", "matrix": None, "density": fore, "joint": "Elbow" if elbow else None}}
-            kept = {"id": "one", "joints": joints, "mass": {"Shoulder": 2, "Elbow": 1}}
+            app.parts = {"M/Arm": {"mesh": "arm", "matrix": None, "center": [50, 0, 0], "density": 1, "joint": "Shoulder", **(part or {})},
+                         "M/Fore": {"mesh": "fore", "matrix": None, "center": [150, 0, 0], "density": fore, "joint": "Elbow" if elbow else None}}
+            kept = {"id": "one", "joints": joints, "weights": {"Shoulder": [2, 100, 0, 0], "Elbow": [1, 150, 0, 0]},
+                    "loads": dict.fromkeys(joints, self.DOWN)}
             with mock.patch.object(app, "mesh", return_value={"volume": 1e6}):
                 wrong, told = app.against_run({**source, **(change or {})}, kept if run is None else run, ["M/Arm"], reactions)
             return " ".join(wrong), " ".join(told)
@@ -1526,11 +1529,13 @@ class Units(unittest.TestCase):
         for said, change in (
                 ("The run Lift is gone", dict(run={})),
                 ("The run Lift is gone", dict(run=[])),
-                ("The run Lift is gone", dict(run={"id": "one", "joints": joints})),  # a damaged entry
-                ("Lift was simulated again after this build. Save the script again", dict(run={"id": "two", "joints": joints, "mass": {}})),
+                ("The run Lift is gone", dict(run={"id": "one", "joints": joints, "mass": {"Shoulder": 2, "Elbow": 1}})),  # without what is compared
+                ("Lift was simulated again after this build. Save the script again", dict(run={"id": "two", "joints": joints, "weights": {}, "loads": {}})),
                 ("There is no joint Elbow now", dict(elbow=None)),
                 ("Elbow is not as it was", dict(elbow={**elbow, "point": [100, 0.02, 0]})),
                 ("Elbow is not as it was", dict(elbow={**elbow, "direction": [0, -1, 0]})),
+                ("Elbow is not as it was", dict(elbow={**elbow, "limits": [-10, 90]})),
+                ("Elbow is not as it was", dict(elbow={**elbow, "follows": ["Shoulder", -1]})),
                 ("Elbow moved 1 kg in the simulation and moves 1.5 kg now: simulate Lift again.", dict(fore=1.5)),
                 ("A part that Shoulder moves has no mass: set its material, and simulate Lift again. A part that Elbow", dict(fore=None)),
                 ("Call study after the part is in its place.", dict(part={"matrix": [*still[:12], 0, 0.02, 0, 1]})),
@@ -1542,6 +1547,84 @@ class Units(unittest.TestCase):
         self.assertEqual(wrong, "")
         self.assertRegex(told, r"^The raw peak was 2\.3 times .* The fixed faces hold 40 N, and the simulation has 50 N at Shoulder")
         self.assertEqual(compare(reactions=None), ("", ""))  # an answer that was kept without them
+
+    def test_a_weight_that_moved_makes_a_run_old(self):
+        app, still = self.app, [float(i % 5 == 0) for i in range(16)]
+        hinge = {"kind": "hinge", "direction": [0, 1, 0], "limits": None, "follows": None}
+        app.joints = {"Base": {**hinge, "point": [0, 900, 0], "on": None}, "Wrist": {**hinge, "point": [60, 0, 0], "on": "Base"},
+                      "Wheel": {**hinge, "point": [0, 0, 0], "on": None}}  # the point of the base is far along its axis
+        app.view.update(pose={"Base": 40}, moves={"M/gripper": {"position": [0, 0, 300], "rotation": [0, 0, 0]}})  # all is as built
+        masses, holds = {"arm": 1, "gripper": 5, "wheel": 2}, {"Base": "arm", "Wrist": "gripper", "Wheel": "wheel"}
+        app.mesh = lambda name: {"volume": 1e6 * masses[name]}
+
+        def stand(**centers):
+            centers = {"arm": (0, 0, 0), "gripper": (100, 0, 0), "wheel": (0, 0, 0), **centers}
+            app.parts = {f"M/{name}": {"mesh": name, "matrix": None, "center": centers[name], "density": 1, "joint": joint}
+                         for joint, name in holds.items()}
+
+        self.show()
+        stand()
+        with mock.patch.object(app, "simulated") as started:
+            app.simulate("", 1, "Lift")
+            self.until(lambda: started.called)
+        run = json.loads(json.dumps({"id": "one", "loads": dict.fromkeys(app.joints, self.DOWN), **started.call_args.args[-1]}))  # as the file has it
+
+        def told(joint, **centers):
+            """What the check says of the part that this joint holds, once the parts have these centers."""
+            stand(**centers)
+            source = {"run": "Lift", "id": "one", "holder": joint, "carried": [], "raw": 1, "held": 50, "place": still}
+            return " ".join(app.against_run(source, run, [f"M/{holds[joint]}"], None)[0])
+
+        self.assertEqual([told(joint) for joint in app.joints], ["", "", ""])
+        far = "The center of what Wrist moves is 350 mm from where it was in the simulation: simulate Lift again."
+        self.assertEqual(told("Wrist", gripper=(450, 0, 0)), far)
+        # the base has it on the wrist, further out: 6 kg whose center is at 83 mm, and then at 375 mm
+        self.assertEqual(told("Base", gripper=(450, 0, 0)), far.replace("Wrist", "Base").replace("350", "292"))
+        self.assertIn("The center of what Wrist moves is 20 mm", told("Wrist", gripper=(100, 20, 0)))  # along the axis
+        self.assertIn("The center of what Base moves is 5 mm", told("Base", gripper=(106, 0, 0)))  # 6 percent
+        self.assertEqual(told("Base", gripper=(100.5, 0, 0)), "")
+        # right on the axis there is no moment to compare with
+        self.assertEqual(told("Wheel", wheel=(0.3, 0, 0)), "")
+        self.assertIn("The center of what Wheel moves is 2 mm", told("Wheel", wheel=(0, 2, 0)))
+
+    def test_a_weight_straight_above_its_joint_has_no_arm_to_compare_with(self):
+        import checker
+        slide = {"point": [0, 0, 0], "direction": [1, 0, 0]}
+        head, still, pushed = [4, 0, 0, 600], [[0, 0, -1]], [[0, 0, -1], [-1, 0, -1]]
+        self.assertTrue(checker.pulls_alike(slide, head, [4, 0, 0, 603], still))
+        self.assertFalse(checker.pulls_alike(slide, head, [4, 0, 20, 600], still))
+        # where the machine speeds up hard, the 600 mm turn it with more than the 20
+        self.assertTrue(checker.pulls_alike(slide, head, [4, 0, 20, 600], pushed))
+        self.assertFalse(checker.pulls_alike(slide, head, [4, 0, 31, 600], pushed))
+
+    def test_what_follows_the_motor_of_a_plate_makes_its_run_old(self):
+        """A plate on the frame names only the motor that it holds, and feels the arm behind the gears."""
+        app, still = self.app, [float(i % 5 == 0) for i in range(16)]
+        hinge = {"kind": "hinge", "direction": [0, 1, 0], "on": None, "limits": None}
+        joints = {"Motor": {**hinge, "point": [0, 0, 0], "follows": None}, "Idler": {**hinge, "point": [30, 0, 0], "follows": ["Motor", -1]},
+                  "Arm": {**hinge, "point": [60, 0, 0], "follows": ["Idler", -0.25]}, "Lamp": {**hinge, "point": [0, 0, 900], "follows": None}}
+        run = {"id": "one", "joints": joints, "weights": {"Motor": [0.1, 0, 0, 0], "Idler": [0.1, 30, 0, 0], "Arm": [1, 360, 0, 0], "Lamp": [1, 0, 0, 900]},
+               "loads": dict.fromkeys(joints, self.DOWN)}
+
+        def told(named, arm=1, out=360, lamp=1, more={}, **changed):
+            app.joints = {**{name: {**joint, **changed.get(name, {})} for name, joint in joints.items()}, **more}
+            kg = {"Motor": 0.1, "Idler": 0.1, "Arm": arm, "Lamp": lamp, **dict.fromkeys(more, 1)}
+            app.parts = {"M/Plate": {"mesh": "Plate", "matrix": None, "center": [0, 0, 0], "density": 1},
+                         **{f"M/{n}": {"mesh": n, "matrix": None, "center": [out, 0, 0] if n == "Arm" else j["point"], "density": 1, "joint": n}
+                            for n, j in app.joints.items()}}
+            source = {"run": "Lift", "id": "one", "holder": None, "carried": [named], "raw": 1, "held": None, "place": still}
+            with mock.patch.object(app, "mesh", side_effect=lambda name: {"volume": 1e6 * kg.get(name, 1)}):
+                return " ".join(app.against_run(source, run, ["M/Plate"], None)[0])
+
+        self.assertEqual(told("Motor"), "")
+        self.assertEqual(told("Motor", lamp=5), "")  # not tied to it
+        for named in ("Motor", "Arm"):
+            self.assertEqual(told(named, arm=5), "Arm moved 1 kg in the simulation and moves 5 kg now: simulate Lift again.")
+        self.assertEqual(told("Motor", out=760), "The center of what Arm moves is 400 mm from where it was in the simulation: simulate Lift again.")
+        self.assertEqual(told("Motor", Arm={"follows": ["Idler", -0.5]}), "Arm is not as it was in the simulation: simulate Lift again.")
+        self.assertEqual(told("Arm", Motor={"limits": [0, 90]}), "Motor is not as it was in the simulation: simulate Lift again.")
+        self.assertEqual(told("Motor", more={"Hand": {**hinge, "point": [0, 0, 50], "follows": ["Motor", 1]}}),
+                         "There is no joint Hand in the simulation: simulate Lift again.")
 
     def test_checker_outlives_anything_and_rests(self):
         app = self.app

@@ -178,7 +178,8 @@ function describeChecks({ build, seconds, running, error, overlaps, loose, motio
     return lines.length ? [`${title} (${lines.length}):`, ...shown.map(line => `- ${line}`), ...(rest.length ? [`and ${rest.join(', and ')}`] : [])] : []
   }
   const many = (n: number) => (n > 1 ? ` (${n} of these)` : '')
-  const cuts = overlaps.filter(one => one.kind === 'overlap')
+  const cuts = overlaps.filter(one => one.kind === 'overlap').map(one => ({
+    line: `${short(one.a)} and ${short(one.b)}${many(one.count)}: ${round(one.volume)} mm³, ${round(one.depth)} mm deep, at ${at(one.center)}`, hint: one.hint }))
   // The same mistake on many parts is one line.
   const wrong = new Map<string, string[]>()
   for (const { refs, name, findings } of making)
@@ -189,7 +190,8 @@ function describeChecks({ build, seconds, running, error, overlaps, loose, motio
   const lines = [
     ...(error ? [`THE CHECK STOPPED: ${error}`] : []),
     ...limits,
-    ...list('Parts that cut into each other', cuts.map(one => `${short(one.a)} and ${short(one.b)}${many(one.count)}: ${round(one.volume)} mm³, ${round(one.depth)} mm deep, at ${at(one.center)}`)),
+    ...list('Parts that cut into each other', cuts.map(one => one.line)),
+    ...new Set(cuts.flatMap(one => (one.hint && !before.includes(one.line) ? [one.hint] : []))), // once for all of them
     ...list('Collide when a joint moves, the others at 0', motion.map(one => {
       const unit = one.kind === 'hinge' ? '°' : ' mm'
       return `${short(one.a)} and ${short(one.b)}: ${short(one.joint)} from ${round(one.from)}${unit} to ${round(one.to)}${unit}, worst at ${round(one.worst)}${unit}, ${round(one.volume)} mm³`

@@ -329,6 +329,21 @@ test('a finding comes in full once, then as a number, and all lists it again', a
   expect(await check({ all: true })).toContain('- asm/base and asm/lid')
 })
 
+test('what to do about a screw without its thread is said once, and only with new ones', async ($, on) => {
+  const hint = 'If this is a screw in its thread, name the thread.'
+  const cut = (b: string) => ({ a: 'asm/base', b, pairs: [], count: 1, volume: 4, depth: 0.4, center: [0, 0, 0], kind: 'overlap', hint })
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [cut('asm/post'), cut('asm/lid')], loose: [], motion: [], making: [], strength: [] }
+  const state = { ...OK, checks }
+  await begin($, on, { state })
+  const check = async () => String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1' } as any)).result)
+  expect((await check()).split(hint).length).toBe(2)
+  expect(await check()).not.toContain(hint)
+  state.checks = { ...checks, overlaps: [cut('asm/pin')] }
+  const third = await check()
+  expect(third).toContain(hint)
+  expect(third).toContain('2 listed before are gone.')
+})
+
 test('a build, a check, and a look name the mass limits', async ($, on) => {
   const limits = [
     { ref: 'ELV-000 Elevator', mass: 8900, max: 8600, missing: 0 },

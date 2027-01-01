@@ -257,16 +257,16 @@ class Looks:
             self.catalog["density"][look["material"]] if "material" in look else part["density"])
 
     def moved_mass(self):
-        """{joint: kg of all the parts that it moves}, also through other joints: NaN when one of them has no material.
-        Call with the lock held."""
-        found = dict.fromkeys(self.joints, 0.0)
+        """{joint: [kg, x, y, z]}: all the parts that it moves, also through other joints, and their center of mass as
+        built. NaN when one of them has no material. Call with the lock held."""
+        found = {joint: [0.0] * 4 for joint in self.joints}
         for ref, part in self.parts.items():
             volume, joint = self.mesh(part["mesh"])["volume"], part.get("joint")
             kg = volume * (self.density(ref, part) or math.nan) / 1e6 if volume > 0 else 0
             while joint:
-                found[joint] += kg
+                found[joint] = [total + kg * one for total, one in zip(found[joint], (1, *part["center"]))]
                 joint = self.joints[joint]["on"]
-        return found
+        return {joint: [kg, *(moment / (kg or 1) for moment in moments)] for joint, (kg, *moments) in found.items()}
 
     def weigh(self):
         total, moment, missing, surfaces = 0.0, [0.0, 0.0, 0.0], [], []

@@ -135,6 +135,49 @@ class Making(unittest.TestCase):
         loose.order = {"vendor": "A"}
         self.assertRaisesRegex(ValueError, "not bought", parts_of, [(loose, "Model", None)])
 
+    def test_what_a_script_sets_inside_an_assembly_of_open_builds(self):
+        from bd_warehouse.flange import BlindFlange
+        from bd_warehouse.open_builds import LockCollar
+        from cad_orders import listed
+        from cad_script import parts_of
+        from motion import slide
+        def walked(change=lambda unit: None):
+            unit = LockCollar("8mm")
+            change(unit)
+            return {ref.split("/")[-1]: extra for ref, *_, extra in parts_of([(unit, None, None)])[0]}
+
+        def add(unit):
+            plate = b.Box(50, 50, 5)
+            plate.label, plate.process = "Plate", "mill"
+            unit.children = [*unit.children, plate]
+
+        whole = {"process": "bought", "unit": "LockCollar8mm"}
+        self.assertEqual([{k: e.get(k) for k in whole} for e in walked().values()], [whole, whole])
+        found = walked(add)
+        self.assertEqual(found.pop("Plate"), {"process": "mill"})
+        self.assertEqual([{k: e.get(k) for k in whole} for e in found.values()], [whole, whole])
+        for child in (0, 1):  # a plain part, and one that is bought by itself
+            one, other = [walked(lambda unit: setattr(unit.children[child], "order", {"vendor": "A"}))[name]
+                          for name in (("Collar", "SetScrew(M5-0.8, 4.00, iso4026)")[::1 - 2 * child])]
+            self.assertEqual((one["process"], one.get("unit"), one["order"]["vendor"]), ("bought", None, "A"))
+            self.assertEqual((other["unit"], other.get("order")), ("LockCollar8mm", None))
+
+        def moving(unit):  # the checks tell it apart by its joint, and it is still ordered with the rest
+            unit.order = {"vendor": "A", "number": "7"}
+            slide(unit.children[0], b.Axis.Z, "Lift")
+        found = walked(moving)
+        self.assertEqual({(e["unit"], e["kit"]) for e in found.values()}, {("LockCollar8mm", True)})
+        self.assertEqual(found["Collar"]["joint"], "Lift")
+        order = listed([{"label": ref, **e} for ref, e in found.items()])
+        self.assertEqual(([[line["part"], line["needed"]] for section in order["vendors"] for line in section["lines"]], order["without"]),
+                         ([["LockCollar8mm", 1]], []))
+
+        def own(unit):  # one that the script calls bought stays whole
+            unit.process, unit.children[0].order = "bought", {"vendor": "A"}
+        self.assertRaisesRegex(ValueError, "on that assembly", walked, own)
+        self.assertNotIn("kit", walked(lambda unit: setattr(unit, "process", "bought"))["Collar"])
+        self.assertEqual(parts_of([(BlindFlange("2", 150), None, None)])[0][0][-1]["process"], "bought")
+
     def test_the_order_list_of_a_cut_list(self):
         from cad_query import table
         def bought(label, **order):

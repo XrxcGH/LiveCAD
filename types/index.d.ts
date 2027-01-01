@@ -66,7 +66,7 @@ export type Checks = {
   running: boolean
   seconds: number
   error: string | null
-  overlaps: { a: string; b: string; count: number; volume: number; depth: number; center: Point; kind: 'overlap' | 'fit' }[]
+  overlaps: { a: string; b: string; count: number; volume: number; depth: number; center: Point; kind: 'overlap' | 'fit'; hint?: string }[]
   loose: string[][]
   motion: { joint: string; kind: 'hinge' | 'slide'; a: string; b: string; from: number; to: number; worst: number; volume: number }[]
   making: { refs: string[]; process: string; name: string; findings: { rule: string; text: string; faces: number[] }[] }[]
