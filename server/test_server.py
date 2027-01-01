@@ -1366,7 +1366,8 @@ class FakeWorker:
         self.started.set()
 
     def ask(self, job, timeout, progress=None):
-        return {"left": 0, "making": [], "overlaps": [], "loose": [], "motion": [], "unclosed": []}
+        return {"left": 0, "making": [], "overlaps": [], "loose": [], "motion": [], "unclosed": [],
+                "screws": {"findings": [], "checked": 0, "skipped": []}}
 
     def crashed(self):
         return ""
@@ -1446,8 +1447,11 @@ class Units(unittest.TestCase):
 
     def test_troubles_counts_mass_limits_that_are_over(self):
         app = self.app
-        app.checks = {"overlaps": [], "loose": [], "motion": [], "making": [], "strength": [], "unclosed": ["M/Skin~2"]}
-        self.assertEqual(app.troubles(), 0)  # nothing weighed yet
+        app.checks = {"overlaps": [], "loose": [], "motion": [], "making": [], "strength": [], "unclosed": ["M/Skin~2"],
+                      "screws": {"findings": [{"rule": "held"}], "checked": 1, "skipped": []}}
+        self.assertEqual(app.troubles(), 1)  # a screwed joint, and nothing weighed yet
+        app.checks["screws"]["findings"] = []
+        self.assertEqual(app.troubles(), 0)
         app.weighed = {"limits": [{"mass": 5, "max": 4, "missing": 1}, {"mass": 4, "max": 4, "missing": 0}]}
         self.assertEqual(app.troubles(), 1)
         app.build["shown"] = 1
@@ -1460,6 +1464,9 @@ class Units(unittest.TestCase):
         self.assertEqual([(o["a"], o["b"], o["count"]) for o in app.checked()["overlaps"]], [("T-1 Bar", "Base", 59), ("T-2 Bar", "Base", 1)])
         self.assertEqual((app.checked()["findings"], app.troubles()), (2, 2))  # one overlap and one limit, not one per row
         app.checks["overlaps"] = []
+        checks["screws"]["findings"] = [{"screws": ["a/screw"], "parts": [], "count": 1, "text": "Nothing holds it."}]
+        self.assertEqual(app.checked()["screws"], {"checked": 1, "skipped": [], "findings": [
+            {"name": "screw", "in": None, "count": 1, "text": "Nothing holds it."}]})
         app.checks, app.weighed = None, {"limits": [{"mass": 5, "max": 5, "missing": 1}]}
         with mock.patch.object(app, "fit_and_making"), mock.patch.object(app, "studies"):
             self.show(1)
@@ -1938,7 +1945,8 @@ class Units(unittest.TestCase):
         with app.cond:
             app.parts, app.weighed = {"a": {}}, {"total": 1, "missing": [], "surfaces": [], "limits": []}
             app.checks = {"build": 1, "running": False, "seconds": 0, "error": None,
-                          "overlaps": [], "loose": [], "unclosed": [], "motion": [], "making": [], "strength": []}
+                          "overlaps": [], "loose": [], "unclosed": [], "motion": [], "making": [], "strength": [],
+                          "screws": {"findings": [], "checked": 0, "skipped": []}}
             entry = {"id": 1, "time": 0, "seconds": 0, "summary": {"parts": 1}, "change": None, "mass": None}
             app.history[1] = {**entry, "path": path.upper() if os.name == "nt" else path}
             (self.folder / "supplies.json").write_text('[{"name": "Glue", "needed": 1, "vendor": "A"}]', "utf-8")

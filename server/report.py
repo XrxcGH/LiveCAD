@@ -404,6 +404,7 @@ def findings(checks):
     if count is None:
         count = len(items(checks, "overlaps")) + len(items(checks, "motion")) + len(items(checks, "loose"))
         count += sum(len(items(m, "findings")) for m in items(checks, "making"))
+        count += len(items(checks.get("screws") or {}, "findings"))
         count += sum(s.get("ok") is False for s in items(checks, "strength")) + (checks.get("over") or 0)
     return f"{count:,}"
 
@@ -739,6 +740,15 @@ def checks_section(data, width):
     if items(checks, "unclosed"):
         fit.append(P(f"Not closed solids, so overlaps with them can be missed, as built or in motion: {', '.join(map(str, items(checks, 'unclosed')))}."))
     out += block(heading("Fit", H2), fit, width)
+
+    screws = checks.get("screws") or {}
+    if screws.get("checked") or items(screws, "skipped"):
+        left = "".join(f" Not checked: {num(s.get('count'))}, {said(s.get('why'))}." for s in items(screws, "skipped"))
+        rows = [[said(f.get("name")), said(f.get("in")), num(f.get("count")), said(f.get("text"))] for f in items(screws, "findings")]
+        out += block(heading("Screwed joints", H2), [
+            P(f"Screws checked: {num(screws.get('checked'))}.{left}"),
+            table(width, [("Screw", 40, False), ("In", 40, False), ("Count", 16, True), ("Finding", 74, False)], rows)
+            if rows else P("No screwed joint findings were reported.")], width)
 
     if checks.get("limits"):
         out += block(heading("Mass limits", H2), [

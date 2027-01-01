@@ -74,6 +74,8 @@ Build with the modules below. They come with the plugin, a script imports them b
 | Ball bearings, retaining rings, dowel pins | `bought`: sizes by name or bore, rings as they sit, and the grooves for them |
 | Screws, nuts, washers, keys, bushings, sprockets | `bd_warehouse`: `fastener`, `shaft_key`, `bushing`, `sprocket` |
 
+The check looks at every screw of `bd_warehouse`: it must pass its holes and hold in a tapped hole, a nut, or an insert with enough thread. Pick its length with `machining.screw_length`.
+
 - The limits of the person's own shop go into `shop.json` beside the model, such as `{"laser": {"max_thickness": 10}}`.
 - A turned shaft with a keyway, a hexagon, or a cross hole needs milling too: its process is `millturn`, not `turn`.
 - `export` writes the flat patterns of sheet parts as `.dxf`, one by one or with `sheets` laid out on stock sheets, the cut list with everything to make, buy, and wire as `.csv`, and dimensioned drawings of the assembly and of each part as `.pdf`.

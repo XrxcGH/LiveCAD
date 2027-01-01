@@ -232,6 +232,22 @@ NEEDED = {"study": {"fixed", "loads", "E", "nu", "yield", "density", "safety"}, 
 DRAWN = {"tolerance", "finish", "fits", "threads", "datum", "notes"}  # what only the designer can say on a drawing
 
 
+def fastener_of(shape):
+    """What the screw check reads of a screw, a nut, or a heat-set insert of bd_warehouse, or None."""
+    kinds = {cls.__name__ for cls in type(shape).__mro__ if cls.__module__ == "bd_warehouse.fastener"}
+    if not kinds & {"Screw", "Nut"}:
+        return None
+    mine = {"kind": "screw" if "Screw" in kinds else "insert" if "HeatSetNut" in kinds else "nut",
+            "d": round(shape.thread_diameter, 4), "pitch": round(shape.thread_pitch, 4)}
+    if not shape.simple:  # a modeled thread is not checked
+        return mine
+    if "Screw" not in kinds:
+        return mine | {"length": shape.nut_data["m"]}
+    start = shape.length_offset() + shape.grip_length + shape.thread_offset  # of the thread, from the head down
+    mine |= {"length": shape.length, "thread": [round(start, 4), round(start + shape.thread_length, 4)]}
+    return mine | {key: True for key, name in (("set", "SetScrew"), ("shoulder", "ShoulderScrew")) if name in kinds}
+
+
 def order_of(shape):
     """part.order as the script set it. build123d gives shapes a number of this name, for its own sorting."""
     order = vars(shape).get("order")
@@ -244,6 +260,8 @@ def extra_of(shape, ref, inside=False):
              if (value := getattr(shape, key, None)) is not None and not callable(value)}  # every Shape has a wire()
     if bought(shape):
         extra.setdefault("process", "bought")
+    if fastener := fastener_of(shape):
+        extra["fastener"] = fastener
     if (order := order_of(shape)) is not None:
         extra["order"] = checked(order, ref)
         if extra.get("process") != "bought" and not inside and "stock" not in extra["order"]:
@@ -294,7 +312,7 @@ def parts_of(roots):
     """Walk the trees. Returns (ref, label, color, material, shape in global position, extra) per part, the joints, and the mass limits."""
     used, given, parts, joints, limits = set(), set(), [], [], []
 
-    def walk(shape, parent, fallback, color, forced, unit=None, carrier=None, sold=None, counts=(), kit=False):
+    def walk(shape, parent, fallback, color, forced, unit=None, carrier=None, sold=None, counts=(), kit=False, threaded=None):
         # a name from a file reaches Claude: no line breaks of any kind, and no essay
         label = "".join(c if c.isprintable() else "_" for c in str(shape.label or fallback or "part"))[:80]
         label = label.replace("/", "_").replace("#", "_")
@@ -334,8 +352,9 @@ def parts_of(roots):
                                      "or put the order on each part in it that is bought or cut from stock.")
                 if outermost:
                     sold = checked(order, ref)
-            for child in shape.children:
-                walk(child, ref + "/", None, color, forced, unit, carrier, sold, counts, kit)
+            modeled = fastener_of(shape)  # with a modeled thread it is a body and a thread: the body stands for it
+            for i, child in enumerate(shape.children):
+                walk(child, ref + "/", None, color, forced, unit, carrier, sold, counts, kit, None if i else modeled)
         elif shape._wrapped is not None and not shape.wrapped.IsNull():
             placed = shape.wrapped.Located(shape.global_location.wrapped)
             material = material_of(shape)
@@ -351,6 +370,8 @@ def parts_of(roots):
             extra = extra_of(shape, short, kit or unit is not None)
             if kit:
                 extra.setdefault("process", "bought")
+            if threaded:
+                extra["fastener"] = threaded
             if unit and short == ref:
                 extra |= {"process": "bought", "unit": unit, **({"kit": True} if kit else {})}
                 extra.pop("order", None)  # what comes in one piece is ordered as one

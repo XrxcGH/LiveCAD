@@ -26,8 +26,7 @@ The shared 3D window, with failed builds shown in place, compare, exact measurin
 
 - Strength: static stress and deflection, shown as colors on the model, with linear buckling and the lowest natural frequency (built).
 - Fit: parts that overlap or are too close, and tolerance stacks.
-- Screwed joints: holes that miss each other, screws that reach no thread or hold too little of it, and the next standard length that fits.
-- Inch threads in `tapped` and `engagement`. So far they take metric sizes only.
+- Screwed joints: holes that miss each other, screws that reach no thread or hold too little of it, and the next standard length that fits (built for `bd_warehouse` screws and round holes).
 - Motion of several joints at once, and space that has to stay free.
 - Fits from your own machine: print or cut one test piece, measure it, and every fit uses what you measured.
 - Making it: rules for 3D printing, machining, laser cutting, and bending. Selecting a finding lights up its faces and says how to fix it. These run on your computer.

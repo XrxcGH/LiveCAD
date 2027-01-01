@@ -22,7 +22,7 @@ HOSTILE = ["<b>bold</b> & <i>", '<a href="javascript:alert(1)">x</a>', "nul\x00b
 
 HEADINGS = ["Purpose", "Result", "Requirements at a glance", "Decisions", "Open questions and risks", "Next steps",
             "Questions and answers", "Documents used", "What was opened and searched", "Assembly tree", "Pictures",
-            "Decisions in full", "To make", "To buy", "Wires", "Fit", "Making", "Strength", "What is not covered",
+            "Decisions in full", "To make", "To buy", "Wires", "Fit", "Screwed joints", "Making", "Strength", "What is not covered",
             "Time by category", "Tokens by model", "Tokens by category", "Share of the plan", "Builds"]
 
 
@@ -89,6 +89,9 @@ def example(folder):
         "checks": {"build": 12, "seconds": 8.1, "error": None,
                    "overlaps": [{"a": "GBX-101", "b": "GBX-102", "count": 1, "volume": 4.2, "depth": 0.3}],
                    "loose": [["GBX-103 Washer"]], "unclosed": ["GBX-104 Skin"],
+                   "screws": {"checked": 4, "skipped": [{"why": "a shoulder screw", "count": 1}],
+                              "findings": [{"name": "GBX-301 Screw", "in": "GBX-101", "count": 4,
+                                            "text": "Too little thread."}]},
                    "making": [{"name": "GBX-101 Front Plate", "quantity": 2, "process": "Laser cut",
                                "findings": ["A hole is 2.5 mm from the edge."]}], "fits": 14,
                    "strength": [{"name": "GBX-101, motor torque", "ok": True, "safety": 2.4, "needs": 2, "stress": 61.0,
@@ -248,6 +251,8 @@ class Report(unittest.TestCase):
                        "Not closed solids, so overlaps with them can be missed, as built or in motion: GBX-104 Skin."]:
             self.assertIn(number, flat)
         self.assertEqual(flat.count("Picture missing or damaged"), 2)
+        for said in ("Screwed joints", "Screws checked: 4. Not checked: 1, a shoulder screw.", "Too little thread."):
+            self.assertIn(said, flat)
         for absent in ["~2", "cost", "Cost", "Requirements not checked: 0"]:
             self.assertNotIn(absent, flat)
         self.assertIn("A hyphen means that the model does not say.", flat)

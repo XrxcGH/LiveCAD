@@ -71,6 +71,11 @@ export type Checks = {
   unclosed?: string[] // no closed solids, so overlaps with them can be missed
   motion: { joint: string; kind: 'hinge' | 'slide'; a: string; b: string; from: number; to: number; worst: number; volume: number }[]
   making: { refs: string[]; process: string; name: string; findings: { rule: string; text: string; faces: number[] }[] }[]
+  screws?: {
+    findings: { rule: 'pass' | 'off' | 'held' | 'short'; text: string; count: number; screws: string[]; parts: string[] }[]
+    checked: number
+    skipped: { why: string; count: number; screws: string[] }[]
+  }
   strength: {
     refs: string[]
     ok: boolean

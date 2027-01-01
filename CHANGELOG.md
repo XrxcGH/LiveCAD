@@ -2,6 +2,13 @@
 
 What changed for you in each version.
 
+## 0.7.0
+
+### New
+
+- **Screwed joints.** The checks now look at every screw of `bd_warehouse`: whether it passes its holes, whether a tapped hole, a nut, or a heat-set insert holds it, and whether enough thread holds for the material. Screws in slots, modeled threads, and screws from STEP files, known by their names, are counted as not checked.
+- **Screw lengths and inch threads.** `screw_length` of `machining` gives the shortest standard length that holds, and `tapped` and `engagement` take inch sizes such as `#10-32` and `1/4-20`.
+
 ## 0.6.0
 
 ### New
