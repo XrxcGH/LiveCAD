@@ -6,7 +6,7 @@
 // both parts where they overlap at their place (a thread, a press fit), others may follow them.
 
 const TOL = 0.05;   // mm: touching, and what tessellation makes of it
-const MOST = 8000;  // points of one part against one other
+const MOST = 400000; // points of one part against one other, and a way that needs more is not known to be free
 const KEPT = 4e7;   // numbers of turned triangles that are kept, which is 320 MB
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -115,11 +115,11 @@ function points(frame, step, box, each) {
     for (let k = 0; k < 3; k++) {
       if (p[k] < lo[k] && q[k] < lo[k] && r[k] < lo[k] || p[k] > hi[k] && q[k] > hi[k] && r[k] > hi[k]) return;
     }
-    if (left <= 0 || stop) return;
+    if (stop || left < 0) return;
     const pq = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]), qr = Math.hypot(q[0] - r[0], q[1] - r[1], q[2] - r[2]);
     const rp = Math.hypot(r[0] - p[0], r[1] - p[1], r[2] - p[2]), long = Math.max(pq, qr, rp);
     if (long <= step) {
-      left--;
+      if (left-- <= 0) return;
       // a little off the middle, so that no line runs along an edge of a mesh that is cut the same way
       stop = each(...[0, 1, 2].map(k => 0.34 * p[k] + 0.3297 * q[k] + 0.3303 * r[k] - TOL * normal[k] + origin[k]));
       return;
@@ -141,36 +141,38 @@ function points(frame, step, box, each) {
     const normal = unit(cross([q[0] - p[0], q[1] - p[1], q[2] - p[2]], [r[0] - p[0], r[1] - p[1], r[2] - p[2]]));
     if (normal) split(p, q, r, normal);
   }
-}
-
-// Do two parts overlap, at their places, somewhere on the line through (u, v)?
-function overlap(a, b, u, v) {
-  const inside = frame => {
-    const found = hits(frame, u - frame.origin[0], v - frame.origin[1], -1e7 - frame.origin[2], 1), spans = [];
-    let depth = 0, from;
-    for (const [s, side] of found) {
-      if (side < 0) { if (depth++ === 0) from = s; }
-      else if (--depth === 0) spans.push([from, s]);
-    }
-    return spans;
-  };
-  const other = inside(b);
-  return inside(a).some(([p, q]) => other.some(([r, t]) => Math.min(q, t) - Math.max(p, r) > TOL));
+  return left < 0;
 }
 
 // How far part A can go along a direction before it clashes with B, and no further than `limit`: Infinity if that far.
-// `at`: where A stands at its place, without the moves it has made, which is where overlaps are.
-function reachOf(a, b, limit, step, at) {
+// `axes`: where the direction runs along the axis of a fit of the two, those axes, across the direction. Around one of
+// them, what overlaps at the place may be followed by more of the same (a thread, a press fit), at that radius only:
+// an overlap that is no thin ring about the axis is not such a fit.
+function reachOf(a, b, limit, step, axes) {
   const low = [0, 1].map(k => Math.max(a.low[k] + a.origin[k], b.low[k] + b.origin[k]));
   const high = [0, 1].map(k => Math.min(a.high[k] + a.origin[k], b.high[k] + b.origin[k]));
   if (low[0] >= high[0] || low[1] >= high[1]) return Infinity;
   if (b.high[2] + b.origin[2] <= a.low[2] + a.origin[2] || b.low[2] + b.origin[2] >= a.high[2] + a.origin[2] + limit) return Infinity;
   let first = Infinity;
+  const entries = [], bands = axes.map(() => [Infinity, -Infinity]);
+  const ring = k => bands[k][1] - bands[k][0] < 1.5;
+  const about = (u, v) => {
+    let which = 0, least = Infinity;
+    for (let k = 0; k < axes.length; k++) {
+      const x = u - axes[k][0], y = v - axes[k][1], square = x * x + y * y;
+      if (square < least) { least = square; which = k; }
+    }
+    return [which, Math.sqrt(least)];
+  };
   // sign 1: a point of A goes along the direction into B. sign -1: one of B comes against it into A.
   const ask = (from, into, sign, w0, w1) => points(from, step, [low[0], high[0], low[1], high[1], w0, w1], (u, v, w) => {
     const found = hits(into, u - into.origin[0], v - into.origin[1], w - into.origin[2], sign);
     let depth = 0;
     for (const [, side] of found) depth += side;
+    if (depth > 0 && axes.length) {
+      const [k, r] = about(u, v);
+      bands[k] = [Math.min(bands[k][0], r), Math.max(bands[k][1], r)];
+    }
     let entry = null;
     for (const [s, side] of found) {
       if (side < 0) {
@@ -178,7 +180,8 @@ function reachOf(a, b, limit, step, at) {
         depth++;
       } else if (--depth === 0 && entry !== null) {
         if (s - entry > TOL && entry < Math.min(limit, first)) {
-          if (!overlap(at, b, u, v)) first = entry;
+          if (axes.length && ring(about(u, v)[0])) entries.push([entry, u, v]);
+          else first = entry;
           break;
         }
         entry = null;
@@ -186,9 +189,20 @@ function reachOf(a, b, limit, step, at) {
     }
     return first < 20 * TOL; // in the way at once: nothing more to learn
   });
-  ask(a, b, 1, a.low[2] + a.origin[2], b.high[2] + b.origin[2]);
-  if (first >= 20 * TOL) ask(b, a, -1, a.low[2] + a.origin[2], a.high[2] + a.origin[2] + limit);
+  // Points that ran out have seen only some of a part: what is not known to be free is not.
+  if (ask(a, b, 1, a.low[2] + a.origin[2], b.high[2] + b.origin[2])) return 0;
+  if (first >= 20 * TOL && ask(b, a, -1, a.low[2] + a.origin[2], a.high[2] + a.origin[2] + limit)) return 0;
+  for (const [s, u, v] of entries) {
+    const [k, r] = about(u, v);
+    if (s < first && !(ring(k) && r > bands[k][0] - 2 * TOL && r < bands[k][1] + 2 * TOL)) first = s;
+  }
   return first;
+}
+
+// Round faces of two parts on one line.
+function coaxial(a, b) {
+  if (Math.abs(dot(a.way, b.way)) < 0.999) return false;
+  return Math.hypot(...cross(b.at.map((v, k) => v - a.at[k]), a.way)) < 0.5;
 }
 
 const meet = (a, b, play) => [0, 1, 2].every(k => a[0][k] <= b[1][k] + play && b[0][k] <= a[1][k] + play);
@@ -205,13 +219,8 @@ function candidates(dirs, part, near) {
       if (!(found.get(n) <= tier)) found.set(n, tier);
     }
   };
-  const same = (a, b) => {
-    if (Math.abs(dot(a.way, b.way)) < 0.999) return false;
-    const off = b.at.map((v, k) => v - a.at[k]);
-    return Math.hypot(...cross(off, a.way)) < 0.5;
-  };
   for (const own of part.round) {
-    if (near.some(other => other.round.some(face => same(own, face)))) add(own.way, 0);
+    if (near.some(other => other.round.some(face => coaxial(own, face)))) add(own.way, 0);
     else add(own.way, 1);
   }
   for (const face of part.flat.slice(0, 3)) add(face.way, 1);
@@ -261,7 +270,9 @@ export function pathsFor({ parts, meshes, arriving, seconds = 20 }) {
     const fa = placed(frames, a, d, n), fb = placed(frames, b, d, n);
     const moved = from ? { ...fa, origin: [d.u, d.v, d.w].map((axis, k) => fa.origin[k] + dot(from, axis)) } : fa;
     const step = Math.min(5, Math.max(0.3, Math.min(a.size, b.size) / 14));
-    known.set(key, found = { s: reachOf(moved, fb, limit, step, fa), limit });
+    const axes = from ? [] : a.round.filter(own => Math.abs(dot(own.way, d.w)) > 0.999 && b.round.some(face => coaxial(own, face)))
+      .map(own => [dot(own.at, d.u), dot(own.at, d.v)]);
+    known.set(key, found = { s: reachOf(moved, fb, limit, step, axes), limit });
     return found.s;
   }
 
@@ -271,11 +282,14 @@ export function pathsFor({ parts, meshes, arriving, seconds = 20 }) {
     let exit = 0;
     for (const other of near.get(i)) if (present.has(index.get(other.ref))) exit = Math.max(exit, high(other.box, w) - own);
     exit = Math.min(exit, diagonal);
-    return { exit, long: Math.max(reach, exit + 2) };
+    let out = 0;
+    for (const j of present) if (j !== i) out = Math.max(out, high(all[j].box, w) - own);
+    const long = Math.max(reach, exit + 2);
+    return { exit, long, clear: Math.max(long, out + 1) };
   }
 
   // The nearest clash along direction n, and how many parts there are in the way.
-  function test(i, n, count, from, limit = span(i, n).long, along) {
+  function test(i, n, count, from, limit = span(i, n).clear, along) {
     let first = Infinity, blockers = 0;
     const way = [];
     for (const j of present) {
@@ -303,10 +317,8 @@ export function pathsFor({ parts, meshes, arriving, seconds = 20 }) {
       .map(([n, tier]) => ({ n, tier, ...span(i, n) }))
       .sort((a, b) => a.tier - b.tier || a.exit - b.exit
         || head(i, b.n) - head(i, a.n));
-    for (const { n, exit, long } of ranked) {
-      const { first } = test(i, n, false);
-      // out of its fit before the first thing in the way: it starts short of that
-      if (first >= long || first > exit + 1) return [dirs.list[n].w.map(v => v * Math.min(long, first - 0.5))];
+    for (const { n, long, clear } of ranked) {
+      if (test(i, n, false).first >= clear) return [dirs.list[n].w.map(v => v * long)];
     }
     return null;
   }
@@ -323,9 +335,12 @@ export function pathsFor({ parts, meshes, arriving, seconds = 20 }) {
       const ways = new Map([...group].flatMap(i => waysOf(i)).sort((a, b) => b[1] - a[1]));
       for (const [n] of [...ways].sort((a, b) => a[1] - b[1])) {
         if (late()) return null;
-        let long = reach;
-        for (const i of group) long = Math.max(long, span(i, n).long);
-        if ([...group].every(i => test(i, n, false, null, long, group).first >= long)) {
+        let long = reach, clear = 0;
+        for (const i of group) {
+          const its = span(i, n);
+          [long, clear] = [Math.max(long, its.long), Math.max(clear, its.clear)];
+        }
+        if ([...group].every(i => test(i, n, false, null, clear, group).first >= clear)) {
           return new Map([...group].map(i => [i, [dirs.list[n].w.map(v => v * long)]]));
         }
       }
@@ -359,8 +374,7 @@ export function pathsFor({ parts, meshes, arriving, seconds = 20 }) {
       const one = dirs.list[n].w.map(v => v * (first - 0.5));
       for (const [m] of waysOf(i)) {
         if (Math.abs(dot(dirs.list[n].w, dirs.list[m].w)) > 0.5) continue;
-        const long = diagonal * 0.3;
-        if (test(i, m, false, one, long).first >= long) return [one, one.map((v, k) => v + dirs.list[m].w[k] * long)];
+        if (test(i, m, false, one, diagonal).first >= diagonal) return [one, one.map((v, k) => v + dirs.list[m].w[k] * diagonal * 0.3)];
       }
     }
     return null;
@@ -379,6 +393,17 @@ export function pathsFor({ parts, meshes, arriving, seconds = 20 }) {
       if (ready.size) break;
     }
     // What is smaller comes off first, so that it goes on after what holds it.
+    // A part does not come after a smaller one that sits in or on it alone, as a key does its shaft: it stays until
+    // that one has left.
+    const holders = j => near.get(j).map(p => index.get(p.ref)).filter(k => present.has(k) && all[k].size > all[j].size * 1.2);
+    const carries = i => near.get(i).some(p => {
+      const j = index.get(p.ref);
+      if (!todo.has(j) || ready.has(j)) return false;
+      const held = holders(j);
+      return held.length === 1 && held[0] === i;
+    });
+    const empty = new Map([...ready].filter(([i]) => !carries(i)));
+    if (empty.size) ready = empty;
     const smaller = new Map([...ready].filter(([i]) => !near.get(i).some(p => {
       const j = index.get(p.ref);
       return ready.has(j) && all[j].size * 1.2 < all[i].size;

@@ -49,7 +49,7 @@ def paths(parts, meshes, arriving, seconds=60):
             "const job = JSON.parse(readFileSync(new URL('./in.json', import.meta.url)));\n"
             "const began = performance.now();\nconst out = pathsFor(job);\n"
             "console.log(JSON.stringify({ ...out, ms: performance.now() - began }));\n", "utf-8")
-        done = subprocess.run(["node", str(Path(folder, "run.mjs"))], capture_output=True, text=True)
+        done = subprocess.run(["node", str(Path(folder, "run.mjs"))], capture_output=True, encoding="utf-8")
         assert done.returncode == 0, done.stderr
         return json.loads(done.stdout)
 
@@ -93,11 +93,15 @@ def clashes(volumes, there, waves, ways):
                 if any(box[k] + min(p[k] for p in points) > there_box[k + 3]
                        or box[k + 3] + max(p[k] for p in points) < there_box[k] for k in range(3)):
                     continue
-                final = (moving ^ still).volume()
+                common = moving ^ still
+                final = common.volume()
                 for a, z in zip(points, points[1:]):
                     for k in range(1, PLACES + 1):
                         at = [p + (q - p) * k / PLACES for p, q in zip(a, z)]
-                        more = (moving.translate(at) ^ still).volume() - final
+                        meet = moving.translate(at) ^ still
+                        # where it is counts too: only what overlaps in the place, of the one and of the other
+                        more = max(meet.volume() - final, (meet - common).volume(),
+                                   (meet.translate([-v for v in at]) - common).volume())
                         if more > max(1.0, 0.002 * min(moving.volume(), still.volume())):
                             found[ref, other] = max(found.get((ref, other), 0), round(more, 1))
         there |= set(wave)
@@ -174,6 +178,9 @@ class Paths(unittest.TestCase):
         shell = b.Box(40, 40, 40) - b.Box(30, 30, 30)
         got = self.arrive({"shell": shell, "core": b.Box(10, 10, 10)}, ["core"])
         self.assertEqual(got["paths"]["core"]["legs"], [])
+        # nor does it start in mid-air inside a closed space that is wider than its way is long
+        got = self.arrive({"shell": b.Box(200, 200, 200) - b.Box(190, 190, 190), "core": b.Box(10, 10, 10)}, ["core"])
+        self.assertEqual(got["paths"]["core"]["legs"], [])
 
     def test_a_ring_in_a_groove_does_not_hold_back_the_gear(self):
         shaft = rod(5, 0, 40) - (rod(6, 26, 27) - rod(4, 26, 27)) + rod(8, 5, 10)
@@ -190,6 +197,39 @@ class Paths(unittest.TestCase):
         got = self.arrive({"wheel": wheel, "motor/body": body, "motor/rotor": rotor}, ["motor/body", "motor/rotor"])
         for ref in ("motor/body", "motor/rotor"):
             self.comes_from(got, ref, (0, 0, -1))
+
+    def test_a_key_does_not_come_before_the_shaft_that_it_sits_in(self):
+        # the shaft can leave to the side at once; the key only after the cap over it
+        shaft = rod(6, 0, 40) - b.Pos(5, 0, 20) * b.Box(4, 4, 12)
+        key = b.Pos(5.5, 0, 20) * b.Box(5, 4, 12)
+        cap = b.Pos(10, 0, 20) * b.Box(4, 8, 8)
+        got = self.arrive({"shaft": shaft, "key": key, "cap": cap}, ["shaft", "key", "cap"])
+        waves = {ref: way["wave"] for ref, way in got["paths"].items()}
+        self.assertLess(waves["shaft"], waves["key"])
+        self.assertLess(waves["key"], waves["cap"])
+
+    def test_an_overlap_frees_only_itself_and_not_the_wall_beyond(self):
+        # a floor of 5 mm and a roof, open to the sides: a block stands 0.1 mm deep in the floor
+        frame = (b.Pos(0, 0, -2.5) * b.Box(60, 30, 5) + b.Pos(0, 0, 25) * b.Box(60, 30, 5)
+                 + b.Pos(0, 12.5, 11.25) * b.Box(60, 5, 22.5))
+        got = self.arrive({"frame": frame, "block": b.Pos(0, 0, 9.9) * b.Box(20, 20, 20)}, ["block"])
+        legs = got["paths"]["block"]["legs"]
+        self.assertTrue(all(-1e-6 < p[2] < 2.7 for p in legs), legs)  # neither into the floor nor into the roof
+
+    def test_holes_through_both_walls_do_not_free_the_way_through_the_walls(self):
+        # a plug a little large for its tube, and a hole through both: along the hole, the plug would cut the tube
+        hole = b.Pos(0, 0, 10) * b.Rot(90, 0, 0) * b.Cylinder(2, 80)
+        tube = rod(30, 0, 100) - rod(28, 0, 100) - hole
+        got = self.arrive({"tube": tube, "plug": rod(28.05, 0, 20) - hole}, ["plug"])
+        legs = got["paths"]["plug"]["legs"]
+        self.assertTrue(all(abs(p[0]) < 1e-6 and abs(p[1]) < 1e-6 for p in legs), legs)
+
+    def test_a_part_too_large_to_look_at_whole_is_not_taken_as_free(self):
+        # a cover in a tray with many holes, and a lip over one of its edges
+        tray = b.Pos(0, 0, -2) * b.Box(900, 900, 4)
+        tray -= [b.Pos(x * 55 - 385, y * 55 - 385, -2) * b.Cylinder(5, 4) for x in range(15) for y in range(15)]
+        tray += b.Pos(-452.5, 0, 5) * b.Box(5, 900, 14) + b.Pos(-446, 0, 10.5) * b.Box(18, 900, 3)
+        self.arrive({"tray": tray, "cover": b.Pos(0, 0, 2) * b.Box(898, 898, 4)}, ["cover"])
 
     def test_many_parts_in_time(self):
         shapes, plate = {}, b.Box(300, 200, 10)
