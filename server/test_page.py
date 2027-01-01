@@ -871,6 +871,25 @@ def colors_after_a_reload(page, api, load, folder, errors):
 FAULTS.append(colors_after_a_reload)
 
 
+def live_after_an_older_build(page, api, load, folder, errors):
+    """Live after a look at a build that had only one sub-assembly hides nothing that nobody hid."""
+    file = opened(page, api, load, folder, "tabs.py", MACHINE)
+    grown = MACHINE.replace("show(", 'motor = Pos(60, 0, 0) * Box(5, 5, 5)\nmotor.label = "motor"\nshow(').replace("children=pins), plate]", "children=pins), plate, motor]")
+    file.write_text(grown, "utf-8")
+    wait_until(page, "app.viewer.model.parts.length === 4", 240)
+    api("view", {"hidden": ["machine/plate"], "by": "claude"})
+    settled(page, api)
+    page.locator("#track .slot").all()[-2].click()
+    wait_until(page, "!!app.past && app.viewer.model.parts.length === 3")
+    page.wait_for_timeout(700)
+    page.locator("#bLive").click()
+    view = settled(page, api)["view"]
+    assert view["hidden"] == ["machine/plate"], f"Live hid more parts: {view['hidden']}"
+
+
+FAULTS.append(live_after_an_older_build)
+
+
 def stressed(page, api, load, folder):
     """A strength finding keeps its picture through a build, with the arrow of a section in the middle of the part."""
     loaded = folder / "loaded.py"
