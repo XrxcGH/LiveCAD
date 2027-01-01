@@ -837,7 +837,7 @@ FAULTS.append(reset_under_a_finding)
 def escape_after_a_build(page, api, load, folder, errors):
     """Escape after a build puts back neither a face of a changed part nor a joint position past its new limit."""
     file = opened(page, api, load, folder, "escape.py", window_text())
-    api("view", {"pose": {"Swing": 80}, "selection": ["win/plate#face0"], "by": "claude"})
+    api("view", {"pose": {"Swing": 80}, "selection": ["win/plate#face1"], "by": "claude"})
     settled(page, api)
     finding(page, "Take the same space")
     assert settled(page, api)["view"]["highlight"], "no finding is lit"
@@ -880,7 +880,7 @@ def live_after_an_older_build(page, api, load, folder, errors):
     api("view", {"hidden": ["machine/plate"], "by": "claude"})
     settled(page, api)
     page.locator("#track .slot").all()[-2].click()
-    wait_until(page, "!!app.past && app.viewer.model.parts.length === 3")
+    wait_until(page, "!!app.past && app.viewer.model.of?.parts.length === 3")
     page.wait_for_timeout(700)
     page.locator("#bLive").click()
     view = settled(page, api)["view"]
