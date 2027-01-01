@@ -49,7 +49,7 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
     "error": null,                 // or { "message", "file", "line", "traceback" }
     "shown": 6,                    // last good build, the one to draw; null before the first
     "previous": 5,                 // the good build before it, for compare; or null
-    "summary": { "parts": 2, "volume": 21000.0, "area": 9000.0, "bbox": [[x,y,z],[x,y,z]], "warnings": ["post is not a valid solid"] },
+    "summary": { "parts": 2, "volume": 21000.0, "area": 9000.0, "bbox": [[x,y,z],[x,y,z]], "warnings": ["post is not a valid solid"] },   // with requirements and dropped, see Requirements
     "change": { "volume": -120.0, "added": [], "removed": [], "changed": ["bracket/post"] },  // against previous; or null
     "at_once": 0                   // made parts with a number that the build before did not have; 0 for the first build of a file that had parts
   },
@@ -121,7 +121,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `GET /api/diff.json?b=6` | | What build 6 added and removed, see Compare. |
 | `POST /api/shot` | `{ "width": 1200, "height": 800, "scene"?, "path"?, "overwrite"? }` | Asks the newest page for a picture, answers `{ "png": "base64" }`, or `{ "path", "size" }` when it is written to a `.png`. 409 when no page is open, 504 after 10 s without an answer. |
 | `POST /api/record` | `{ "entries": [...] }` | Adds to the project record, see Report. |
-| `POST /api/report` | See Report | Writes the project report, answers `{ "path", "pages", "missing": [...], "undrawn": [...], "film" }`: sections with nothing to say, and what the drawings lack. It first waits up to 180 s for a film that is being made, which the report then lists, and then up to 60 s for a build and its checks. `film` is `null`, the last film's error, or `"still running"`. |
+| `POST /api/report` | See Report | Writes the project report, answers `{ "path", "pages", "missing": [...], "undrawn": [...], "film", "checking" }`: sections with nothing to say, and what the drawings lack. `checking` says that checks still run, so the report does not have their results. It first waits up to 180 s for a film that is being made, which the report then lists, and then up to 60 s for a build and its checks. `film` is `null`, the last film's error, or `"still running"`. |
 | `GET /api/model.json?b=6` | | The build's parts, see Build files. 404 when it is gone. |
 | `GET /api/field?key=KEY` | | A stress result, see Checks. |
 | `GET /api/mesh/HASH` | | One mesh, see Build files. It never changes. |
@@ -173,6 +173,22 @@ A script gives a part or a labeled Compound a mass limit in kg, `elevator.max_ma
 
 The state's `mass.limits` has each with its `mass` in grams, weighed with the materials and densities that the window has, and `missing`, the number of its parts without a mass: for want of a density, which `mass.missing` names, or of a volume, as an open surface, which `mass.surfaces` names. A drawn line or point weighs nothing and does not count. A limit is over when `mass` is above `max` (both are rounded to a microgram). One that is not over while parts are missing is not known to be kept: checks with no finding then read "Passed, 1 limit not checked", and not in green, as with `unclosed` of the checks. Each one over counts as a thing to look at, as a finding of a check does.
 
+### Requirements
+
+A script says with `require` of `library/` what a part or a labeled Compound has to keep: a size, a gap, a mass, or a number that it computes. They hang on the shape as `_required`, so copies, kept parts, and sub-assemblies in other files bring theirs, and a boolean, a fillet, or a mirror makes a shape without them. One whose name then is on no part that is shown is listed as not known, with an empty `ref` and no `refs`.
+
+A mass with a name is the mass limit of its part, with `"name"` in `limits` of `model.json` and in the state's `mass.limits`. The worker measures the others at the end of the build, in the pose that each one names, and writes them into the summary. A script without any has no such key, and nothing is measured:
+
+`"requirements": [ { "name": "Clear of the frame", "ref": "crane/boom", "ok": false, "text": "4.99 mm between tip and post, at least 5", "refs": ["crane/boom/tip", "crane/frame/post"], "pose": { "Luff": 90 } } ]`
+
+`ok` is `null` when it is not known whether it is kept. It is so when the limit is within what a mesh can be off and the exact shapes cannot tell either, when a joint or a part of that name is not there, when two different requirements have one name (two mass limits with one name are each judged by their own limit), when a number is not finite, and when the 3 seconds for all of them are over. `text` then says why. It never fails a build. Distances are measured on the meshes, and on the exact shapes where those leave it open, unless too many of their faces are close to each other. They are kept for the next builds.
+
+A joint's name in `pose` means the closest joint of that name in the tree, so each copy of an arm is measured with its own shoulder moved. A name with a number is that one joint, and the other names are still the closest. `pose` in the summary has the names that the model gives them. A size, or a gap with `to`, is not known when a name in its pose moves no part of what is measured, as when a cut dropped the joint and the name now means another's.
+
+A gap without `to` is between each part inside and each part outside, except the pairs that touch as built (within 0.05 mm), which hold it. Such a pair is broken when the two cut into each other in the pose, by more than their meshes can be off, and not known when they do so as built too and the pose makes it more.
+
+`"dropped": ["Clear of the frame", "Mass (left on 1 of 2 parts)"]` in the summary names those that the build before had, or had on more parts. The activity line of the build says it too. A broken one counts as a thing to look at. With one that is not known, checks with no finding read "Passed, 1 not known", and not in green.
+
 ### Checks
 
 After every build the server checks it in the background, in slices of about 3 seconds in a warm worker that no build needs. A newer build ends the check. What was looked at once is kept in `checks.json` in the data folder, so the next check looks only at what changed.
@@ -190,6 +206,8 @@ After every build the server checks it in the background, in slices of about 3 s
   "unclosed": [ref],               // no closed solids, so overlaps with them can be missed: each open surface, and a part that
                                    // is a solid with one, or whose mesh has a gap, where it was not checked: in motion, or
                                    // as built when the exact check failed
+  "screws": { "findings": [ { "rule": "short", "text": "...", "count": 4, "screws": [ref], "parts": [ref] } ],   // or "pass", "off", "held"
+              "checked": 12, "skipped": [ { "why": "a slot, or a hole that is open to one side", "count": 2, "screws": [ref] } ] },
   "making": [ { "refs": [ref], "process": "laser", "name": "Laser cut",
                 "findings": [ { "rule": "hole-size", "text": "...", "faces": [3, 5] } ] } ],   // only parts with findings
   "strength": [ { "refs": [ref], "ok": true, "safety": 3.1, "needs": 2, "stress": 88, "yield": 276, "deflection": 0.2, "limit": null,
@@ -197,6 +215,8 @@ After every build the server checks it in the background, in slices of about 3 s
                   "where": [x,y,z], "field": KEY, "notes": ["..."] } ]   // the numbers are null when it could not be solved
 }
 ```
+
+`screws` is about the screws, nuts, and heat-set inserts of `bd_warehouse` and round holes: a screw that does not pass its hole (`pass`), sits beside its thread (`off`), has no thread, nut, or insert, or only a hole that gives under 50% of a full thread (`held`), or too little thread in it (`short`, by the rule of `machining.engagement`). A clearance hole behind the thread is `held` only when no other checked screw joins that part to the part with the thread (to what a nut's or an insert's screw clamps), and is not looked for behind a set screw. A tapped hole counts as thread over its whole length, unless the part's `drawing` thread for that diameter says a `depth`. `screws` and `whole` (the screws that rely on such a hole) are there only when the model has them. What they explain is not an overlap as well. In `model.json` such a part has `"fastener": { "kind": "screw", "d": 5, "pitch": 0.8, "length": 40, "thread": [18, 40] }`, `thread` from the head down, with `set` or `shoulder` true for a set or shoulder screw; a nut or insert has `length` and no `thread`.
 
 In a strength result, `buckling` is the factor on the loads at which the part buckles, and it must reach `needs`. It is also `null` when the loads do not make the part buckle below 1000 times. `frequency` is the lowest natural frequency in Hz of the part as it is held, with the masses that the study says it carries (one at a point turns about its own center as if it were spread like its faces), and lowered for loads that press it: by a factor of at most the root of 1 - 1 / `buckling`. `above` is the least frequency the study asks for. A density set in the window counts in place of the study's, at once, and a note says so. When it is below that of the solid material, as with infill, that note adds that stiffness and strength are still those of the solid material. A material set in the window does not count: the study fails with a note, until the script has that material.
 
@@ -223,18 +243,20 @@ What is ordered and not drawn, such as sheets, wire, connectors, glue, or tape, 
 
 ### Drawings
 
-`server/cad_drawing.py` lays out the sheets in the worker, and `server/drawing.py` prints them as a PDF, in a process of its own. Of several parts comes first the assembly, with balloons and a parts list, then a sheet for each different part that is made: views, sizes, holes, bends, notes, and a title block. Wires are not drawn: under the picture of the assembly stands how many it leaves out, without those that are bought. Every number is measured from the shape. What the shape cannot tell, the script says with `part.drawing`, a dictionary of any of these:
+`server/cad_drawing.py` lays out the sheets in the worker, and `server/drawing.py` prints them as a PDF, in a process of its own. Of several parts comes first the assembly, with balloons and a parts list, then a sheet for each different part that is made: views, sizes, holes, bends, notes, and a title block. Wires are not drawn: under the picture of the assembly stands how many it leaves out, without those that are bought. Every number is measured from the shape but the nominal diameter of a fit: a class counts from the designer's diameter, so under a class such as H7 the sheet prints that. What the shape cannot tell, the script says with `part.drawing`, a dictionary of any of these:
 
 | Key | Value |
 | --- | --- |
 | `tolerance` | General tolerance, such as `"±0.1 mm unless stated"`. |
 | `finish` | Surface finish, such as `"Ra 1.6"`. |
-| `fits` | `[ { "diameter": 22, "text": "H7" } ]`: added to every hole or shaft of that diameter. |
-| `threads` | `[ { "diameter": 8.5, "text": "M10×1.5 - 6H" } ]`: a hole of that diameter is tapped. The fit check takes an overlap no deeper than a thread as meant where the hole, or what is in it, has that diameter. Screws and nuts of `bd_warehouse` name their thread by themselves, and retaining rings their groove; a bought part with a modeled thread there needs no name. |
+| `fits` | `[ { "diameter": 22, "text": "H7" } ]`: added to every hole or shaft of that diameter, and where `bore()` of `machining` cut a seat for it, only there. A class in small letters is for a shaft and one in capitals for a hole. On a gear, holes beside a bore of their size take no fit. |
+| `threads` | `[ { "diameter": 8.5, "text": "M10×1.5 - 6H" } ]`: a hole of that diameter is tapped. With `"depth": 8`, the sheet prints the depth when the text gives none, and the screw check counts no more than that many mm of thread from the end where the screw goes in. The fit check takes an overlap no deeper than a thread as meant where the hole, or what is in it, has that diameter. Screws and nuts of `bd_warehouse` name their thread by themselves, and retaining rings their groove; a bought part with a modeled thread there needs no name. |
 | `datum` | `[x, y, z]`: where the sizes start, in the part's own coordinates. |
 | `notes` | `[text]`. |
 
 `shop.json` beside the model holds what is the same on all sheets: `{ "drawing": { "paper": "mm" or "inch", "projection": "third" or "first", "tolerance", "finish", "drawn_by" } }`. Without them a sheet is in mm, on the smallest paper that fits, in third angle projection, and its tolerance says "Not stated".
+
+After a `.pdf` export, `/api/export` and `/api/report` also answer what the sheets leave open or say against the model, only when there is something: `"gaps": [ { "rule": "depth", "text": "...", "parts": ["GBX-102 Front Plate"] } ]`. Only parts that are made are looked at. The rules, the worst first: `thread` (a callout that does not fit its hole, a depth that the hole cannot hold, or a screw that holds in a hole whose thread is not named), `fit` (a model outside the limits of its class, a class on a diameter that is not nominal, or a bore with the size of a fit that is not named), `number` (one number on different parts), `depth`, `tolerance`, `material`, `sizes` (left to the CAD model), and `unread` (what was not compared), which is not counted. The depth of a thread is read only as `x 12`, `12 deep`, or `depth 12` right behind the thread and its class. A note of the designer can close an open point, never a contradiction of size or depth. The download names the count in the header `X-Gaps`, and an export that counts any adds a line of kind `export` to the activity. An empty list means that none of these was found, not that the drawing is complete.
 
 ### Moving the camera
 
@@ -279,7 +301,7 @@ The server keeps its data in `--data`: every build, the activity, and how the vi
                                    // gets the opposite, turned by the joint's value at that time.
                                    // The moment is about the joint's point, which goes along on a slide
       "drive": [0.5, 1.8],         // of a joint that follows another: the most that it gets from it, N·m or N
-      "torque": [1.67, 1.8], "power": 3.5, "stall": 0.93,   // with a motor: the largest at the joint, in W, and its share of the stall torque
+      "torque": [1.67, 1.8], "power": 3.5, "stall": 0.93,   // with a motor: the largest at the joint, in W, and its share of the stall torque (not of `limit=`)
       "goals": [ { "target": 35, "settled": 0.47, "overshoot": 0.66 } ] } },   // settled: seconds to within 2%, or "never"
     "energy_J": 0.49,
     "contacts": [ { "a": ref, "b": "floor", "force": 20, "t": 1 } ],   // the five hardest
@@ -352,7 +374,7 @@ A film is playback saved as an MP4 file (H.264). The page draws every frame at i
 
 The server sends event `film` with this and an `id` to the newest page. The page sends its progress to `POST /api/film/ID/progress` as `{ "done": 0.4 }` and the finished file to `POST /api/film/ID`, or `{ "error": "..." }` to `POST /api/film/ID/error`. The server writes the file as it arrives, up to 4 GB, to a temporary name beside `path`, and then renames it. Progress shows in `film`. The person's own film from the page is a download and does not pass through the server.
 
-With `motion`, the film is longer than `seconds` by 2 seconds for each pose, 60 at most, and one at the end. `true` moves each joint through its limits in turn, and a hinge without limits half a turn each way. It starts and ends as built. The camera makes room for the whole way, and the caption names the joint that moves and its value. `"simulation"` plays the last simulation of the shown build in real time instead.
+With `motion`, the motion takes 2 seconds for each pose, 60 at most, and one at the end, and the history gets what that leaves of `seconds`, but no less than a fifth of it: the film is longer only when the motion takes more than about four fifths, or when `speed` is given. `true` moves each joint through its limits in turn, and a hinge without limits half a turn each way. It starts and ends as built. The camera makes room for the whole way, and the caption names the joint that moves and its value. `"simulation"` plays the last simulation of the shown build in real time instead.
 
 A new part glides into place with a short fade, a changed part changes with a short glow, and a removed part fades out. In a film faster than that, these get shorter, never longer than the time to the next build.
 
@@ -377,7 +399,7 @@ The report is a PDF: a summary of one or two pages, then a binder with the reque
 The rest comes from three places. What is not there is left out or named as missing, and never filled in.
 
 1. **The model**: the shown build, its parts, its checks, its history, and pictures from the open page.
-2. **`requirements.md` beside the model**: each Markdown table there whose heads have `Requirement` (with `Value`, `Source`, `Check`, `Result`), `Document` (with `Version`, `Place`, `Address`, `Used for`), or `Decision` (with `Why`).
+2. **`requirements.md` beside the model**: each Markdown table there whose heads have `Requirement` (with `Value`, `Source`, `Check`, `Result`), `Document` (with `Version`, `Place`, `Address`, `Used for`), or `Decision` (with `Why`). A requirement that the build measured, one with the same name but for case and spaces at its ends, takes its result from there. Measured ones that are in no table get a row of their own without a source. Two rows with the name of a measured one are both "not known". A result that nothing measured stays as it is written, and the report says that it was written by hand.
 3. **The project record**, `record.jsonl` in the data folder. The plugin adds to it when a turn ends that worked on the model. One line each, with `t` in milliseconds:
 
 | Line | Fields |

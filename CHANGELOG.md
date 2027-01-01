@@ -2,6 +2,43 @@
 
 What changed for you in each version.
 
+## 0.7.0
+
+### New
+
+- **Screwed joints.** The checks now look at every screw of `bd_warehouse`: whether it passes its holes, whether a tapped hole, a nut, or a heat-set insert holds it, and whether enough thread holds for the material. Screws in slots, modeled threads, and screws from STEP files, known by their names, are counted as not checked. A hole that gives under half a thread holds nothing. A tapped hole counts over its whole length, unless the model says how deep its thread is.
+- **Open points of drawings.** An export of drawings and a report say what the sheets leave open or say against the model: a thread or a fit that does not match its hole, one number on two parts, a thread without a depth, no general tolerance or material, and what was not compared. A screw that holds in a hole whose thread is not named is among them. A fit such as `H7` is now printed on the designer's diameter.
+- **Screw lengths and inch threads.** `screw_length` of `machining` gives the shortest standard length that holds, and `tapped` and `engagement` take inch sizes such as `#10-32` and `1/4-20`.
+- **Gears and motor mounts.** A gear drawing states the pressure angle, the profile shift, and the tooth form of a gear of `gears`, and `bought` gives the sizes that a NEMA 17, 23, or 34 motor is mounted by.
+- **Requirements that every build checks.** Claude can write a requirement into the model: a size, a gap to another part, a mass, or a number such as a gear ratio, also with the joints in a position that you name. Every build then says whether it is kept, broken, or not known. The Checks panel lists them first and shows the two parts and the position, and the report says which results were measured and which were written by hand.
+
+### Motion
+
+- `motor()` takes `limit=`, the largest torque where the current is limited, so the speed under load stays right.
+
+### Fixed
+
+- A flat plate with a bore that steps down more than once now gives a DXF.
+
+- The `seconds` of a film are its whole length, with the motion at its end.
+- A fit stays off a plain hole of the same size where `bore()` cut the seat.
+- A flat export that a chamfer stops names the face, and measuring between toothed parts takes about half the time.
+- A finding that is lit no longer puts its old view over a reset by Claude or over another window.
+- Escape after a build no longer brings back a face or a joint position that the new build does not have.
+- Show all removes colors that stayed after the window was loaded again.
+- Live, after a look at an older build, no longer hides parts that nobody hid.
+- A finding under In motion shows its worst position also while a simulation is on screen.
+- Escape on a dialog no longer puts the section of one model on the next one.
+- A joint played while a finding is lit keeps its position in a narrow window.
+- A file that Claude wrote no longer shows as what the next build was for, nor as a caption in a film.
+- A report made while the checks still run says so, and one during which a save failed is not written as if all were well.
+- Access keys with a number in their name, and passwords with a suffix, no longer reach the model script.
+- A tab picked while an older build is on screen no longer hides every part when you go back to Live.
+- A nut on a rod thicker than its thread is an overlap.
+- The shaft of a stepper motor on a joint of its own no longer overlaps the motor's body.
+- A film whose encoder fails gives its reason also while a build loads, and one whose encoder stalls can be canceled, also at its last step.
+- A finding that goes out when the checks end no longer flies the camera back after someone moved it.
+
 ## 0.6.0
 
 ### New

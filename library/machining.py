@@ -5,7 +5,7 @@ A cutter starts at Z=0 and goes down into the part: move it to the face, then su
 import math
 import warnings
 
-from bd_warehouse.fastener import Screw, SocketHeadCapScrew
+from bd_warehouse.fastener import Screw, SocketHeadCapScrew, decode_imperial_size
 from build123d import (BuildSketch, Compound, Edge, Face, Kind, Mode, Plane, SlotOverall, Solid, Vertex, Wire,
                        offset)
 
@@ -35,6 +35,17 @@ def full_size(size):
         if full.split("-")[0] == size:
             return full
     raise ValueError(f"There is no thread size {size}: use one such as M3 or M8-1.")
+
+
+def thread_size(size):
+    """(size as bd_warehouse writes it, major diameter, pitch) of "M5", "M8-1", "#10-32", or "1/4-20"."""
+    if size.startswith("M"):
+        size = full_size(size)
+        diameter, pitch = map(float, size[1:].split("-")[:2])
+        return size, diameter, pitch
+    if size in Screw.tap_hole_data:
+        return size, *decode_imperial_size(size)
+    raise ValueError(f"{size} is not a thread size: use one such as M3, M8-1, #10-32, or 1/4-20.")
 
 
 def corners(face):
@@ -127,15 +138,15 @@ def bore(diameter, depth, fit):
 
 
 def tapped(size, depth, blind=True):
-    """Tap drill cutter. `depth` is the thread depth if blind, else the thickness to drill through."""
+    """Tap drill cutter, for "M5" or "1/4-20". `depth` is the thread depth if blind, else the thickness to drill through."""
     positive(depth=depth)
-    size = full_size(size)
+    size, diameter, pitch = thread_size(size)
     if size not in Screw.tap_hole_data:
         raise ValueError(f"There is no tap drill for {size}: use a size such as M3 or M8-1.")
-    diameter, pitch = map(float, size[1:].split("-")[:2])
     table = Screw.tap_hole_data[size]["Soft"]
     # the table is wrong for a few sizes, such as M22-2.5: diameter less pitch is the shop rule
-    r = (table if abs(table - (diameter - pitch)) <= 0.2 else diameter - pitch) / 2
+    # inch drills come in steps, so a published one is up to 0.22 mm off that rule
+    r = (table if abs(table - (diameter - pitch)) <= (0.2 if size.startswith("M") else 0.25) else diameter - pitch) / 2
     drill = depth + TAP_LEAD * pitch if blind else depth
     cutter = Solid.make_cylinder(r, drill, Plane((0, 0, -drill)))
     if blind:
@@ -148,7 +159,47 @@ def engagement(size, material):
     """Least thread depth in mm for "steel", "aluminum", or "plastic"."""
     if material not in ENGAGEMENT:
         raise ValueError(f'There is no material "{material}": use "steel", "aluminum", or "plastic".')
-    return float(full_size(size)[1:].split("-")[0]) * ENGAGEMENT[material]
+    return thread_size(size)[1] * ENGAGEMENT[material]
+
+
+def screw_length(size, grip, hold, kind=None):
+    """The shortest standard screw length that has `hold` mm of thread past `grip` mm, such as the plates it clamps.
+
+    Both are measured from under the head, and from the top of a countersunk head. `kind` is a screw type of
+    bd_warehouse: socket head cap screws, "iso4762" or "asme_b18.3", when it is not given. The inch table of
+    bd_warehouse starts at 3/4 in: shorter inch screws are sold, so check a short inch joint yourself.
+    """
+    positive(hold=hold)
+    size = thread_size(size)[0]
+    kind = kind or ("iso4762" if size.startswith("M") else "asme_b18.3")
+    screw = next((cls for cls in Screw.__subclasses__() if kind in cls.types()), None)
+    if screw is None or size not in screw.sizes(kind) or kind not in Screw.nominal_length_range:
+        raise ValueError(f"bd_warehouse has no {size} screw of the type {kind} with standard lengths.")
+    longest = 0
+    for length in sorted(set(Screw.nominal_length_range[kind])):
+        if length < grip + hold - 1e-6:
+            continue
+        try:
+            made = screw(size, length, kind)
+        except ValueError:  # shorter than its own head
+            continue
+        # a metric size is listed from its shortest to its longest; for inch, "short" is where the shank starts
+        if size.startswith("M") and made.nominal_lengths and length not in made.nominal_lengths:
+            continue
+        start = made.length_offset() + made.grip_length + made.thread_offset  # where the thread starts
+        # no screw has thread in the two pitches under its head, and a thinner grip than that is no plain shank
+        if start > max(grip, 2 * made.thread_pitch) + 1e-3:
+            longest = max(longest, min(start + made.thread_length, grip + hold) - max(start, grip))
+            continue
+        have = start + made.thread_length - max(start, grip)  # all of it past the grip: the screw goes that deep
+        if have >= hold - 1e-6:
+            if length - grip > hold + 1e-6:
+                print(f"screw_length: {size} x {length:g} goes {length - grip:.4g} mm past the grip: give the hole that depth.")
+            return length
+        longest = max(longest, have)
+    raise ValueError(f"No standard {size} screw of the type {kind} has {hold:g} mm of thread past {grip:g} mm"
+                     + (f": {longest:.3g} mm at most, since longer ones have a plain shank there" if longest > 0 else "")
+                     + ". Use a smaller grip or hold, or another type.")
 
 
 def shaft(steps, chamfer=0.5, undercuts=False):

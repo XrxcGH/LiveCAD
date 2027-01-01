@@ -3,7 +3,7 @@
 Bearing sizes follow ISO 15 (radial) and ISO 104 (thrust), with common miniature, inch, and flanged ones; rings
 follow DIN 471 (shafts) and DIN 472 (bores). The numbers were checked against makers' tables. Every part is one
 solid on the Z axis with `label`, `material`, and `process = "bought"`. What is inside a bearing, and the width and
-lugs of a ring, are drawn simply. Parallel keys are in bd_warehouse: `ShaftKey(shaft_diameter, length)`.
+lugs of a ring, are drawn simply. `nema_mount(17)` gives the sizes a motor is mounted by. Parallel keys are in bd_warehouse: `ShaftKey(shaft_diameter, length)`.
 """
 from difflib import get_close_matches
 from math import asin, cos, isclose, radians, sin, tan
@@ -222,6 +222,23 @@ def bore_groove(D):
     seat, width, *_ = ring_row(BORES, D, "bore")
     low = Plane((0, 0, -width / 2))
     return Solid.make_cylinder(seat / 2, width, low) - Solid.make_cylinder(D / 2 - 1, width, low)
+
+
+# Mounting face of NEMA frame size: square, hole spacing (square pattern), pilot diameter and height, and the shafts it comes
+# with, from Anaheim Automation's drawings L010174 (17), L010164 (23), and L010165 (34). The square differs a little by maker.
+NEMA = {
+    17: {"square": 42.2, "spacing": 31.0, "pilot": 22.0, "pilot_height": 2.0, "thread": "M3", "depth": 3.8, "shafts": (5.0,)},
+    23: {"square": 56.1, "spacing": 47.14, "pilot": 38.1, "pilot_height": 1.5, "hole": 5.1, "shafts": (6.35,)},
+    34: {"square": 85.9, "spacing": 69.6, "pilot": 73.03, "pilot_height": 1.5, "hole": 5.5, "shafts": (12.7, 15.875)},
+}
+
+
+def nema_mount(frame):
+    """What a NEMA 17, 23, or 34 motor is mounted by, in mm: "square", "spacing", "pilot", "pilot_height", "shafts", and
+    "thread" with "depth" (tapped in the motor) or "hole" (through its flange). Check the data sheet of the motor bought."""
+    if frame not in NEMA:
+        raise ValueError(f"There are no sizes for NEMA {frame}: use 17, 23, or 34.")
+    return dict(NEMA[frame])
 
 
 def dowel_pin(d, length):
