@@ -98,7 +98,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `GET /api/state?wait=60` | | The state, after waiting up to `wait` seconds for a running build to end. With a wait above 0, the watched files are looked at first, so that a save just made is built before the answer. |
 | `POST /api/open` | `{ "path": "...", "wait": 60 }` | Opens a `.py`, `.step`, `.stp` or `.brep` file, builds it and watches it. Waits up to `wait` seconds for the build to end, then answers the state. |
 | `POST /api/saved` | `{ "path": "...", "wait": 20 }` | Says that a file was just saved. When it is watched, builds at once instead of waiting for the watcher, then answers the state. Otherwise answers `null`. |
-| `POST /api/rest` | `{}` | Stops the idle workers, because the work went on in another model, or a session starts again and nobody may use this one. A check under way finishes and then lets its worker go too. The next job starts one again. |
+| `POST /api/rest` | `{}` | Stops the idle workers, because the work went on in another model. A check under way finishes and then lets its worker go too. The next job starts one again. |
 | `POST /api/rebuild` | `{ "wait": 60 }` | Builds again in a new process, then answers the state. |
 | `POST /api/check` | `{ "wait": 60 }` | Waits up to `wait` seconds for the checks of the newest build, then answers the state. |
 | `POST /api/run` | `{ "code": "...", "timeout": 30 }` | Runs Python on the shown shapes, see Asking by code. |
@@ -168,9 +168,9 @@ After the other checks, each joint goes through its limits while the others stay
 
 ### Mass limits
 
-A script gives a part or a labeled Compound a mass limit in kg, `elevator.max_mass = 8.6`; everything in it counts, a bought unit whole. A limit that is not a finite number above 0 fails the build. `model.json` lists them as `"limits": [ { "ref": "crane/elevator", "max": 8600 } ]`, `max` in grams, and each part that counts has `"limits": [0]`, indexes into that list; a part in none has no such key, and a build of an older version has no list.
+A script gives a part or a labeled Compound a mass limit in kg, `elevator.max_mass = 8.6`; everything in it counts, a bought unit whole. It goes on last: a boolean makes a new shape without it. A limit that is not a finite number above 0 fails the build. `model.json` lists them as `"limits": [ { "ref": "crane/elevator", "max": 8600 } ]`, `max` in grams, and each part that counts has `"limits": [0]`, indexes into that list; a part in none has no such key, and a build of an older version has no list.
 
-The state's `mass.limits` has each with its `mass` in grams, weighed with the materials and densities that the window has, and `missing`, the number of its parts without a mass, for want of a density or, as an open surface, of a volume. A limit is over when `mass` is above `max` (both are rounded to a microgram). One that is not over while parts are missing is not known to be kept. Each one over counts as a thing to look at, as a finding of a check does.
+The state's `mass.limits` has each with its `mass` in grams, weighed with the materials and densities that the window has, and `missing`, the number of its parts without a mass: for want of a density, which `mass.missing` names, or of a volume, as an open surface, which `mass.surfaces` names. A drawn line or point weighs nothing and does not count. A limit is over when `mass` is above `max` (both are rounded to a microgram). One that is not over while parts are missing is not known to be kept: checks with no finding then read "Passed, 1 limit not checked", and not in green. Each one over counts as a thing to look at, as a finding of a check does.
 
 ### Checks
 

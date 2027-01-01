@@ -16,16 +16,21 @@ What changed for you in each version.
 
 ### New
 
-- **Mass limits.** A part or an assembly can have a mass limit in kg, such as `elevator.max_mass = 8.6`, and every build says at once whether it is kept. Claude and the Checks panel name each one that is over and by how much, and say when parts without a mass leave it open. A material set in the window counts at once, and the assembly tree of the project report shows the limits.
+- **Mass limits.** A part or an assembly can have a mass limit in kg, such as `elevator.max_mass = 8.6`, and every build says at once whether it is kept. Claude and the Checks panel name each one that is over and by how much, and say when parts without a mass leave it open: the checks then read "Passed, 1 limit not checked", not "All checks passed". A material set in the window counts at once, and the assembly tree of the project report shows the limits.
 
 ### Changed
 
-- A session that you open again brings its last model back without keeping CAD processes waiting, which frees about 1.7 GB until you use it.
+- A few part sheets come out at a smaller scale or on the next larger paper, because the title block is taller.
 
 ### Fixed
 
+- A material set in the window runs the strength study again, also after you worked on another model in between. Before, the old result could stay there as passed.
 - The title block of a drawing has taller rows. Before, letters such as g and y touched the line under them.
 - The parts list of an assembly drawing writes out a long material when the names leave room for it.
+
+### Known problem
+
+- Since 0.2.0, the force and the moment that a simulation gives for a joint act on the part that the joint moves. A strength study of the part that holds the joint can have its load in the wrong direction. Claude's instructions now say so and how to turn the load, but nothing checks it. Check those studies by hand.
 
 ## 0.4.0
 

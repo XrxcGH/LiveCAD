@@ -19,28 +19,33 @@ export function names(refs) {
   return refs.every(r => nameOf(r).name === nameOf(refs[0]).name) ? `${first} × ${num(refs.length)}` : `${first} and ${num(refs.length - 1)} more`;
 }
 
-// "8.900 of 8.600 kg": the unit once when both have it.
-function ofLimit(grams, max) {
-  const [a, unit] = mass(grams), [b, other] = mass(max);
-  return unit === other ? `${a} of ${b} ${other}` : `${a} ${unit} of ${b} ${other}`;
+const isOver = one => one.mass > one.max;
+// As few more digits as it takes for `told`, so that one over its limit never reads as if it were not.
+const digits = told => { let more = 0; while (more < 6 && !told(more)) more++; return more; };
+
+// "8.900 of 8.600 kg".
+function ofLimit({ mass: grams, max }) {
+  const told = n => [mass(grams, n, max)[0], words(mass(max, n))];
+  return told(digits(n => grams <= max || told(n)[0] !== mass(max, n)[0])).join(' of ');
 }
 
 // The mass limits, over ones first. A limit counts its parts by index, as model.json lists them.
-function limited(limits) {
-  const { model } = app.viewer ?? {};
-  return [...limits].sort((a, b) => (b.mass > b.max) - (a.mass > a.max)).map(one => {
-    const over = one.mass > one.max, i = model?.limits?.findIndex(l => l.ref === one.ref);
-    const refs = (model?.parts ?? []).filter(p => p.info.limits?.includes(i)).map(p => p.ref);
+function limited({ limits = [], missing = [], surfaces = [] }) {
+  const { model } = app.viewer ?? {}, none = new Set([...missing, ...surfaces]);
+  return [...limits].sort((a, b) => isOver(b) - isOver(a)).map(one => {
+    const over = isOver(one), by = one.mass - one.max, i = model?.limits?.findIndex(l => l.ref === one.ref);
+    const refs = (model?.parts ?? []).filter(p => p.info.limits?.includes(i)).map(p => p.ref), without = refs.filter(r => none.has(r));
     const unknown = `${num(one.missing)} ${one.missing === 1 ? 'part has' : 'parts have'} no mass`;
-    return { key: `limit ${one.ref}`, title: shownName(one.ref), value: ofLimit(one.mass, one.max), bad: over, refs,
-      text: over ? `Over its limit by ${words(mass(one.mass - one.max))}.${one.missing ? ` ${unknown}, not counted.` : ''}`
+    return { key: `limit ${one.ref}`, title: shownName(one.ref), value: ofLimit(one), bad: over, open: !over && one.missing > 0, refs,
+      text: over ? `Over its limit by ${words(mass(by, digits(n => /[1-9]/.test(mass(by, n)[0]))))}.${one.missing ? ` ${unknown}, not counted.` : ''}`
         : one.missing ? `Not known to be kept: ${unknown}.` : 'Kept.',
+      more: without.length ? [`Without a mass: ${names(without)}.`] : [],
       highlight: Object.fromEntries(refs.map(r => [r, over ? FIRST : SECOND])) };
   });
 }
 
 // What there is to show, as groups of entries, the most serious first.
-function found(checks, limits = []) {
+function found(checks, weighed) {
   const { overlaps = [], loose = [], motion = [], making = [], strength = [] } = checks ?? {};
   const name = ref => shownName(ref);
   const paint = (refs, color) => Object.fromEntries(refs.map(r => [r, color]));
@@ -85,9 +90,10 @@ function found(checks, limits = []) {
     };
   });
   const weak = strong.filter(s => s.bad).length;
-  const heavy = limited(limits), over = heavy.filter(s => s.bad).length;
+  const heavy = limited(weighed ?? {}), over = heavy.filter(s => s.bad).length;
   return {
     things: clashes.length + moving.length + lone.length + made.length + weak + over,
+    open: heavy.filter(s => s.open).length,
     groups: [
       { title: 'Mass limits', count: over ? `${num(over)} of ${num(heavy.length)} over` : num(heavy.length), entries: heavy },
       { title: 'Overlaps', count: num(clashes.length), entries: clashes, fits },
@@ -99,7 +105,8 @@ function found(checks, limits = []) {
   };
 }
 
-export const badge = state => found(state?.checks, state?.mass?.limits).things;
+// Drawn at every change of the state, so without the parts of each limit.
+export const badge = state => found(state?.checks).things + (state?.mass?.limits ?? []).filter(isOver).length;
 
 // ---- One finding lit up in the view ----
 
@@ -109,42 +116,66 @@ let lit = null, redraw = null, unfolded = false;
 // Claude can show a part's stress too: that entry counts as lit.
 const isLit = entry => lit?.key === entry.key || !!app.view.stress && entry.refs.includes(app.view.stress) && !!entry.stress;
 
+// Is this key of the view as the finding set it, and not changed by someone since?
+function ours(key) {
+  const { set, build } = lit, now = app.view[key], was = set[key];
+  if (!(key in set)) return false;
+  // After a build the server has dropped what is gone from the view: what is left of ours is still ours.
+  return JSON.stringify(now) === JSON.stringify(was) || app.state.build.shown !== build && !!now && typeof now === 'object'
+    && (Array.isArray(now) ? now.every(x => was.includes(x)) : Object.entries(now).every(([k, v]) => was[k] === v));
+}
+
+// What someone has changed stays theirs, also when a later build leaves of it what could be ours.
+function settle() {
+  lit.set = Object.fromEntries(KEYS.filter(ours).map(k => [k, app.view[k]]));
+  lit.build = app.state.build.shown;
+}
+
 // Puts back what the finding changed, unless someone has changed it since.
 function release() {
   if (!lit) {
     if (app.view.stress) app.update({ stress: null });
     return;
   }
-  const { before, set, build } = lit;
+  const { before } = lit, back = KEYS.filter(ours);
   lit = null;
-  // After a build the server has dropped what is gone from the view: what is left of ours is still ours.
-  const pruned = (now, was) => app.state.build.shown !== build && !!now && typeof now === 'object'
-    && (Array.isArray(now) ? now.every(x => was.includes(x)) : Object.entries(now).every(([k, v]) => was[k] === v));
-  const ours = k => JSON.stringify(app.view[k]) === JSON.stringify(set[k]) || pruned(app.view[k], set[k]);
-  app.update(Object.fromEntries(KEYS.filter(ours).map(k => [k, before[k]])));
+  app.update(Object.fromEntries(back.map(k => [k, before[k]])));
   app.go(before.camera, null);
+}
+
+// What the view shows for it. A ref may name a group: it stands for its parts.
+function lights(entry, hidden) {
+  const all = app.viewer.model?.parts.map(p => p.ref) ?? [];
+  const roots = entry.refs.map(r => r.split('#')[0]);
+  const parts = all.filter(ref => roots.some(r => ref === r || ref.startsWith(`${r}/`)));
+  const mine = new Set(parts);
+  // A stress picture makes the rest see-through by itself.
+  return { parts, set: {
+    highlight: entry.stress ? {} : entry.highlight,
+    ghost: entry.stress ? [] : all.filter(ref => !mine.has(ref)),
+    hidden: hidden.filter(ref => !mine.has(ref)),
+    selection: [],
+    pose: entry.pose ?? {},  // the other checks are of the model as built
+    stress: entry.stress ?? null,
+  } };
 }
 
 function light(entry) {
   const before = lit?.before ?? { ...Object.fromEntries(KEYS.map(k => [k, app.view[k]])), camera: structuredClone(app.viewer.cam) };
-  // A ref may name a group: it stands for its parts.
-  const all = app.viewer.model?.parts.map(p => p.ref) ?? [];
-  const roots = entry.refs.map(r => r.split('#')[0]);
-  const parts = all.filter(ref => roots.some(r => ref === r || ref.startsWith(`${r}/`)));
+  const { parts, set } = lights(entry, before.hidden);
   if (!parts.length) return say('Those parts are not in the model now.');
-  const mine = new Set(parts);
-  // A stress picture makes the rest see-through by itself.
-  const set = {
-    highlight: entry.stress ? {} : entry.highlight,
-    ghost: entry.stress ? [] : all.filter(ref => !mine.has(ref)),
-    hidden: before.hidden.filter(ref => !mine.has(ref)),
-    selection: [],
-    pose: entry.pose ?? {},  // the other checks are of the model as built
-    stress: entry.stress ?? null,
-  };
   lit = { key: entry.key, before, set, build: app.state.build.shown };
   app.update({ ...set });
   app.fit(parts);
+}
+
+// The one that is lit has other parts or another color now, as when a material set in the window brings a mass under its limit.
+function relight(entry) {
+  const { parts, set } = lights(entry, lit.before.hidden), was = lit.set.highlight;
+  if (app.viewer.model?.id !== app.state.build.shown || !parts.length || !was || JSON.stringify(set.highlight) === JSON.stringify(was)) return;
+  const changes = Object.fromEntries(['highlight', 'ghost'].filter(k => k in lit.set).map(k => [k, set[k]]));
+  Object.assign(lit.set, changes);
+  app.update(changes);
 }
 
 // Before keys.js, so that Escape first puts the view back.
@@ -237,13 +268,16 @@ export function checksPanel(host) {
     const checks = app.state?.checks, running = !!checks?.running;
     // The stress picture could not be drawn, or someone else changed it.
     if (lit?.set.stress && app.view.stress !== lit.set.stress) release();
-    const limits = app.state?.mass?.limits;
-    const key = JSON.stringify([checks, limits, app.viewer.model?.id, !!app.past, inInches()]);
+    if (lit && !app.past) settle();
+    const weighed = app.state?.mass;
+    const key = JSON.stringify([checks, weighed, app.viewer.model?.id, !!app.past, inInches()]);
     if (key === drawn) return paint();
     drawn = key;
-    const { groups, things } = found(checks, limits);
+    const { groups, things, open } = found(checks, weighed);
     const entries = groups.flatMap(g => [...g.entries, ...g.fits ?? []]);
-    if (lit && (app.past || !entries.some(e => e.key === lit.key))) release();
+    const still = lit && !app.past && entries.find(e => e.key === lit.key);
+    if (still) relight(still);
+    else if (lit) release();
     const at = rows[cursor]?.entry?.key;
     rows = groups.flatMap(g => [{ kind: 'group', title: g.title, count: g.count }, ...g.entries.map(entry => ({ kind: 'entry', entry })),
       ...g.fits?.length ? [{ kind: 'fold', count: g.fits.length }, ...unfolded ? g.fits.map(entry => ({ kind: 'entry', entry })) : []] : []]);
@@ -255,13 +289,14 @@ export function checksPanel(host) {
     outcome.textContent = !checks ? 'No checks yet'
       : checks.error ? `The checks could not run. ${checks.error}`
       : running ? `Checking${progress?.label ? ` ${progress.label}` : ''}`
-        : things ? `${num(things)} ${things === 1 ? 'thing' : 'things'} to look at` : 'All checks passed';
+        : things ? `${num(things)} ${things === 1 ? 'thing' : 'things'} to look at`
+        : open ? `Passed, ${num(open)} ${open === 1 ? 'limit' : 'limits'} not checked` : 'All checks passed';
     took.textContent = running ? progress ? `${num(progress.done)} of ${num(progress.total)}` : ''
       : app.past ? 'Of the current model' : checks?.seconds != null ? `${num(checks.seconds, 1)} s` : '';
     bar.hidden = !running;
     if (progress) Object.assign(bar, { max: progress.total || 1, value: progress.done });
     else bar.removeAttribute('value');
-    head.classList.toggle('passed', !!checks && !running && !checks.error && !things);
+    head.classList.toggle('passed', !!checks && !running && !checks.error && !things && !open);
     scroller.hidden = !rows.length;
     let none = root.querySelector('.none');
     if (!checks) {

@@ -395,7 +395,7 @@ def findings(checks):
         return NONE
     count = len(items(checks, "overlaps")) + len(items(checks, "motion")) + len(items(checks, "loose"))
     count += sum(len(items(m, "findings")) for m in items(checks, "making"))
-    count += sum(s.get("ok") is False for s in items(checks, "strength"))
+    count += sum(s.get("ok") is False for s in items(checks, "strength")) + (checks.get("over") or 0)
     return f"{count:,}"
 
 
@@ -576,7 +576,11 @@ def design_section(data, width, tall):
         if limited:
             most = limit.get("max")
             word = ", over" if limit.get("over") else ", not known if kept" if limit.get("unknown") else ""
-            rows[-1].append(num(most, 1) + word if known(most) else "")
+            places = 1
+            while limit.get("over") and places < 6 and num(grams, places) == num(most, places):
+                places += 1  # until the two read differently
+            rows[-1][2] = num(grams, places)
+            rows[-1].append(num(most, places) + word if known(most) else "")
     out = block(heading("Assembly tree", H2), [
         table(width, columns, rows)
         if rows else P("No assemblies were recorded.")], width)
@@ -724,6 +728,11 @@ def checks_section(data, width):
     loose = [markup(", ".join(map(str, g)) if isinstance(g, list) else str(g)) for g in items(checks, "loose")]
     fit += [P("Loose parts:" if loose else "No loose parts were reported."), *bullets(loose)]
     out += block(heading("Fit", H2), fit, width)
+
+    if checks.get("limits"):
+        out += block(heading("Mass limits", H2), [
+            P(f"Over the limit: {num(checks.get('over'))} of {num(checks['limits'])}. Not known if kept: "
+              f"{num(checks.get('open'))}. The assembly tree shows each.")], width)
 
     rows = [[said(m.get("name")), num(m.get("quantity")), said(m.get("process")),
              "\n".join(map(str, items(m, "findings"))) or "None reported"] for m in items(checks, "making")]
