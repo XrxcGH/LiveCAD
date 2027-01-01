@@ -337,7 +337,10 @@ def fixed(page, api, load, picture, folder, errors):
     settle()
     machine.write_text(sound.replace("plate = Pos", "pins[1].max_mass = 0.0003\nplate = Pos"), "utf-8")
     page.locator(".check-row.entry.bad", has_text="0.40 of 0.30 g").wait_for(timeout=240_000)
-    view = settle()["view"]
+    for _ in range(60):  # the row is there before the new model is, which takes a slow computer a while
+        view = settle()["view"]
+        if view["highlight"] == {"machine/Gearbox/pin~2": red}:
+            break
     assert (view["highlight"], view["ghost"]) == ({"machine/Gearbox/pin~2": red}, []), view
     api("look", {"refs": ["machine/Gearbox/pin~2"], "density": None})
     page.locator("#dockClose").click()
