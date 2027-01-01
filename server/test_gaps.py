@@ -185,5 +185,18 @@ class Depth(unittest.TestCase):
         self.assertEqual(said, [])
 
 
+class TitleBlock(unittest.TestCase):
+    def test_tolerance_and_material(self):
+        for notes, want in (((), ["tolerance"]), (("ISO 2768-mK",), []), (("Keep centers 36 ±0.02",), ["tolerance"])):
+            self.assertEqual(rules(item({"tolerance": "", "notes": list(notes)})), want, notes)
+        self.assertEqual(rules(item(material=None)), ["material"])
+        self.assertEqual(rules(item({"notes": ["Material: any aluminum"]}, material=None)), [])
+
+    def test_one_gap_names_all_its_parts(self):
+        parts = [(item({"tolerance": "", "notes": ["ISO 2768-mK"] if n == 3 else []}, label=f"P{n}"), [{}]) for n in range(7)]
+        [one] = gaps(parts)
+        self.assertEqual((one["rule"], len(one["parts"])), ("tolerance", 6))
+
+
 if __name__ == "__main__":
     unittest.main()

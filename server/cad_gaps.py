@@ -169,6 +169,10 @@ def part_gaps(item, sheets):
             continue
         if fit is None:
             yield from unnamed_fit(d, notes)
+    if not drawing.get("tolerance") and not said(notes, "tolerance", "2768"):
+        yield "tolerance", "The title block states no general tolerance, so each shop takes its own."
+    if not item.get("material") and not said(notes, "material"):
+        yield "material", "The title block states no material."
 def gaps(pages):
     """[{"rule", "text", "parts"}] of [(item, sheets)] of all made parts of an export, the worst first. `unseen`: the
     screws were not looked at."""
