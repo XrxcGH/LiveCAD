@@ -125,8 +125,11 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Simulations, B
             need(VIEW_CHECKS[key](value), f"bad value for {key}")
         with self.cond:
             if "pose" in changes:
-                self.need_pose(changes["pose"] if by == "claude" else {n: v for n, v in changes["pose"].items() if n in self.joints})
-                changes = {**changes, "pose": {n: v for n, v in changes["pose"].items() if n in self.joints}}
+                if by == "claude":
+                    self.need_pose(changes["pose"])
+                else:  # a page may be a build behind: what no longer fits is left out, and one old value refuses nothing else
+                    changes = {**changes, "pose": {n: v for n, v in changes["pose"].items()
+                                                   if n in self.joints and not wrong_pose(self.joints[n], v)}}
             if by == "claude":  # the page compares refs exactly: one that matches nothing would pass as a change
                 for key in ("hidden", "ghost"):
                     if changes.get(key):

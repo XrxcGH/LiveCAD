@@ -3,7 +3,7 @@ import { $, el, say } from './ui.js';
 import { icon } from './icons.js';
 import { num, length, volume, mass, words, inInches } from './units.js';
 import { app } from './store.js';
-import { shownName, nameOf } from './refs.js';
+import { shownName, nameOf, splitRef } from './refs.js';
 import { virtualList, rowIndex } from './vlist.js';
 
 // A 20 px drawing for icons.js: a clipboard in ink, and its tick for the accent.
@@ -185,6 +185,9 @@ function settle() {
   if (shown !== lit.build) {
     // Every build takes the stress picture away: relight brings it back.
     lit.set = Object.fromEntries(lit.ours.filter(k => rest(app.view[k], lit.set[k]) || k === 'stress' && !app.view.stress).map(k => [k, app.view[k]]));
+    // The faces and edges of a part that the build changed are numbered anew: they are not put back, as the server drops them.
+    const changed = new Set(app.state.build.change?.changed), kept = ref => !(ref.includes('#') && changed.has(splitRef(ref).part));
+    lit.before = { ...lit.before, selection: lit.before.selection.filter(kept), highlight: Object.fromEntries(Object.entries(lit.before.highlight).filter(([ref]) => kept(ref))) };
     lit.build = shown;
   }
   lit.ours = Object.keys(lit.set).filter(k => same(app.view[k], lit.set[k]));

@@ -1121,6 +1121,7 @@ result = Compound(label="M", children=[bar, post, drum])
         for pose in ({"Turn": 121}, {"Drum": 5}, {"Other": 5}, {"Turn": "5"}, [5]):
             self.assertEqual(self.server.request("/api/view", {"pose": pose, "by": "claude"})[0], 400, pose)
         self.assertEqual(self.server.ok("/api/view", {"pose": {"Turn": 90, "Gone": 1}, "by": "page"})["view"]["pose"], {"Turn": 90})  # a page may be a build behind
+        self.assertEqual(self.server.ok("/api/view", {"pose": {"Turn": 1e9}, "by": "page"})["view"]["pose"], {})  # also past a new limit
         checks = self.server.ok("/api/check", {"wait": 300})["checks"]
         self.assertEqual(len(checks["motion"]), 1, checks)
         found = checks["motion"][0]

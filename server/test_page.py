@@ -834,6 +834,26 @@ def reset_under_a_finding(page, api, load, folder, errors):
 FAULTS.append(reset_under_a_finding)
 
 
+def escape_after_a_build(page, api, load, folder, errors):
+    """Escape after a build puts back neither a face of a changed part nor a joint position past its new limit."""
+    file = opened(page, api, load, folder, "escape.py", window_text())
+    api("view", {"pose": {"Swing": 80}, "selection": ["win/plate#face0"], "by": "claude"})
+    settled(page, api)
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["highlight"], "no finding is lit"
+    file.write_text(window_text(high=7, limit=60), "utf-8")
+    wait_until(page, "app.viewer.model.joints.get('Swing').limits[1] === 60 && app.viewer.model.id === app.state.build.shown", 240)
+    checked(page, api)
+    settled(page, api)
+    page.locator("#gl").focus()
+    page.keyboard.press("Escape")
+    view = settled(page, api)["view"]
+    assert (view["highlight"], view["ghost"], view["selection"]) == ({}, [], []), f"after Escape: {view}"
+
+
+FAULTS.append(escape_after_a_build)
+
+
 def stressed(page, api, load, folder):
     """A strength finding keeps its picture through a build, with the arrow of a section in the middle of the part."""
     loaded = folder / "loaded.py"
