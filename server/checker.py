@@ -93,6 +93,11 @@ class Checker:
             self.cond.wait_for(lambda: fresh or not self.slicing or any(w.pid and not w.dead for w in self.idle),
                                SLICE + 2)
 
+    def settled(self):
+        """Has the last save been built, and checked where it builds? Call with the lock held."""
+        return self.done >= self.wanted and (self.build["status"] != "ok" or bool(self.checks) and not self.checks["running"]
+                                             and self.checks["build"] == self.build["shown"])
+
     def current_build(self, number_):
         return self.build["shown"] == number_ and self.wanted == self.done
 

@@ -614,23 +614,23 @@ export const register: Register = on => {
     return { ...ran, context: [...(ran.context ?? []), `Live CAD, after this save:\n${text}`] }
   }).catch((_$, e, next) => next(e))
 
-  // A shell command can save a file too. Its text only says where to look: a new build id says that it did.
-  // A busy model may keep its id for a new save, so there the files' times say it.
+  // A shell command can save a file too. Its text only says where to look: the files' times say that it did.
+  // Another build may end meanwhile, and a busy model keeps its id for a new save.
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
     const command = e.command.toLowerCase().replace(/\\(?= )/g, '') // my\ part.py
     const times = async (files: string[]) => String(await Promise.all(files.map(file => $.fs.stat(file).then(one => one.mtimeMs, () => 0))))
     const named = e.run_in_background ? [] : Object.entries(await read($, models)).flatMap(([key, { state }]) =>
       running.has(key) && state?.model?.files.some(file => command.includes(file.split(/[\\/]/).at(-1)!.toLowerCase()))
-        ? [{ key, id: state.build.id, files: state.model.files, busy: ['setup', 'building'].includes(state.build.status) }] : [])
+        ? [{ key, files: state.model.files }] : [])
     if (!named.length) return next(e)
-    const before = await Promise.all(named.map(one => (one.busy ? times(one.files) : '')))
+    const before = await Promise.all(named.map(one => times(one.files)))
     const ran = await next(e)
     if (ran.deny !== undefined || (ran.result as { backgroundTaskId?: string } | undefined)?.backgroundTaskId) return ran
-    const built = await Promise.all(named.map(async ({ key, id, files, busy }, i) => {
-      // Unchanged files of a busy model: no wait for a build that this command did not cause.
-      if (busy && (await times(files)) === before[i]) return null
+    const built = await Promise.all(named.map(async ({ key, files }, i) => {
+      // Asked again after the command: one that ended the server must not start it.
+      if (!running.has(key) || (await times(files)) === before[i]) return null
       const state = await call($, key, 'state?wait=20').catch(() => null)
-      return state && (busy || state.build.id !== id) ? { key, text: describe(await keep($, key, state)) } : null
+      return state && { key, text: describe(await keep($, key, state)) }
     }))
     const fresh = built.filter(one => one !== null)
     if (!fresh.length) return ran
@@ -726,7 +726,7 @@ export const register: Register = on => {
     const key = await pick($, name)
     const { older } = await settled($, key)
     if (older) return { deny: `${older}Fix the build first, so that the report describes the model as it is.` }
-    await keep($, key, await call($, key, 'check', { wait: 300 })) // starts the server that the next line needs
+    await keep($, key, await call($, key, 'check', { wait: 240 })) // starts the server that the next line needs
     await flush($, key)
     const { path, pages, missing, undrawn = [], film } = await call<{ path: string; pages: number; missing: string[]; undrawn?: string[]; film?: string | null }>($, key, 'report', { ...words, path: absolute(String(words.path)), by: 'claude' })
     const unfilmed = !film ? '' : film === 'still running' ? ' The film is still being made, so it is not in it.' : ` The film failed: ${film}.`
