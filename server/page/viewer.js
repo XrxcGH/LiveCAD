@@ -103,7 +103,11 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     const pixels = part => part.mesh.across * (camera === ortho ? ppm : lens / camera.position.distanceTo(part.center)) / ratio;
     main.fadeEdges(pixels);
     stage.fadeEdges(pixels);
-    for (const item of stage.parts) if (item.flat) stage.lines.mesh.setColorAt(stage.slots.get(item.ref).line, inkOn());
+    for (const item of stage.parts) {
+      if (item.flat) stage.lines.mesh.setColorAt(stage.slots.get(item.ref).line, inkOn());
+      // So are the thin edges of a ghost: a dark tone of its part is lost on a dark background.
+      if (item.quiet) stage.slots.get(item.ref).solo?.lines.material.color.copy(inkOn());
+    }
   }
 
   // An outline has no faces to stand out against, so it takes what is read on the background.
@@ -123,7 +127,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
       const alone = item.quiet ? { opacity: 0.14, edgeOpacity: 0.3, faces: new Map(), fill: !wire, clip: [] }
         : !item.flat && !wire && (look.opacity < 1 || faces.size)
           ? { opacity: look.opacity * (xray ? 0.3 : 1), edgeOpacity: 1, faces, fill: true, clip: [] } : null;
-      stage.style(item, look, item.flat ? inkOn() : wire || xray ? css('--ink') : null, edges, alone);
+      stage.style(item, look, item.flat || item.quiet ? inkOn() : wire || xray ? css('--ink') : null, edges, alone);
       if (item.flat) stage.faces.mesh.setVisibleAt(stage.slots.get(item.ref).face, false);
     }
   }
