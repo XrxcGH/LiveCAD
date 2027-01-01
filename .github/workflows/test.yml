@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [basics by_hand stressed, fixed, spaced]
+        part: [fixed basics, by_hand stressed, made being_made, spaced]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
