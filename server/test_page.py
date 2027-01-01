@@ -875,12 +875,16 @@ def live_after_an_older_build(page, api, load, folder, errors):
     """Live after a look at a build that had only one sub-assembly hides nothing that nobody hid."""
     file = opened(page, api, load, folder, "tabs.py", MACHINE)
     grown = MACHINE.replace("show(", 'motor = Pos(60, 0, 0) * Box(5, 5, 5)\nmotor.label = "motor"\nshow(').replace("children=pins), plate]", "children=pins), plate, motor]")
+    # The build that is looked at takes no part out: one that did would still hold them, and its tab would not be current.
+    shown = api("state")["build"]["shown"]
+    file.write_text(MACHINE.replace("Box(30, 30, 5)", "Box(30, 30, 6)"), "utf-8")
+    wait_until(page, f"app.viewer.model.id !== {json.dumps(shown)}", 240)
     file.write_text(grown, "utf-8")
     wait_until(page, "app.viewer.model.parts.length === 4", 240)
     api("view", {"hidden": ["machine/plate"], "by": "claude"})
     settled(page, api)
     page.locator("#track .slot").all()[-2].click()
-    wait_until(page, "!!app.past && app.viewer.model.of?.parts.length === 3")
+    wait_until(page, "!!app.past && app.viewer.model.parts.length === 3")
     page.wait_for_timeout(700)
     page.locator("#bLive").click()
     view = settled(page, api)["view"]
