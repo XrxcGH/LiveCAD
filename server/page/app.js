@@ -31,7 +31,7 @@ import { initStatus, renderStatus } from './status.js';
 const { view } = app;
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
-let serverMeasure = 'null', serverNotes = '', seenState = '', lost = false;
+let serverMeasure = 'null', serverNotes = '', seenState = '', drawnState = '', lost = false;
 let modelPath = null, wanted = null, liveModel = null, diff = null, diffId = null, loading = Promise.resolve(), goto = null;
 let animation = null;
 // What the camera keeps in view when the window or the model changes its size: these refs, all for [], null once
@@ -135,8 +135,9 @@ function resized() {
   const shape = viewer.size[0] / viewer.size[1];
   viewer.resize();
   if (viewer.size[0] / viewer.size[1] !== shape && follow && viewer.model && !goto && !nav.busy()) {
-    const to = fitted(animation?.to ?? viewer.cam, follow);
+    const to = fitted(animation?.to ?? viewer.cam, follow), was = view.camera;
     stopAnimation();
+    app.refitted?.(was, to);
     view.camera = viewer.cam = to;
     shareCamera({ camera: viewer.cam });
   }
@@ -211,7 +212,13 @@ function onState(next) {
   historyChanged(next);
   // Our own camera comes back ten times a second while it moves; nothing else needs work then.
   const { rev, pages, view: { camera: _, goto: __, by, ...shared }, ...others } = next, seen = JSON.stringify([shared, others]);
-  if (seen !== seenState || Object.keys(rest).length) { seenState = seen; refresh(); }
+  if (seen !== seenState || Object.keys(rest).length) {
+    seenState = seen;
+    // Most messages tell of work under way: the picture is drawn again only for what shows in it.
+    const picture = JSON.stringify([shared, next.look, next.build.shown, next.build.previous, next.mass?.center]);
+    refresh(picture !== drawnState || Object.keys(rest).length > 0);
+    drawnState = picture;
+  }
   if (!nav.busy()) runGoto();
 }
 
@@ -239,6 +246,8 @@ function loadModel() {
     modelPath = path;
     liveModel = model;
     if (app.past) return;
+    // These keep what was there before them, which was of the other model.
+    if (opened && ['section', 'explode', 'compare', 'move'].includes(dialogId())) closeDialog(true);
     leave();
     const was = viewer.boxOf([]);
     show(model);
@@ -339,18 +348,19 @@ function drawStress() {
   showStress(viewer, entry.refs, entry).catch(error => {
     stressed = null;
     complain(error.message);
-    update({ stress: null });
+    unlight();  // what the finding changed is put back
+    if (view.stress) update({ stress: null });
   });
 }
 
-function refresh() {
+function refresh(draw = true) {
   viewer.gizmoRef = dialogId() === 'move' && viewer.model?.byRef.has(movePart()) ? movePart() : null;
   viewer.outlineOnly = ['appearance', 'material', 'transparent'].includes(dialogId());
   drawStress();
   followRuns(app.state?.simulation, liveModel?.id);
-  viewer.apply(app.past ? app.pastView() : view);
+  if (draw) viewer.apply(app.past ? app.pastView() : view);
   syncDialog();
-  viewer.center(app.center && !app.past ? app.state?.mass?.center ?? null : null);
+  if (draw) viewer.center(app.center && !app.past ? app.state?.mass?.center ?? null : null);
   readout.renderReadout();
   renderStatus(lost);
   updateToolbar();

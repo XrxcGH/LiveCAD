@@ -19,6 +19,7 @@ const TALL = Math.tan(FOV * Math.PI / 360);
 const WIDE = 0.86, HIGH = 0.73;
 const ORBIT_SPEED = 6; // degrees a second
 const LEG = 2; // seconds from one pose to the next
+const SOFT = 0.25; // seconds: how softly the floor and its shadow follow what comes and goes
 const NEAREST = 0.4; // how close the camera goes to new parts, as a share of its distance from the whole model
 export const AHEAD = 2; // seconds the camera sees a build coming
 
@@ -115,8 +116,11 @@ export async function layOut(history, options) {
   timeline.own = refs.modelName(model.parts) ?? nameOf(stem(build));
   const { simulation } = app.state;
   if (options.motion === 'simulation' && !(simulation?.build === build.id && simulation.summary)) throw new Error('the simulation is of another build');
-  return withRun(timeline, options.motion === 'simulation' ? await simulated(model, simulation)
-    : options.motion ? runOf(model, options.motion) : null);
+  const run = options.motion === 'simulation' ? await simulated(model, simulation) : options.motion ? runOf(model, options.motion) : null;
+  if (!run || options.speed > 0) return withRun(timeline, run);
+  // `seconds` is the whole film: the history gets what the motion leaves, and no less than a fifth
+  const whole = options.seconds > 0 ? options.seconds : 30;
+  return withRun(Object.assign(makeTimeline(history, { ...options, seconds: Math.max(whole - run.seconds - 1, whole / 5) }), { own: timeline.own }), run);
 }
 export const withRun = (timeline, run) => run ? Object.assign(timeline, { run, built: timeline.seconds, seconds: timeline.seconds + run.seconds + 1, hold: 1 }) : timeline;
 
@@ -396,6 +400,9 @@ export async function drawFrame(studio, replay, t, options, size, current, ctx) 
   await replay.prepare(t);
   const view = viewAt(replay.timeline, t, options, size, current, replay.boxes);
   studio.viewer.cam = view.camera;
+  // Only from one frame to the next: a preview that jumps in time shows that time as it is.
+  studio.viewer.ease = t > studio.at && t - studio.at < 0.5 ? 1 - Math.exp((studio.at - t) / SOFT) : 1;
+  studio.at = t;
   replay.draw(t, view);
   ctx.drawImage(studio.viewer.frameAt(...size), 0, 0, ...size);
   const dark = options.background === 'dark';
@@ -410,7 +417,7 @@ export function disposeStudio(studio) {
 // ---- The film ----
 
 // history: GET /api/history. progress(done 0..1) may throw to stop. Answers { blob, seconds, frames, leftOut }.
-export async function makeFilm(history, options, { progress, signal } = {}) {
+export async function makeFilm(history, options, { progress, signal, stall = 60 } = {}) {
   const size = (options.size ?? [1920, 1080]).map(v => v - v % 2), fps = options.fps ?? 30;
   if (!await canEncode(size, fps)) throw new Error('This browser cannot encode H.264 video, so it cannot make a film.');
   const timeline = await layOut(history, { ...options, from: options.from ?? history.builds[beginning(history.builds)]?.id });
@@ -423,6 +430,8 @@ export async function makeFilm(history, options, { progress, signal } = {}) {
   // shortcut: the file is held in memory until it is saved; write it in pieces if films pass a few hundred MB.
   const muxer = new Muxer({ target: new ArrayBufferTarget(), video: { codec: 'avc', width: size[0], height: size[1], frameRate: fps }, fastStart: 'in-memory' });
   let failed = null;
+  // A film of Claude's has no Cancel: an encoder that has stopped must end it by itself.
+  const stalled = () => new Error('The video encoder stopped taking pictures. Make the film again.');
   const encoder = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: e => { failed = e; } });
   try {
     encoder.configure({ codec: codecFor(size), width: size[0], height: size[1], bitrate: bitrateFor(size, fps), framerate: fps });
@@ -433,19 +442,31 @@ export async function makeFilm(history, options, { progress, signal } = {}) {
       if (studio.viewer.lost()) throw new Error('The graphics context was lost. Make the film again.');
       await drawFrame(studio, replay, i / fps, options, size, current, ctx);
       const picture = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
-      encoder.encode(picture, { keyFrame: i % (fps * 2) === 0 });
-      picture.close();
+      try { encoder.encode(picture, { keyFrame: i % (fps * 2) === 0 }); }
+      finally { picture.close(); }  // also when a failed encoder refuses it
       // An encoder that fails takes nothing off its queue: look again each second, so that its error is told.
+      let queued = encoder.encodeQueueSize, since = performance.now();
       while (!failed && encoder.encodeQueueSize > 8) {
+        if (signal?.aborted) throw new DOMException('Canceled', 'AbortError');
         await new Promise(done => { encoder.addEventListener('dequeue', done, { once: true }); setTimeout(done, 1000); });
+        if (encoder.encodeQueueSize < queued) { queued = encoder.encodeQueueSize; since = performance.now(); }
+        else if (performance.now() - since > stall * 1000) throw stalled();
       }
       if (i % 15 === 0) await progress?.((i + 1) / frames);
       await breathe();
     }
-    await encoder.flush();
+    // A stalled encoder never ends its flush either, and Cancel still has to get out.
+    let late;
+    await Promise.race([encoder.flush(), new Promise((_, stop) => {
+      late = setTimeout(() => stop(stalled()), stall * 1000);
+      const cancel = () => stop(new DOMException('Canceled', 'AbortError'));
+      if (signal?.aborted) cancel(); else signal?.addEventListener('abort', cancel, { once: true });
+    })]).finally(() => clearTimeout(late));
     if (failed) throw failed;
     muxer.finalize();
     return { blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }), seconds: frames / fps, frames, leftOut: timeline.leftOut };
+  } catch (error) {
+    throw failed ?? error;  // what a failed encoder says next is only that it is closed
   } finally {
     if (encoder.state !== 'closed') encoder.close();
     replay.forget();

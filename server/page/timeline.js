@@ -11,7 +11,16 @@ export function changes(before, after) {
     else if (q.mesh.hash !== p.mesh.hash || q.base.elements.some((v, i) => Math.abs(v - p.base.elements[i]) > 1e-6)) changed.push(p.ref);
     old.delete(p.ref);
   }
-  return { added, changed, removed: [...old.values()] };
+  // The same shape at the same place under another name, as after a move in the tree, is neither new nor gone.
+  const where = p => `${p.mesh.hash} ${p.base.elements.map(v => Math.round(v * 1e5)).join()}`, gone = new Map();
+  for (const p of old.values()) (gone.get(where(p)) ?? gone.set(where(p), []).get(where(p))).push(p.ref);
+  const now = new Map(gone.size ? after.parts.map(p => [p.ref, p]) : []);
+  const fresh = gone.size ? added.filter(ref => {
+    const was = gone.get(where(now.get(ref)))?.pop();
+    if (was !== undefined) old.delete(was);
+    return was === undefined;
+  }) : added;
+  return { added: fresh, changed, removed: [...old.values()] };
 }
 
 // Straight-line lookup of y at x in points sorted by x.
@@ -34,7 +43,7 @@ export function makeTimeline(history, options = {}) {
   if (!builds.length) return null;
   const total = builds.length, all = builds;
   const start = builds[0].time, end = builds.at(-1).time;
-  const said = history.activity.filter(a => a.by === 'claude' && a.time >= start - 5 && a.time <= end + 60);
+  const said = history.activity.filter(a => a.by === 'claude' && a.kind !== 'export' && a.time >= start - 5 && a.time <= end + 60);  // a file is not what it says
   // Also the one that was in force at the start, if it was a view of this model.
   const ours = new Set(history.builds.filter(b => b.path === builds[0].path).map(b => b.id));
   const set = history.views.findLast(v => v.time <= start);

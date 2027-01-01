@@ -242,6 +242,10 @@ def threaded(both, threads):
         except (KeyError, TypeError, ValueError):  # the script can write anything there, and a drawing says what it cannot use
             pass
     # the diameter of the hole, or of what is in it: as close as a drawing wants it
+    # the bore of a nut of bd_warehouse takes its own thread size and nothing thicker
+    nuts = [f["d"] for part in both if (f := part.get("fastener") or {}).get("kind") == "nut"]
+    if any(hole <= d + 0.05 < filling for d in nuts for hole, filling, *_ in threads):
+        return False
     return all(any(abs(d - size) < 0.05 for d in named for size in (hole, filling))
                or any(own and part.get("process") == "bought" for own, part in zip(modeled, both))
                for hole, filling, *modeled in threads)
@@ -371,11 +375,22 @@ def groups(count, links):
     return list(found.values())
 
 
-def fit(build, kept, seconds):
+def in_the_shank(build, screw, other, rel):
+    """Does all that a screw and a part share lie within the screw's thread diameter? rel places the part on the screw."""
+    a, b = solid(build, screw), solid(build, other)
+    if a.manifold is None or b.manifold is None:
+        return False  # it cannot be told, so the overlap stays
+    points = np.asarray((a.manifold ^ b.manifold.transform(rel[:3])).to_mesh().vert_properties)[:, :3]
+    return not len(points) or np.hypot(points[:, 0], points[:, 1]).max() <= build.part(screw)["fastener"]["d"] / 2 + 0.05
+
+
+def fit(build, kept, seconds, told=()):
     """{"overlaps": [...], "loose": [[ref, ...], ...], "unclosed": {ref}, "left": n}, going on from what `kept` already holds.
 
     `loose` stays empty until `left` is 0. Each of its entries is a part, or a group of touching parts.
     `unclosed`: parts whose mesh is not closed, where the exact boolean failed too: nobody knows what they cut into.
+    A pair in `told`, as (screw, part), is no overlap here when all of it is in the screw's shank: the screw check
+    (cad_bolts) tells what is wrong there, such as a hole that the screw does not pass. A head in a wall still shows.
     """
     end = time.monotonic() + seconds
     refs = list(build.parts)
@@ -393,6 +408,8 @@ def fit(build, kept, seconds):
     # except what moves on a joint of its own in an assembly of open_builds
     joint = np.array([p.get("kit") and p.get("joint") or "" for p in parts])
     apart = (unit[first] != unit[second]) | (joint[first] != joint[second])
+    drawn = np.array([units.setdefault(p.get("drawn") or -i, i) for i, p in enumerate(parts, 1)])  # never held against itself
+    apart &= drawn[first] != drawn[second]
     first, second = first[apart], second[apart]
     own = np.array([build.header(r)["bbox"] for r in refs], float)
     near_ = meet(own[:, 0], own[:, 1], matrices, first, second)
@@ -416,7 +433,8 @@ def fit(build, kept, seconds):
     left = len(waiting) - done
 
     overlaps, unclosed, links = {}, set(), [(i, n - 1) for i, n in enumerate(unit.tolist())]
-    for key, x, y, _ in pairs:
+    quiet = {}  # of equal joints, by key
+    for key, x, y, rel in pairs:
         found = results.get(key)
         if not found:
             continue
@@ -425,6 +443,12 @@ def fit(build, kept, seconds):
         if found.get("unknown"):
             unclosed |= {ref for ref in (refs[x], refs[y]) if solid(build, ref).manifold is None}
         if found["hit"]:
+            if (refs[x], refs[y]) in told or (refs[y], refs[x]) in told:
+                if key not in quiet:
+                    screw, other, place = ((x, y, rel) if (refs[x], refs[y]) in told else (y, x, np.linalg.inv(rel)))
+                    quiet[key] = in_the_shank(build, refs[screw], refs[other], place)
+                if quiet[key]:
+                    continue
             entry = overlaps.get(key)
             if entry is None:
                 volume, depth, center, threads = found["hit"]

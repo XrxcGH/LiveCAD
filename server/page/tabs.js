@@ -6,7 +6,7 @@ import { app } from './store.js';
 import { nested } from './tree.js';
 import { nameOf, shownName } from './refs.js';
 
-let tabs = [], current = null, before = [], drawn = '';
+let tabs = [], current = null, chosen = null, hid = [], before = [], drawn = '';  // hid: what the chosen tab last kept hidden
 
 const refsOf = node => node.kids.size ? [...node.kids.values()].flatMap(refsOf) : [node.ref];
 
@@ -15,11 +15,17 @@ export function buildTabs() {
   let top = nested(app.viewer.model?.parts ?? []);
   while (top.kids.size === 1 && [...top.kids.values()][0].kids.size) top = [...top.kids.values()][0];
   tabs = [...top.kids.values()].filter(n => n.kids.size).map(n => ({ label: shownName(n.label, r => top.kids.has(r)), number: nameOf(n.label).number, key: n.ref, refs: new Set(refsOf(n)) }));
-  if (current && !app.past) {
-    const tab = tabs.find(t => t.key === current);
+  // `chosen` is the tab of the current model: an old build on screen can show another one as current.
+  if (chosen && !app.past) {
+    const tab = tabs.find(t => t.key === chosen);
     if (!tab) return pick(null);
-    const missing = outside(tab).filter(r => !app.view.hidden.includes(r));
-    if (missing.length) app.update({ hidden: [...app.view.hidden, ...missing] });
+    const hidden = new Set(app.view.hidden);
+    // Someone showed them while an old build was on screen: the tab is over.
+    if (hid.some(r => app.viewer.model.byRef.has(r) && !hidden.has(r))) chosen = null;
+    else {
+      const missing = outside(tab).filter(r => !hidden.has(r));
+      if (missing.length) app.update({ hidden: [...app.view.hidden, ...missing] });
+    }
   }
   updateTabs();
 }
@@ -31,6 +37,7 @@ function pick(key) {
   if (!current) before = app.view.hidden;
   const known = app.viewer.model?.byRef;
   current = tab ? key : null;
+  if (!app.past) chosen = current;  // a tab of an old build is not that of the model
   app.update({ hidden: tab ? outside(tab) : before.filter(r => known?.has(r)), selection: [] });
   app.fit(tab ? [...tab.refs] : []);
 }
@@ -44,6 +51,10 @@ function shownTab() {
 
 export function updateTabs() {
   current = shownTab();
+  if (!app.past) {
+    chosen = current;
+    hid = current ? outside(tabs.find(t => t.key === current)) : [];
+  }
   const key = `${current} ${tabs.map(t => t.key).join()}`;
   if (key === drawn) return;
   drawn = key;

@@ -27,7 +27,7 @@ def part(shape, label):
 
 
 def joints_in(root):
-    parts, joints, _ = parts_of([(root, "Model", None)])
+    parts, joints, *_ = parts_of([(root, "Model", None)])
     return Joints(joints, {ref: extra for ref, *_, extra in parts})
 
 
@@ -130,6 +130,15 @@ pose({"Turn": 91})"""
         hit, = self.swept(b.Compound(label="M", children=[collar]))
         self.assertEqual({hit["a"], hit["b"]}, {"M/LockCollar8mm/Stop", "M/LockCollar8mm/Collar"})
         self.assertAlmostEqual(hit["from"], 3, delta=1)
+
+    def test_the_shaft_of_a_stepper_motor_turns_in_its_body(self):
+        from bd_warehouse.open_builds import StepperMotor
+        motor = StepperMotor("Nema17")
+        hinge(motor.children[1], b.Axis.Z, "Spin")
+        root = b.Compound(label="M", children=[motor])
+        self.assertEqual(self.swept(root), [])
+        found = check({"data": self.machine(root).data, "build": 1, "seconds": 120, "limits": {}})
+        self.assertEqual([o for o in found["overlaps"] if o["kind"] == "overlap"], [])
 
     def test_what_overlaps_as_built_is_not_told_twice(self):
         root = b.Compound(label="M", children=[hinge(part(b.Box(100, 10, 10, align=LOW), "Bar"), b.Axis.Z, "Turn", limits=(-20, 20)),

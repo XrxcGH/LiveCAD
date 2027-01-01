@@ -45,7 +45,7 @@ from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape
 
 MEMORY_LIMIT = 3000
 DISK_LIMIT = 2_000_000_000
-MAGIC = b"livecad-kept-2\n"
+MAGIC = b"livecad-kept-3\n"
 
 LIBRARY = os.path.normcase(os.path.dirname(os.path.abspath(__file__))) + os.sep
 INSTALLED = tuple(os.path.normcase(os.path.abspath(p)) + os.sep for p in {sys.prefix, sys.base_prefix})
@@ -457,6 +457,8 @@ def decode(tree, shapes):
         made.append(out := cls.__new__(cls))
         for name, value in node[2].items():
             out.__dict__[name] = walk(value)
+        for one in out.__dict__.get("_required", ()):  # as if require was called again, which notes the name
+            sys.__dict__.setdefault("_live_cad_required", {})[one["name"]] = None
         for child in out.__dict__.get("_NodeMixin__children", ()):
             child.__dict__["_NodeMixin__parent"] = out
         return out
@@ -555,6 +557,12 @@ def load(key):
 
 # ---------- the decorator ----------
 
+def noted(pair):
+    """The result of a kept (result, names that `require` was called with); the names are noted again."""
+    result, names = pair
+    sys.__dict__.setdefault("_live_cad_required", {}).update(dict.fromkeys(names))
+    return result
+
 def tell(function, reason):
     name = getattr(function, "__qualname__", "a function")
     if (name, reason) not in _told:
@@ -587,14 +595,23 @@ def kept(function):
             if time.time() - entry[2] > 3600:
                 entry[2] = time.time()
                 touch(key)
-            return decode(entry[0], entry[1])
+            return noted(decode(entry[0], entry[1]))
         found = load(key)
         if found:
-            return found[0]
-        result = function(*args, **kwargs)
+            return noted(found[0])
+        # a requirement that a later cut loses is on no shape of the result, so the names are kept beside it
+        asked = sys.__dict__.setdefault("_live_cad_required", {})
+        had = dict(asked)
+        asked.clear()
         try:
-            tree, shapes = encode(result)
-            copy = decode(tree, shapes)
+            result = function(*args, **kwargs)
+        finally:
+            names = list(asked)
+            asked.clear()
+            asked.update(had | dict.fromkeys(names))
+        try:
+            tree, shapes = encode((result, names))
+            copy = noted(decode(tree, shapes))
         except Exception as error:
             tell(function, described(error))
             return result

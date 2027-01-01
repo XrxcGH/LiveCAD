@@ -262,6 +262,20 @@ goal("Lift", 100, at=1)"""
             upright = out["base"][-1][10]  # the z part of where its own z axis points
             self.assertEqual(upright < 0.9, tips, (share, upright))
 
+    def test_a_current_limit(self):
+        car = slide(box("Weight", (100, 100, 100)), b.Axis.Z, "Lift")
+        code = """
+motor("Lift", torque=0.2, speed=3000, ratio=20, efficiency=1, radius=20, limit=0.02)
+def control(t, joints): return {"Lift": 1}"""
+        out, found, _ = self.run_code(self.model(car), code)
+        # by hand: 200 N of stall and 20 N of limit at the drum, 100 pi mm/s free. 12.16 N is below the limit, so the
+        # speed under it is that of the motor without a limit
+        weight, free = 1.24 * G, 100 * math.pi
+        height = out["joints"]["Lift"]
+        self.close((height[-1] - height[-31]) * 2, free * (1 - weight / 200))
+        self.close(found["joints"]["Lift"]["torque"][0], 20)
+        self.close(found["joints"]["Lift"]["stall"], 0.1)
+
     def test_control_sees_the_joints(self):
         code = """
 motor("Shoulder", torque=0.5, speed=6000, ratio=50)

@@ -3,7 +3,7 @@ import unittest
 from build123d import *
 
 from bought import (AXIAL, BORES, FLANGES, RADIAL, SHAFTS, bearing, bearing_size, bearings, bore_groove, bore_ring,
-                    dowel_pin, shaft_groove, shaft_ring)
+                    dowel_pin, nema_mount, shaft_groove, shaft_ring)
 
 
 def size(shape):
@@ -105,6 +105,14 @@ class Pins(unittest.TestCase):
         self.assertTrue(0.95 * 678 < pin.volume < 678.6)
         with self.assertRaisesRegex(ValueError, "above 0"):
             dowel_pin(6, 0)
+
+
+class Motors(unittest.TestCase):
+    def test_nema_mounting_sizes(self):
+        self.assertEqual([(nema_mount(n)["spacing"], nema_mount(n)["pilot"]) for n in (17, 23, 34)],
+                         [(31.0, 22.0), (47.14, 38.1), (69.6, 73.03)])
+        with self.assertRaisesRegex(ValueError, "17, 23, or 34"):
+            nema_mount(42)
 
 
 class Unknown(unittest.TestCase):

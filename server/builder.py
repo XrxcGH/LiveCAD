@@ -7,8 +7,9 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import Counter
 
-from checks import Bad, failure, need, new_view, part_of, wrong_pose
+from checks import Bad, failure, need, new_view, part_of, required, same_name, wrong_pose
 from history import built_text, compare
 from look import look_file, read_look
 from pool import Worker
@@ -260,6 +261,14 @@ class Builder:
         self.shown_path = path
         self.follow()
         self.weigh()
+        if prior:  # a requirement that is gone, or that one of several copies lost in a boolean
+            had, has = required(prior["summary"], prior["mass"]), required(summary, self.weighed)
+            was, still = (Counter(same_name(one["name"]) for one in ones) for ones in (had, has))
+            names = {same_name(one["name"]): one["name"] for one in had}
+            told = {same_name(one["name"]) for one in has if not one["ref"]}  # the build itself says that it is on no part
+            if gone := [names[key] + (f" (left on {still[key]} of {n} parts)" if still[key] else "")
+                        for key, n in was.items() if still[key] < n and key not in told]:
+                summary["dropped"] = gone
         self.build.update(status="ok", error=None, shown=number_, previous=previous, summary=summary, change=change,
                           at_once=at_once)
         name = os.path.basename(path)

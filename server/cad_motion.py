@@ -60,8 +60,17 @@ def moved(joint, value):
     return m
 
 
-def joints_of(nodes):
-    """The joints of a tree, given as [(ref, joint, global location matrix)] from the root down; what they name is resolved."""
+def closest(joints, wanted, ref):
+    """Of the joints of that name, the one with the longest way in common with `ref`, or None."""
+    same = lambda other: next((i for i, (a, b) in enumerate(zip(other.split("/"), ref.split("/"))) if a != b), 99)
+    return max((j for j in joints if wanted in (j["given"], j["name"])), key=lambda j: same(j["ref"]), default=None)
+
+
+def joints_of(nodes, required=()):
+    """The joints of a tree, given as [(ref, joint, global location matrix)] from the root down; what they name is resolved.
+
+    Each of `required` with a `pose` gets `at`, the same with the names of the joints that it means: a copy has its own.
+    A name with a number is one joint of the whole model. It is noted in `numbered`, as copies cannot mean it each."""
     found = []
     for ref, joint, place in nodes:
         name, n = joint["name"], 1
@@ -73,19 +82,24 @@ def joints_of(nodes):
                       "point": (turn[:3, :3] @ joint["point"] + turn[:3, 3]).tolist(),
                       "direction": (turn[:3, :3] @ joint["direction"]).tolist()})
 
-    def closest(wanted, near, what):
-        """The joint of that name with the longest way in common with `near`."""
-        same = lambda ref: next((i for i, (a, b) in enumerate(zip(ref.split("/"), near["ref"].split("/"))) if a != b), 99)
-        named = [j for j in found if wanted in (j["given"], j["name"]) and j is not near]
-        if not named:
+    def other(wanted, near, what):
+        named = closest([j for j in found if j is not near], wanted, near["ref"])
+        if named is None:
             raise ValueError(f"The joint {near['name']} {what} {wanted}, and there is no joint of that name.")
-        return max(named, key=lambda j: same(j["ref"]))["name"]
+        return named["name"]
 
     for j in found:
         above = [k for k in found if j["ref"].startswith(k["ref"] + "/")]
-        j["on"] = closest(j["on"], j, "is carried by") if j["on"] else above[-1]["name"] if above else None
+        j["on"] = other(j["on"], j, "is carried by") if j["on"] else above[-1]["name"] if above else None
         if j["follows"]:
-            j["follows"] = [closest(j["follows"][0], j, "follows"), j["follows"][1]]
+            j["follows"] = [other(j["follows"][0], j, "follows"), j["follows"][1]]
+    for one in required:
+        if pose := one.get("pose"):
+            means = {name: closest(found, name, one["ref"]) for name in pose}
+            one["numbered"] = next((name for name, j in means.items() if j and name != j["given"]), None)
+            # each name by itself; one with a number is its own joint, and comes last so that it wins over a plain one
+            numbered = lambda name: bool(means[name]) and name != means[name]["given"]
+            one["at"] = {j["name"] if (j := means[name]) else name: pose[name] for name in sorted(pose, key=numbered)}
     by_name = {j["name"]: j for j in found}
     for j in found:
         for what, step in (("carried by", lambda k: k["on"]), ("following", lambda k: k["follows"] and k["follows"][0])):
@@ -145,7 +159,7 @@ def pairs_of(build, joints):
     boxes = np.array([build.parts[r]["bbox"] for r in refs], float)
     corners = np.array([[(b[i][0], b[j][1], b[k][2]) for i in (0, 1) for j in (0, 1) for k in (0, 1)] for b in boxes])
     body = [joints.body[r] for r in refs]
-    units = [r if build.parts[r].get("kit") else build.parts[r].get("unit") or r for r in refs]
+    units = [p.get("drawn") or (r if p.get("kit") else p.get("unit") or r) for r in refs for p in [build.parts[r]]]
     found = []
     for name, joint in joints.all.items():
         limits = joint["limits"] or ([-180, 180] if joint["kind"] == "hinge" else None)

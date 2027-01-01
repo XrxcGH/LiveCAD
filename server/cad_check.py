@@ -5,6 +5,7 @@ import os
 import time
 from pathlib import Path
 
+from cad_bolts import bolts
 from cad_fit import fit
 from cad_making import check as made
 from cad_mesh import write
@@ -14,19 +15,25 @@ from cad_query import Build
 
 KEPT = 50_000  # answers
 # Answers of other rules than these are not used again.
-RULES = hashlib.md5(b"".join(Path(__file__).with_name(f"cad_{m}.py").read_bytes() for m in ("making", "fit", "motion"))).hexdigest()
+RULES = hashlib.md5(b"".join(Path(__file__).with_name(f"cad_{m}.py").read_bytes()
+                             for m in ("making", "fit", "motion", "bolts"))).hexdigest()
+
+
+def kept_answers(folder):
+    """What earlier checks of these rules found, or nothing."""
+    try:
+        with open(os.path.join(folder, "checks.json"), "rb") as f:
+            kept = json.load(f)
+        return kept if kept.pop("rules", None) == RULES else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def check(job):
     """The findings of build `job["build"]`; `left` is above 0 while there is more to look at."""
     end = time.monotonic() + job["seconds"]
     build, file = Build(job["data"], job["build"]), os.path.join(job["data"], "checks.json")
-    try:
-        with open(file, "rb") as f:
-            kept = json.load(f)
-        kept = kept if kept.pop("rules", None) == RULES else {}
-    except (OSError, ValueError):
-        kept = {}
+    kept = kept_answers(job["data"])
     making, left = {}, 0
     for ref, part in build.parts.items():
         process = part.get("process")
@@ -41,7 +48,8 @@ def check(job):
             making[key] = {"refs": [], "process": process, "name": PROCESSES[process], "findings": kept.get(key)}
             left += key not in kept
         making[key]["refs"].append(ref)
-    found = fit(build, kept, max(0.0, end - time.monotonic()))
+    screws = bolts(build, kept, max(0.0, end - time.monotonic()), job.get("materials", {}))
+    found = fit(build, kept, max(0.0, end - time.monotonic()), screws["told"])
     ways = sweep(build, kept, max(0.0, end - time.monotonic())) if not found["left"] else {"motion": [], "unclosed": set(), "left": bool(build.joints.all)}
     unclosed = found["unclosed"] | ways["unclosed"]
     # an open surface always, and no drawn line
@@ -50,4 +58,8 @@ def check(job):
         del kept[next(iter(kept))]
     write(file, json.dumps({**kept, "rules": RULES}).encode())
     return {"making": [m for m in making.values() if m["findings"]], "overlaps": found["overlaps"],
-            "loose": found["loose"], "unclosed": unclosed, "motion": ways["motion"], "left": left + found["left"] + ways["left"]}
+            "loose": found["loose"], "unclosed": unclosed, "motion": ways["motion"],
+            # only a model with screws has it
+            **({"screws": {key: screws[key] for key in ("findings", "checked", "skipped", "whole") if key in screws}}
+               if screws["checked"] or screws["skipped"] else {}),
+            "left": left + screws["left"] + found["left"] + ways["left"]}

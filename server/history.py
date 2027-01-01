@@ -164,12 +164,13 @@ def built_text(summary, change):
     """(line, detail) for a build."""
     if not change:
         return f"Built {summary['parts']} part{'s' if summary['parts'] != 1 else ''}", ""
+    gone = summary.get("dropped")
     did = [(word, change[word]) for word in ("added", "changed", "removed") if change[word]]
     text = ", ".join(f"{word} {named(refs)}" for word, refs in did) or "no change"
     detail = [f"{word.capitalize()}: {few(refs, 20)}" for word, refs in did]
     if abs(change["volume"]) >= 0.5:
         detail.append(f"Volume: {change['volume']:+.0f} mm³")
-    return text[0].upper() + text[1:], "\n".join(detail)
+    return text[0].upper() + text[1:] + (f". Requirements gone: {', '.join(gone)}" if gone else ""), "\n".join(detail)
 
 
 class History:

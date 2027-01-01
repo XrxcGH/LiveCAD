@@ -82,11 +82,12 @@ class Checker:
                 else:
                     self.checks.update(running=False, progress=None, error=error,
                                        seconds=round(time.monotonic() - start, 1))
-                    bad = self.troubles()
-                    left = " and ".join(f"{n} {what}{'s' * (n != 1)}" for n, what in (
-                        (self.open_limits(), "limit"), (len(self.checks["unclosed"]), "part")) if n)
+                    bad, unknown = self.troubles(), self.requirements(None)
+                    unsure = ((self.open_limits(), "limit"), (len(self.checks["unclosed"]), "part"))
+                    left = " and ".join(f"{n} {what}{'s' * (n != 1)}" for n, what in unsure if n)
                     self.say("check", "Checks failed" if error else f"Checks found {bad} thing{'s' * (bad != 1)} to look at"
-                             if bad else f"Passed, {left} not checked" if left
+                             if bad else f"Passed, {sum(n for n, _ in unsure) + unknown} not known" if unknown
+                             else f"Passed, {left} not checked" if left
                              else "All checks passed", ok=not bad and not error, build=number_, detail=error or "")
                     self.touch()
             self.rest(again=True)
@@ -128,12 +129,18 @@ class Checker:
         """How many mass limits are not known to be kept, because parts have no mass?"""
         return sum(one["missing"] > 0 and one["mass"] <= one["max"] for one in (self.weighed or {}).get("limits", []))
 
+    def requirements(self, ok):
+        """How many of the measured requirements came out so: False for broken, None for not known."""
+        return sum(one["ok"] is ok for one in (self.build["summary"] or {}).get("requirements", []))
+
     def troubles(self):
         c = self.checks
         return (sum(o["kind"] == "overlap" for o in c["overlaps"]) + len(c["loose"]) + len(c["motion"])
+                + len(c.get("screws", {}).get("findings", ()))
                 + sum(len(m["findings"]) for m in c["making"])
                 + sum(not s["ok"] for s in c["strength"])
-                + sum(one["mass"] > one["max"] for one in (self.weighed or {}).get("limits", [])))
+                + sum(one["mass"] > one["max"] for one in (self.weighed or {}).get("limits", []))
+                + self.requirements(False))
 
     def fit_and_making(self, number_, start):
         limits, most = self.shop(), 0
@@ -144,8 +151,9 @@ class Checker:
                     return
                 self.slicing = True
             try:
+                materials = {ref: look["material"] for ref, look in self.part_looks.copy().items() if "material" in look}
                 reply = self.query({"job": "check", "data": str(self.data), "build": number_, "limits": limits,
-                                    "seconds": SLICE}, 300)
+                                    "materials": materials, "seconds": SLICE}, 300)
             finally:
                 with self.cond:
                     self.slicing = False
@@ -155,7 +163,7 @@ class Checker:
             with self.cond:
                 if not self.current_build(number_):
                     return
-                self.checks.update({k: reply[k] for k in ("making", "overlaps", "loose", "unclosed", "motion")},
+                self.checks.update({k: reply[k] for k in ("making", "overlaps", "loose", "unclosed", "motion", "screws") if k in reply},
                                    seconds=round(time.monotonic() - start, 1),
                                    progress={"done": most - left, "total": most, "label": "Fit and making"} if left else None)
                 self.touch()

@@ -78,7 +78,8 @@ def _sweep(face):
 
 def _concave(face):
     """Does the outward normal of a cylinder point at its axis?"""
-    axis = _surface(face).Cylinder().Axis()
+    surface = _surface(face)
+    axis = (surface.Cone() if face.geom_type == b.GeomType.CONE else surface.Cylinder()).Axis()
     point = face.position_at(0.5, 0.5)
     out = point - b.Vector(axis.Location())
     way = b.Vector(axis.Direction())
@@ -92,6 +93,12 @@ def _across(solid, up):
     low, t = box.min.Z, box.size.Z
     tops, rounds, walls = [], {}, []
     pocket = ValueError("not one flat profile: it has a pocket or a step of partial depth that is not a round hole")
+    for index, face in enumerate(local.faces(), 1):  # first: the upright faces beside a chamfer only look like a pocket
+        slanted = face.geom_type == b.GeomType.PLANE and 1e-6 < abs(face.normal_at().Z) < 1 - 1e-7
+        if slanted or face.geom_type == b.GeomType.CONE and not _concave(face):
+            high = face.bounding_box().size.Z
+            raise ValueError(f"not one flat profile: face #face{index} is slanted, a {high:.3g} mm high chamfer or taper. "
+                             "Take it off the cut part and ask for it in a drawing note.")
     for face in local.faces():
         bb = face.bounding_box()
         z0, z1 = bb.min.Z - low, bb.max.Z - low
@@ -104,7 +111,7 @@ def _across(solid, up):
                 elif not (nz < 0 and z1 < TOL) and not _circle(face.outer_wire()):
                     raise pocket
             elif abs(nz) > 1e-6 or not full:
-                raise ValueError("not one flat profile: a face is slanted, chamfered or stepped") if abs(nz) > 1e-6 else pocket
+                raise pocket
         elif face.geom_type in (b.GeomType.CYLINDER, b.GeomType.CONE):
             cone = face.geom_type == b.GeomType.CONE
             surface = _surface(face)
@@ -147,12 +154,23 @@ def _across(solid, up):
         open_ = reach > t - 1e-3
         if open_:
             through.append((x, y, bore))
-        for r, z0, z1, cone in found:
+        # a bore may step down more than once: each narrower step belongs to the face that the wider one before it is on
+        sides = {}
+        for side in ("top", "bottom"):
+            edge, last = t if side == "top" else 0, math.inf
+            for step in sorted(found, key=lambda s: -s[2] if side == "top" else s[1]):
+                meets = abs((step[2] if side == "top" else step[1]) - edge) < 1e-3
+                if meets and bore < step[0] < last and not step[3]:  # no cone
+                    sides.setdefault(step, side)
+                    edge, last = step[1] if side == "top" else step[2], step[0]
+        for step in found:
+            r, z0, z1, cone = step
             top, bottom = z1 > t - 1e-3, z0 < 1e-3
             if not open_ and r == bore and not cone:
                 top = any(s[2] > t - 1e-3 for s in found)
                 kind, depth = "blind hole", t - z0 if top else z1
-            elif r > bore and (top or bottom):
+            elif r > bore and (top or bottom or step in sides):
+                top = top or sides.get(step) == "top"
                 kind, depth = "countersink" if cone else "counterbore", t - z0 if top else z1
             elif r == bore or (cone and not open_):
                 continue  # the bore itself, or a drill point
