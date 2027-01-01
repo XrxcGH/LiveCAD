@@ -45,7 +45,7 @@ from OCP.TopoDS import TopoDS, TopoDS_Compound, TopoDS_Iterator, TopoDS_Shape
 
 MEMORY_LIMIT = 3000
 DISK_LIMIT = 2_000_000_000
-MAGIC = b"livecad-kept-2\n"
+MAGIC = b"livecad-kept-3\n"
 
 LIBRARY = os.path.normcase(os.path.dirname(os.path.abspath(__file__))) + os.sep
 INSTALLED = tuple(os.path.normcase(os.path.abspath(p)) + os.sep for p in {sys.prefix, sys.base_prefix})

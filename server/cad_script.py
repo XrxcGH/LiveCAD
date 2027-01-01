@@ -1,6 +1,7 @@
 """Running the script or reading the file, and what it shows."""
 import builtins
 import contextlib
+import functools
 import json
 import numbers
 import os
@@ -11,6 +12,9 @@ import types
 
 import bd_materials
 import build123d as b
+from bd_materials.finishes import black_oxide
+from bd_materials.materials.metals import mild_steel
+from bd_warehouse.fastener import SetScrew, SocketHeadCapScrew
 from OCP.TopAbs import TopAbs_ShapeEnum as Kind
 from OCP.TopoDS import TopoDS_Shape
 
@@ -223,6 +227,23 @@ CATALOG = tuple(f"bd_warehouse.{module}" for module in (  # the modules of parts
     "fastener", "bearing", "bushing", "flange", "open_builds", "o_rings", "retaining_ring", "shaft_key", "sprocket"))
 
 
+def oxidize_screws():
+    """Socket head and set screws are sold as alloy steel with black oxide; the library gives them zinc. A material or
+    color that the script then gives a screw still wins."""
+    for cls in (SocketHeadCapScrew, SetScrew):
+        @functools.wraps(cls.__init__)
+        def init(self, *args, _made=cls.__init__, **kwargs):
+            _made(self, *args, **kwargs)
+            if type(self) in (SocketHeadCapScrew, SetScrew):  # a kind of screw of its own keeps what the library says
+                self.material = mild_steel(finish=black_oxide())
+                self.color = b.Color("#2c2e33")  # as the window draws black oxide
+
+        cls.__init__ = init
+
+
+oxidize_screws()
+
+
 def bought(shape):
     return getattr(shape, "process", None) == "bought" or type(shape).__module__ in CATALOG
 
@@ -359,8 +380,9 @@ def parts_of(roots):
             # for the window: whether the script chose the color (else it is the material's, which the window knows
             # better), and whether the part is out of a library of bought parts
             own_material = shape.material
-            extra["painted"] = color is not None and not (own_material is not None and own_material.pbr and not own_material.finish
-                                                          and not own_material.color and stands_in(color, own_material))
+            if color is not None:
+                extra["painted"] = not (own_material is not None and own_material.pbr and not own_material.finish
+                                        and not own_material.color and stands_in(color, own_material))
             if type(shape).__module__ in CATALOG:
                 extra["catalog"] = True
             if carrier is not None:

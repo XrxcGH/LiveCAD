@@ -795,11 +795,16 @@ result = Box(1, 1, 1)
                   "peg = Pos({x}, 0, 0) * Box(10, 10, 10)\npeg.material = 'aluminum'\n")
         # The build says whether the script chose a color, and which parts are a library's.
         said = self.parts(self.open("painted.py", "from build123d import *\nfrom bd_warehouse.fastener import SocketHeadCapScrew\n"
+                                    "from bd_materials.finishes import zinc_plate\nfrom bd_materials.materials.metals import mild_steel\n"
                                     "lid = Box(5, 5, 5)\nlid.material, lid.color = 'aluminum', Color('red')\n"
                                     "pin = Pos(20) * Box(5, 5, 5)\npin.material = 'aluminum'\n"
-                                    "screw = Pos(40) * SocketHeadCapScrew('M5-0.8', 12, 'iso4762', simple=True)\nscrew.label = 'screw'\n"))
+                                    "screw = Pos(40) * SocketHeadCapScrew('M5-0.8', 12, 'iso4762', simple=True)\nscrew.label = 'screw'\n"
+                                    "zinc = Pos(60) * SocketHeadCapScrew('M5-0.8', 12, 'iso4762', simple=True)\n"
+                                    "zinc.label, zinc.material = 'zinc', mild_steel(finish=zinc_plate())\n"))
         self.assertEqual([(said[n]["painted"], "catalog" in said[n]) for n in ("lid", "pin")], [(True, False), (False, False)])
         self.assertTrue(said["screw"]["catalog"])
+        self.assertEqual(said["screw"]["color"], "#2c2e33")  # black oxide, as sold; the library says zinc
+        self.assertNotEqual(said["zinc"]["color"], "#2c2e33")  # the script's finish wins
         state = self.open("look.py", script.format(turn="", x=40))
         build = state["build"]
         parts = self.parts(state)
