@@ -105,7 +105,7 @@ class Queries:
             part = self.parts[row["refs"][0][0]]
             number, name = parted(row["name"])
             items.append({**{k: row[k] for k in ("quantity", "material", "mass", "refs")}, "label": row["name"], "number": number,
-                          "name": name, "process": part.get("process") or "", "k": part.get("k"), "made": not row["bought"],
+                          "name": name, "process": part.get("process") or "", "k": part.get("k"), "gear": part.get("gear"), "made": not row["bought"],
                           "drawing": {**usual, **part.get("drawing", {})}})
         whole = posixpath.commonpath(refs).split("/")[-1] or Path(self.shown_path).stem
         number, name = parted(re.sub(r"~\d+$", "", whole))

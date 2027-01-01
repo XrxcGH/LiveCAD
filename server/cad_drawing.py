@@ -2099,7 +2099,11 @@ def _gear_notes(model, gear):
         pitch = gear["root"] + 2 * module if gear.get("inside") else gear["outside"] - 2 * module
         if not -0.6 <= (pitch / module - teeth / math.sqrt(1 - sine * sine)) / 2 <= 0.8:
             module = None
-    notes = [f"{teeth} TEETH" + (f", MODULE {fmt(module)}" if module else "")]
+    said = gear.get("said") or {}
+    said = said if said.get("teeth") == teeth else {}  # of another shape than this one
+    module = said.get("module") or module
+    word = "NORMAL MODULE" if said.get("helix") else "MODULE"
+    notes = [f"{teeth} TEETH" + (f", {word} {fmt(module)}" if module else "")]
     if rate is None:
         notes.append("HELIX: SEE CAD MODEL")
     elif abs(rate) * (gear["band"][1] - gear["band"][0]) < 1e-3:
@@ -2109,6 +2113,9 @@ def _gear_notes(model, gear):
         sine = module * teeth * abs(rate) / 2 if module else 2
         notes.append(f"HELIX ANGLE {fmt(round(math.degrees(math.asin(sine)), 1))}° {hand}" if sine < 1
                      else f"HELICAL, {hand}: HELIX ANGLE SEE CAD MODEL")
+    if said:
+        return [*notes, f"PRESSURE ANGLE {fmt(said['pressure_angle'])}°, PROFILE SHIFT {said['shift']:g}",
+                "INVOLUTE TEETH OF THE ISO 53 BASIC RACK: ADDENDUM 1, DEDENDUM 1.25 × MODULE"]
     return [*notes, "PRESSURE ANGLE, PROFILE SHIFT, TOOTH FORM: SEE CAD MODEL"]
 
 
@@ -2809,6 +2816,7 @@ def _one(part, shape, options):
             return [_lay(part, model, "block", options, Dimensions(model, "block", part["drawing"], rung=3), {})]
         gear = _toothed(shape.solids()[0]) or cut and _toothed(shape.solids()[0], inside=True)
         if gear:
+            gear = {**gear, "said": part.get("gear")}
             return [_gear_sheet(part, {**gear, "cut": cut}, options)]
     model, kind, turned = _turned_to(part, shape)
     return [_drawn(turned, model, kind, options)]

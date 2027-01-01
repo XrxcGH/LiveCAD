@@ -648,6 +648,21 @@ class Faults(Check):
         self.assertNotIn("NOT DIMENSIONED", notes(gears.ring(2, 60, 10)))
         self.assertIn("NOT DIMENSIONED", notes(gears.ring(2, 60, 10) - box(66, 70, -3, 3, -1, 11)))
 
+    def test_what_the_library_says_of_its_teeth(self):
+        import gears
+        from cad_script import extra_of
+
+        wheel = gears.spur(2, 24, 10, shift=0.3)
+        gear = extra_of(wheel, "wheel")["gear"]
+        found = said(one(wheel.solids()[0], process="gear", gear=gear))
+        for text in ("24 TEETH, MODULE 2", "PRESSURE ANGLE 20°, PROFILE SHIFT 0.3",
+                     "INVOLUTE TEETH OF THE ISO 53 BASIC RACK: ADDENDUM 1, DEDENDUM 1.25 × MODULE"):
+            self.assertIn(text, found)
+        self.assertFalse([line for line in found if "SEE CAD MODEL" in line and "TOOTH" in line], found)
+        other = said(one(gears.spur(2, 30, 10).solids()[0], process="gear", gear=gear))
+        self.assertIn("PRESSURE ANGLE, PROFILE SHIFT, TOOTH FORM: SEE CAD MODEL", other)
+        self.assertNotIn("gear", extra_of(gears.rack(2, 10, 20), "rack"))
+
     def test_cut_gears(self):
         import gears
 
