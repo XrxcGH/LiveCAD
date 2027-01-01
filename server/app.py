@@ -50,6 +50,7 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Simulations, B
         self.steps = None  # {build, running, made, left, error} of the last job that found steps
         self.tracing = None  # {build, parts, ready, running}: what the window is to show being made, see plan_steps
         self.sought, self.searched = set(), set()  # refs whose steps have been wanted, and meshes that are done with
+        self.owing, self.dry = None, 0  # (worker, build) of a search to go on with; rounds in a row that told nothing
         self.tracer = None  # the worker that finds their steps
         self.looked = None  # the last look change, so that trying a look and undoing it leaves no line
         self.parts = {}  # ref -> model.json entry of the shown build

@@ -180,7 +180,10 @@ class Pool:
                 self.idle.remove(worker)
                 self.workers.discard(worker)
             usable = [w for w in self.idle if not (fresh and w.used)]
-            worker = next((w for w in reversed(usable) if w.pid), usable[0] if usable else None)
+            # another one rather than the one whose search is to go on: a build would take its shapes
+            owed = self.owing and self.owing[0]
+            worker = next((w for w in reversed(usable) if w.pid and w is not owed),
+                          next((w for w in reversed(usable) if w.pid), usable[0] if usable else None))
             if worker:
                 self.idle.remove(worker)
             else:

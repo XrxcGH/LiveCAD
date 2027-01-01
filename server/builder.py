@@ -36,6 +36,8 @@ def made(refs):
 class Builder:
     """The part of the app that builds."""
 
+    owing = None  # a search for steps that is to go on, see films.resume
+
     def first_ready(self):
         with self.cond:
             worker = self.idle[0]
@@ -292,6 +294,8 @@ class Builder:
         pending = {}
         while True:
             time.sleep(0.15)
+            if self.owing:
+                self.resume()
             with self.cond:
                 watched = dict(self.watched)
             for path, seen in watched.items():

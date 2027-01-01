@@ -1588,6 +1588,47 @@ class Units(unittest.TestCase):
         worker.ask({"job": "traced"}, 10)
         self.assertEqual([json.loads(line)["job"] for line in lines], ["stop", "traced", "stop"])
 
+    def test_what_a_search_did_not_get_to_is_taken_up_again(self):
+        """However a round ends early, the same worker goes on with the rest while its build is shown."""
+        import films
+        app, asked = self.app, []
+        why = ""
+
+        class Holds(FakeWorker):
+            def ask(self, job, timeout, progress=None):
+                if job["job"] != "traced":
+                    return super().ask(job, timeout)
+                rest = sorted(job["parts"].values())
+                asked.append(rest)
+                if why == "stopped" and len(asked) == 1:
+                    self.halt = True
+                    return {"made": 0, "left": 0, "held": True}
+                if why == "one part takes all the time" and rest[0].startswith("a"):
+                    return {"made": 0, "left": len(rest), "held": True}
+                if rest:
+                    progress({"mesh": rest[0]})  # one in each round
+                return {"made": 1, "left": max(0, len(rest) - 1), "held": len(rest) > 1}
+
+        real, short = films.left, []
+        self.show(1)
+        for number, why in enumerate(("out of time", "stopped", "low on memory", "one part takes all the time")):
+            with self.subTest(why):
+                worker, refs = Holds(), [f"{ref}{number}" for ref in "abc"]
+                asked.clear()
+                short[:] = [True] if why == "low on memory" else []
+                with mock.patch.object(films, "left", lambda: 0 if short else real()):
+                    with app.cond:
+                        app.workers.add(worker)
+                        app.parts = {ref: {"mesh": ref} for ref in refs}
+                        app.plan_steps(1, "m.py", None)
+                        app.trace(worker, 1)
+                    if short:
+                        time.sleep(0.5)
+                        self.assertEqual((asked, app.tracing["running"]), ([], True))  # it waits
+                        short.clear()
+                    self.until(lambda: sorted(app.tracing["ready"]) == refs and not app.tracing["running"])
+                    self.until(lambda: not app.tracer and not app.owing)
+
     def test_a_part_that_ends_the_search_is_not_tried_again(self):
         app, worker = self.app, FakeWorker()
 
