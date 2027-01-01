@@ -152,6 +152,12 @@ class Plates(Files):
         with self.assertRaisesRegex(ValueError, "pocket"):
             flat_of(groove)
 
+    def test_a_cone_that_widens_inward_is_no_countersink(self):
+        plate = box(0, 60, 0, 60, 0, 12) - hole(30, 30, 10, -1, 13) - hole(30, 30, 30, 8, 13)
+        plate -= b.Pos(30, 30, 6.5) * b.Cone(12, 5, 3)  # under the counterbore, 24 wide at Z 5 and 10 at Z 8
+        with self.assertRaisesRegex(ValueError, "pocket"):
+            flat_of(plate)
+
     def test_refusals(self):
         for shape, words in ((box(0, 50, 0, 40, 0, 10) - box(10, 20, 10, 20, 5, 11), "pocket"),
                              (box(0, 50, 0, 40, 0, 5) + box(10, 20, 10, 20, 5, 9), "flat profile"),

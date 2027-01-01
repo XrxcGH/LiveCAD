@@ -160,7 +160,7 @@ def _across(solid, up):
             edge, last = t if side == "top" else 0, math.inf
             for step in sorted(found, key=lambda s: -s[2] if side == "top" else s[1]):
                 meets = abs((step[2] if side == "top" else step[1]) - edge) < 1e-3
-                if meets and bore < step[0] < last:
+                if meets and bore < step[0] < last and not step[3]:  # no cone
                     sides.setdefault(step, side)
                     edge, last = step[1] if side == "top" else step[2], step[0]
         for step in found:
