@@ -1054,7 +1054,7 @@ result = Box(1, 1, 1)
         self.assertEqual(self.server.headers["Content-Disposition"], 'attachment; filename="pin.step"')
         self.assertEqual(list(self.folder.glob(".*")), [])  # no temporary files left
 
-        status, answer = export(self.folder / "all.pdf")  # a sheet for the assembly, then one for each part
+        status, answer = export(self.folder / "all.pdf", by="claude")  # a sheet for the assembly, then one for each part
         self.assertEqual((status, answer["titles"]), (200, ["out", "pin", "plate"]), answer)
         self.assertIn("tolerance", [one["rule"] for one in answer["gaps"]])
         status, data = self.server.request("/api/export?format=pdf")
@@ -1066,17 +1066,18 @@ result = Box(1, 1, 1)
 
         # two parts with one number, in one file and in a file for each
         state = self.open("twice.py", "from build123d import *\na, b = Box(10, 10, 5), Pos(30) * Box(12, 12, 5)\n"
+        # a material set in the window colors the file too
+        status, looked = self.look(["pin"], material="brass")
+        self.assertEqual(status, 200, looked)
+        data = self.server.request("/api/export?format=step&ref=pin")[1].decode()
+        red, _, blue = map(float, re.search(r"COLOUR_RGB\('',([^)]+)\)", data)[1].split(","))
+        self.assertGreater(red, blue + 0.1)
+
                           "a.label, b.label = 'GBX-101 A', 'GBX-101 B'\nresult = Compound(label='M', children=[a, b])\n")
         self.assertEqual(state["build"]["status"], "ok", state["build"])
         for name, more in (("twice.pdf", {}), ("twice", {"each": True, "format": "pdf"})):
             status, answer = export(self.folder / name, **more)
             self.assertEqual([sorted(one["parts"]) for one in answer["gaps"] if one["rule"] == "number"], [["GBX-101 A", "GBX-101 B"]], answer)
-
-        # a material set in the window colors the file too
-        self.assertEqual(self.look(["pin"], material="brass")[0], 200)
-        data = self.server.request("/api/export?format=step&ref=pin")[1].decode()
-        red, _, blue = map(float, re.search(r"COLOUR_RGB\('',([^)]+)\)", data)[1].split(","))
-        self.assertGreater(red, blue + 0.1)
 
         # a printed part leaves with its best side up, on the bed, in the middle
         state = self.open("tee.py", "from build123d import *\nresult = Pos(50, 0, 0) * (Pos(0, 0, 10) * Box(6, 6, 20) + "
