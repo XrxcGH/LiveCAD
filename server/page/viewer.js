@@ -117,7 +117,11 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     stage.show(items);
     stage.material({ opacity: xray ? 0.3 : 1, fill: !wire, edges: edges || items.some(i => i.flat), clip: [] });
     for (const item of items) {
-      stage.style(item, v.lookOf(item.of), item.flat ? inkOn() : wire || xray ? css('--ink') : null, edges, null);
+      // See-through and colored faces too while it is made; the face numbers are those of the finished shape.
+      const look = v.lookOf(item.of), faces = item.mesh === item.of.mesh ? look.faces : new Map();
+      const alone = !item.flat && !wire && (look.opacity < 1 || faces.size)
+        ? { opacity: look.opacity * (xray ? 0.3 : 1), edgeOpacity: 1, faces, fill: true, clip: [] } : null;
+      stage.style(item, look, item.flat ? inkOn() : wire || xray ? css('--ink') : null, edges, alone);
       if (item.flat) stage.faces.mesh.setVisibleAt(stage.slots.get(item.ref).face, false);
     }
   }
@@ -135,6 +139,8 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     else { dress(); v.request(); }
   };
   v.staged = () => staged;
+  // The staged parts that are drawn with a material of their own.
+  v.stagedAlone = () => stage.parts.filter(p => stage.slots.get(p.ref)?.solo).map(p => p.ref);
 
   // Draws the scene into the current target. `sample` is null while moving, else 0, 1, 2 …
   function scenery(w, h, sample) {
@@ -561,7 +567,9 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     const box = new THREE.Box3();
     for (const part of v.model?.parts ?? []) {
       const named = refs.some(r => { const p = splitRef(r).part; return part.ref === p || part.ref.startsWith(p + '/'); });
-      if (refs.length ? named : part.visible) box.union(part.worldBox);
+      // also a part that is not made yet
+      const there = part.visible || staged?.held && staged.keep.has(part.ref) && !v.view.hidden.includes(part.ref);
+      if (refs.length ? named : there) box.union(part.worldBox);
     }
     return box;
   };

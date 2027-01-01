@@ -3,9 +3,10 @@ import * as THREE from 'three';
 import { api } from './net.js';
 import { loadBuild } from './meshes.js';
 import { changes } from './timeline.js';
-import { made, secondsOf, stageAt, statesSince, tracksOf } from './steps.js';
+import { made, secondsOf, stageAt, statesSince, tracksOf, sameShape } from './steps.js';
 
 const MAKING = 10; // seconds: the most that making the parts of one build takes
+const AS_BUILT = new THREE.Matrix4();
 const ALONE = new Set(); // while steps play, no part of the model shows
 
 // The axis it would be put in along: its long axis if it is slender, else the one it sits furthest out on.
@@ -22,16 +23,20 @@ export function insertion(box, whole) {
 // The new and changed parts of a build that have steps, in the order of the script, a turn for each made shape.
 async function turnsOf(before, now) {
   const diff = before ? changes(before, now) : { added: now.parts.map(p => p.ref), changed: [] };
-  const fresh = [...diff.added, ...diff.changed].map(ref => now.byRef.get(ref)).filter(made);
+  // a part that only moved needs no making
+  const same = p => before?.byRef.get(p.ref) && sameShape(before.byRef.get(p.ref).mesh, p.mesh);
+  const fresh = [...diff.added, ...diff.changed].map(ref => now.byRef.get(ref)).filter(p => made(p) && !same(p));
   if (!fresh.length) return [];
   const steps = await (await api(`steps?b=${now.id}`)).json();
   const turns = new Map(); // mesh -> { states, parts }
   for (const part of fresh) {
     if (!turns.has(part.mesh.hash)) {
       const [track] = await tracksOf([part], steps);
-      turns.set(part.mesh.hash, { states: track && statesSince(track.states, before?.byRef.get(part.ref)?.mesh.hash), parts: [] });
+      turns.set(part.mesh.hash, { states: track && statesSince(track.states, before?.byRef.get(part.ref)?.mesh), parts: [], old: [] });
     }
-    turns.get(part.mesh.hash).parts.push(part);
+    const turn = turns.get(part.mesh.hash), was = before?.byRef.get(part.ref);
+    turn.parts.push(part);
+    if (was) turn.old.push(was);
   }
   return [...turns.values()].filter(t => t.states?.length > 1);
 }
@@ -64,6 +69,9 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
       if (!turns.has(now)) turns.set(now, await turnsOf(got.get(n - 1) ?? (n ? await load(n - 1) : null), now).catch(() => []));
     }
     for (const n of loads.keys()) if (n < first || n > last) { loads.delete(n); got.delete(n); }
+    // The step meshes of a build that the film has passed are let go.
+    const here = new Set(got.values());
+    for (const build of turns.keys()) if (!here.has(build)) { turns.delete(build); pending.delete(build); }
   }
 
   // Parts that touch travel together: one cluster, one direction. Across sub-assemblies they do not.
@@ -121,7 +129,9 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
     if (n === all.length) return null;
     if (pending.get(now)?.[0] !== n) pending.set(now, [n, new Set(all.slice(n).flatMap(turn => turn.parts.map(p => p.ref)))]);
     const { states, parts } = all[n];
-    return { held: pending.get(now)[1], items: parts.flatMap(part => stageAt([{ part, states, box: part.bbox }], (age - from) / scale)) };
+    // Until its turn a changed part keeps its old shape.
+    const waiting = all.slice(n + 1).flatMap(turn => turn.old.map(part => ({ part, mesh: part.mesh, matrix: AS_BUILT, flat: false, box: part.bbox })));
+    return { held: pending.get(now)[1], items: [...parts.flatMap(part => stageAt([{ part, states, box: part.bbox }], (age - from) / scale)), ...waiting] };
   }
 
   // view: the camera and look to draw with. Call prepare(t) first.
@@ -147,7 +157,7 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
     viewer.effects = effects;
     viewer.apply(view);
     if (chapter) viewer.stage(stageAt(timeline.tracks, view.stage), ALONE);
-    else viewer.stage(being?.items ?? null, being?.held, true);
+    else viewer.stage(being?.items.filter(i => !view.hidden?.includes(i.part.ref)) ?? null, being?.held, true);
   }
 
   // The boxes of build i's parts, or null before it is loaded. fresh: only of those that are new or changed in it.

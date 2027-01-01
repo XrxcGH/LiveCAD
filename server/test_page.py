@@ -1196,7 +1196,8 @@ PARTS = ["from build123d import *\n",
          "plate = Box(60, 40, 6) - Pos(10, 0, 3) * Cylinder(4, 8)\nplate.label = 'plate'\n",
          "block = Pos(0, 60, 0) * (Box(40, 30, 10) - Pos(0, 0, 5) * Cylinder(4, 6))\nblock.label = 'block'\n",
          "post = Pos(60, 0, 0) * (Cylinder(6, 30) - Cylinder(2, 30))\npost.label = 'post'\n"]
-# A video of these builds: what it stages as [outline, parts that do not show] while it draws them.
+# A video of these builds: what it stages as [outline, parts that do not show, parts staged, build] while it draws
+# them, and how many sets of step meshes it still holds at its end.
 FILMED = """async () => {
   const [{ layOut, makeStudio, disposeStudio, plain }, { createReplay }, { loadHistory }] = await Promise.all(
     ['/static/film.js', '/static/replay.js', '/static/playback.js'].map(m => import(m)));
@@ -1208,18 +1209,21 @@ FILMED = """async () => {
     await replay.prepare(t);
     replay.draw(t, { ...plain, camera: studio.viewer.cam });
     const staged = studio.viewer.staged();
-    if (staged?.items.length) seen.push([staged.items[0].flat, staged.keep.size]);
+    if (staged?.items.length) seen.push([staged.items[0].flat, [...staged.keep], staged.items.map(i => i.part.ref), studio.viewer.model.id]);
   }
+  const kept = replay.held().filter(h => !h.id).length;
   replay.forget();
   disposeStudio(studio);
-  return seen;
+  return { seen, kept };
 }"""
 # Every frame: what is staged as [ref, flat, as it is in the build], what shows in the model, and the line.
 RECORD = """() => { window.seen = []; const look = () => {
   const v = app.viewer, model = v.model;
   if (model) seen.push({ b: model.id, items: (v.staged()?.items ?? []).map(i => [i.part.ref, !!i.flat,
     i.mesh.hash === model.byRef.get(i.part.ref)?.mesh.hash && i.matrix.equals(i.matrix.clone().identity())]),
-    visible: model.parts.filter(p => p.visible).map(p => p.ref), line: app.making, at: performance.now() });
+    visible: model.parts.filter(p => p.visible).map(p => p.ref), line: app.making, at: performance.now(),
+    // what a screen reader is given of the line
+    said: [...document.getElementById('nowText').childNodes].filter(n => n.ariaHidden !== 'true').map(n => n.textContent).join('') });
   requestAnimationFrame(look); }; look(); }"""
 
 
@@ -1248,6 +1252,11 @@ def being_made(page, api, load, base, folder, errors):
         before = [item for f in seen[:shown] for item in f["items"] if item[0] == ref]
         assert before and before[0][1] and not before[0][2], f"{ref} shows finished out of nowhere: {before[:3]}"
         assert ref in seen[-1]["visible"], f"{ref} stays hidden"
+
+    def picture():
+        file = folder / "parts.png"
+        api("shot", {"width": 400, "height": 300, "path": str(file), "overwrite": True})
+        return file.read_bytes()
 
     def staged_at(seen, ref):
         return [i for i, f in enumerate(seen) if any(item[0] == ref for item in f["items"])]
@@ -1279,9 +1288,13 @@ def being_made(page, api, load, base, folder, errors):
         made_first(seen, ref)
         assert all(set(seen[-1]["visible"]) - {ref} <= set(f["visible"]) for f in seen), "the other parts go away"
         assert any(f["line"] and f["line"].startswith(f"Making {ref}") for f in seen), "the line does not name the part"
+        assert any(f["said"] == f"Making {ref}" for f in seen), "the line is not read out"
+        assert not any(f["line"] and ":" in f["said"] for f in seen), "every stage of a part is read out"
 
     filmed = page.evaluate(FILMED)
-    assert filmed and any(flat for flat, _ in filmed) and all(held for _, held in filmed), f"a video does not show it: {filmed[:3]}"
+    seen = filmed["seen"]
+    assert seen and any(flat for flat, *_ in seen) and all(held for _, held, *_ in seen), f"a video does not show it: {seen[:3]}"
+    assert filmed["kept"] <= 2, f"a video holds on to the steps of every build: {filmed['kept']}"
 
     # Two in one save come one after the other, and a change starts from what was there.
     save(plate)
@@ -1301,6 +1314,27 @@ def being_made(page, api, load, base, folder, errors):
     staged = [item for f in seen for item in f["items"]]
     assert staged and not any(flat for _, flat, _ in staged) and {i[0] for i in staged} == {"block"}, staged[:5]
     assert any(f["line"] == "Changing block" for f in seen), "the line does not say what changes"
+
+    # Two changed parts in one save: each keeps its old shape until its turn.
+    save(plate, block, post)
+    done()
+    frames()
+    # a second hole each, so that the shape before is one of the states, which a video needs
+    wider = [plate.replace("(4, 8)", "(4, 8) - Pos(-15, 0, 0) * Cylinder(5, 12)"),
+             block.replace("(4, 6))", "(4, 6) - Pos(10, 0, 5) * Cylinder(3, 6))")]
+    save(*wider, post)
+    done()
+    gone = [ref for f in frames() for ref in ("plate", "block") if ref not in f["visible"] and ref not in [i[0] for i in f["items"]]]
+    assert not gone, f"a changed part vanishes until its turn: {gone[:5]}"
+    changed = page.evaluate("app.viewer.model.id")
+    seen = [f for f in page.evaluate(FILMED)["seen"] if f[3] == changed]
+    assert seen and all(set(held) <= set(items) for _, held, items, _ in seen), f"a changed part vanishes from a video: {seen[:3]}"
+
+    # A part that only moved is at its new place at once.
+    save(*wider, post.replace("Pos(60, 0, 0)", "Pos(60, 20, 0)"))
+    done()
+    seen = frames()
+    assert seen and all(not f["items"] and "post" in f["visible"] for f in seen), "a part that only moved is made again"
 
     def playing():
         wait_until(page, "app.viewer.staged()?.items.length", 30)
@@ -1325,6 +1359,114 @@ def being_made(page, api, load, base, folder, errors):
         save(post, plate, block)
         playing()
 
+    # A small part takes the camera close, and a second save keeps the view to go back to.
+    save(plate, block, post)
+    done()
+    page.wait_for_timeout(700)
+    height = page.evaluate("app.viewer.cam.height")
+    tip = "tip = Pos(30, 30, 0) * Box(1, 1, 1)\ntip.label = 'tip'\n"
+    nib = "nib = Pos(30, 30, 10) * Box(1, 1, 2)\nnib.label = 'nib'\n"
+    save(plate, block, post, tip, wait=False)
+    wait_until(page, f"app.viewer.cam.height < {height / 2}", 60)
+    save(plate, block, post, tip, nib)
+    done()
+    page.wait_for_timeout(700)
+    assert page.evaluate("app.viewer.cam.height") > height * 0.8, "the camera stays close after a second save"
+    save(plate, block, post)
+    done()
+    # Also when the second save leaves nothing to make. This tip is inside the model's box, so nothing frames all again.
+    save(plate, block, post, tip.replace("Pos(30, 30, 0)", "Pos(25, 30, 0)"), wait=False)
+    wait_until(page, f"app.viewer.cam.height < {height / 2}", 60)
+    save(plate, block, post)
+    done()
+    page.wait_for_timeout(700)
+    assert page.evaluate("app.viewer.cam.height") > height * 0.8, "the camera stays close when there is nothing to make"
+
+    # Hidden during its making, a part leaves the stage at once.
+    restart()
+    api("view", {"hidden": ["plate", "block"]})
+    wait_until(page, "app.view.hidden.length === 2", 5)
+    page.wait_for_timeout(100)
+    assert page.evaluate("!(app.viewer.staged()?.items.length)"), "a hidden part is still being made"
+    api("view", {"hidden": []})
+    done()
+
+    # Someone aims the camera during a making: the fit has every part, and the camera stays there.
+    save(post)
+    done()
+    save(post, plate, block, tip)
+    playing()
+    api("view", {"goto": {"view": "front", "fit": []}, "by": "claude"})
+    wait_until(page, "!app.view.goto && !app.state.view.goto", 10)
+    page.wait_for_timeout(100)
+    during = picture()
+    done()
+    page.wait_for_timeout(2500)  # the glow, and any move back
+    aimed = page.evaluate("app.viewer.cam.height")
+    assert picture() == during, "a picture during a play shows another view"
+    api("view", {"goto": {"view": "front", "fit": []}, "by": "claude"})
+    page.wait_for_timeout(1000)
+    assert abs(page.evaluate("app.viewer.cam.height") - aimed) < 1e-3, f"the camera moved after it was aimed: {aimed}"
+
+    # While saves keep coming, what was saved first is still shown within 10 s or so.
+    save(post)
+    done()
+    frames()
+    batch = [f"a{i} = Pos({i * 25}, 100, 0) * (Box(20, 20, {4 + i}) - Cylinder(3, 20))\na{i}.label = 'a{i}'\n" for i in range(8)]
+    for n in range(8):
+        more = [f"q{k} = Pos({k * 25}, -100, 0) * Box(10, 10, {2 + k})\nq{k}.label = 'q{k}'\n" for k in range(n)]
+        save(post, *batch, *more)
+        page.wait_for_timeout(1500)
+    done()
+    seen = page.evaluate("window.seen")
+    first = next(f["at"] for f in seen if any(i[0] == "a0" for i in f["items"]))
+    shown = next(f["at"] for f in seen if f["at"] > first and all(f"a{i}" in f["visible"] for i in range(8)))
+    assert shown - first < 13_000, f"it falls behind while saves keep coming: {(shown - first) / 1000:.1f} s"
+    frames()
+
+    # Forty different parts in one save: several are made at once, and none shows finished because time ran out.
+    save(post)
+    done()
+    frames()
+    many = [f"m{i} = Pos({i % 8 * 30}, {100 + i // 8 * 30}, 0) * (Box(20, 20, {3 + i / 4}) - Cylinder(3, 40))\nm{i}.label = 'm{i}'\n"
+            for i in range(40)]
+    save(post, *many)
+    done()
+    seen = frames()
+    popped = []
+    for ref in (f"m{i}" for i in range(40)):
+        shown = next(k for k, f in enumerate(seen) if ref in f["visible"])
+        if not any(k < shown for k in staged_at(seen, ref)):
+            popped.append(ref)
+    assert not popped, f"parts appear finished out of nowhere: {popped}"
+
+    # A bought part is added, not made.
+    pin = "pin = Pos(0, 140, 0) * Box(4, 4, 12)\npin.label = 'pin'\npin.process = 'bought'\n"
+    save(post)
+    done()
+    frames()
+    save(post, pin)
+    done()
+    lines = {f["line"] for f in frames() if f["line"]}
+    assert lines == {"Adding pin"}, f"the line of a bought part: {lines}"
+
+    # A see-through part is so while it is made, and the meshes of a play are let go after it.
+    save(post, plate)
+    done()
+    api("look", {"refs": ["plate"], "opacity": 0.5})
+    save(post)
+    done()
+    save(post, plate)
+    wait_until(page, "app.viewer.stagedAlone().includes('plate')", 30)
+    done()
+    api("look", {"refs": ["plate"], "opacity": None})
+    asked = []
+    page.on("request", lambda r: "/api/mesh/" in r.url and asked.append(r.url))
+    page.evaluate("import('/static/steps.js').then(m => m.showSteps(['plate']))")
+    wait_until(page, "app.viewer.staged()?.items.length", 60)
+    assert asked, "the meshes of a play stay in the memory of the page"
+    page.keyboard.press("Escape")
+
     restart()
     page.keyboard.press("Escape")
     assert page.evaluate("!app.viewer.staged() && app.viewer.model.parts.every(p => p.visible)"), "Escape does not show all"
@@ -1341,10 +1483,6 @@ def being_made(page, api, load, base, folder, errors):
     assert page.evaluate("!app.viewer.staged() && app.viewer.model.parts.every(p => p.visible)")
 
     # Claude's picture is of the finished model, and the play goes on.
-    def picture():
-        file = folder / "parts.png"
-        api("shot", {"width": 400, "height": 300, "path": str(file), "overwrite": True})
-        return file.read_bytes()
 
     restart()
     during = picture()

@@ -119,16 +119,18 @@ function animate(to, done, ms = 300) {
 // A move the person asked for: go there, then share it. `following`: what it frames.
 function go(to, following = follow) {
   follow = following;
+  app.personMoved = true; // aimed: making.js leaves the camera there
   view.camera = to;
   animate(to, () => shareCamera({ camera: to }));
 }
 
 // After a build changed the model's box, frame it again from the same direction.
 function refit(was) {
-  if (follow?.length !== 0 || goto || nav.busy() || viewer.boxOf([]).equals(was)) return;
+  if (follow?.length !== 0 || goto || nav.busy() || viewer.boxOf([]).equals(was)) return false;
   const to = fitted(animation?.to ?? viewer.cam, []);
   view.camera = to;
   animate(to, () => shareCamera({ camera: to }), 400);
+  return true;
 }
 
 function fitted(cam, refs) { return frame(cam, viewer.boxOf(refs), viewer.size[0] / viewer.size[1]); }
@@ -161,6 +163,7 @@ function runGoto() {
   if (request.zoom > 0) follow = null;
   else if (request.fit || VIEWS[request.view]) follow = request.fit ?? [];
   view.camera = cam;
+  app.personMoved = true; // aimed by Claude or the person
   animate(cam, () => sync.send({ camera: cam, goto: null }));
 }
 
@@ -221,7 +224,7 @@ function onState(next) {
   if (notes !== serverNotes) { serverNotes = notes; readout.buildPins(); }
   historyChanged(next);
   // Our own camera comes back ten times a second while it moves; nothing else needs work then.
-  const { rev, pages, view: { camera: _, goto: __, by, ...shared }, ...others } = next, seen = JSON.stringify([shared, others]);
+  const { rev, pages, tracing, view: { camera: _, goto: __, by, ...shared }, ...others } = next, seen = JSON.stringify([shared, others]);
   if (seen !== seenState || Object.keys(rest).length) { seenState = seen; refresh(); }
   if (!nav.busy()) runGoto();
 }
@@ -253,6 +256,7 @@ function loadModel() {
     leave();
     stopSteps(); // it hides the parts that the box is of
     const left = carryMaking();
+    if (opened) [left.parts, left.camera] = [new Map(), null]; // of another file
     const was = viewer.boxOf([]);
     show(model);
     app.sweep();
@@ -262,7 +266,7 @@ function loadModel() {
       const fit = fitted(view.camera, []), least = frame(view.camera, viewer.boxOf([]), Infinity).height;
       follow = view.camera.height > least * 0.95 && vec(view.camera.target).distanceTo(vec(fit.target)) < fit.height * 0.05 ? [] : null;
       if (follow && !goto) { view.camera = viewer.cam = fit; shareCamera({ camera: fit }); }
-    } else refit(was);
+    } else if (refit(was)) left.camera = null; // it frames all again
     refresh();
     const change = app.state.build.change;
     const making = shown !== atStart && startMaking(model, before, change, left);

@@ -84,7 +84,7 @@ export async function filmDialog() {
     const bytes = bitrateFor(chosen.size, chosen.fps) * timeline.seconds / 8;
     estimate.textContent = `${elapsed(timeline.seconds)} long, about ${num(bytes / 1e6, bytes < 1e7 ? 1 : 0)} MB.`
       + (timeline.leftOut ? ` ${num(timeline.leftOut)} builds are left out to fit.` : '')
-      + (chosen.steps ? ' Up to 5 s longer when saved. The steps are found first, which takes about a first build.' : '');
+      + (chosen.steps ? ' Up to 5 s longer when saved. Steps that are missing are found first, which takes about a first build.' : '');
     const scale = 480 / Math.max(...chosen.size);
     const size = chosen.size.map(v => Math.round(v * scale));
     [canvas.width, canvas.height] = size;

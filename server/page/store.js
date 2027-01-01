@@ -11,7 +11,7 @@ export const app = {
   // The center of mass is marked in the view.
   center: false,
   // The line on the part being made, and whether the camera was moved by someone, so that making.js leaves it.
-  making: null,
+  making: null, makingPhase: '',
   personMoved: false,
   // While an old build is on screen: { id, index }. Nothing is posted then.
   past: null,

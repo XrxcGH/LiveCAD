@@ -5,7 +5,7 @@ import { api } from './net.js';
 import { basis, frame, vec } from './camera.js';
 import { keyCamera } from './nav.js';
 import { insertion } from './replay.js';
-import { made, secondsOf, stateAt, statesSince, tracksOf } from './steps.js';
+import { made, secondsOf, stateAt, statesSince, tracksOf, newFacesOf, sameShape } from './steps.js';
 import { changes } from './timeline.js';
 import { $, store } from './ui.js';
 import { app } from './store.js';
@@ -21,8 +21,8 @@ export const showingMade = () => store('cad-making') !== 'off';
 export const setShowingMade = on => { store('cad-making', on ? 'on' : 'off'); if (!on) finishMaking(); };
 export const heldMaking = () => queue && { parts: queue.items.flatMap(i => [...i.parts, ...i.old.values(), ...i.states ?? []]) };
 
-// Everything shows at once. True when something played.
-export function finishMaking() {
+// Everything shows at once. True when something played. `keep`: what it fetched is about to be used again.
+export function finishMaking(keep) {
   if (!queue) return false;
   const { saved, watchdog, next, moved } = queue;
   queue = null;
@@ -30,27 +30,41 @@ export function finishMaking() {
   cancelAnimationFrame(next);
   app.viewer.stage(null);
   app.making = null;
+  app.makingPhase = '';
   if (moved && !app.personMoved) app.animate(saved, null, 400);
   app.statusChanged();
   app.viewer.request();
+  if (keep !== true) app.sweep(); // the meshes of the steps
   return true;
 }
 
-// The build before this one was still playing: what it had not shown goes on with the next. Ref -> the part as it
-// was shown last, or null for a new one.
+// The build before this one was still playing: what it had not shown goes on with the next, with its time and as far
+// as it came. Answers { parts: ref -> that, camera: where the view was before it moved in, or null }.
 export function carryMaking() {
-  const left = new Map(queue?.items.flatMap(i => i.parts.filter(p => queue.held.has(p.ref)).map(p => [p.ref, i.old.get(p.ref) ?? null])));
-  if (queue) queue.moved = false; // the next queue takes the camera from where it is
-  finishMaking();
-  return left;
+  const me = queue, parts = new Map(), now = performance.now();
+  for (const item of me?.items ?? []) {
+    const done = item.began === undefined ? item.from ?? 0 : (now - item.began) / 1000 * item.rate;
+    for (const part of item.parts) {
+      if (me.held.has(part.ref)) parts.set(part.ref, { old: item.old.get(part.ref) ?? null, mesh: part.mesh.hash, deadline: item.deadline, states: item.states, done });
+    }
+  }
+  const camera = me?.moved && !app.personMoved ? me.saved : null;
+  if (me) me.moved = false; // the next queue takes it from here
+  finishMaking(true);
+  return { parts, camera };
 }
 
+const entry = (part, mesh, matrix, flat = false) =>
+  ({ part, mesh, matrix, flat, box: mesh.box.clone().applyMatrix4(part.world.clone().multiply(matrix)) });
+
+// Until its turn a changed part keeps its old shape.
+const waiting = (me, items) => items.flatMap(i => [...i.old.values()].filter(p => me.held.has(p.ref)).map(p => entry(p, p.mesh, AS_BUILT)));
+
+// What the person or Claude hides leaves the stage at once.
+const draw = (me, shown) => app.viewer.stage(shown.filter(i => !app.view.hidden.includes(i.part.ref)), me.held, true);
+
 // Faces of a changed part that the shape before did not have.
-function newFaces(part, old) {
-  const key = f => `${f.type} ${f.area.toFixed(2)} ${f.center.map(c => c.toFixed(2))}`;
-  const had = new Set(old.mesh.faces.map(key));
-  return part.mesh.faces.flatMap((f, i) => had.has(key(f)) ? [] : [`${part.ref}#face${i + 1}`]);
-}
+const newFaces = (part, old) => newFacesOf(part.mesh, old.mesh).map(i => `${part.ref}#face${i + 1}`);
 
 // One item per made shape, with its copies; bought parts come with the nearest of them.
 function itemsOf(parts, old) {
@@ -76,23 +90,43 @@ function itemsOf(parts, old) {
 
 // `before`: the model shown until now, or null when this one was just opened. `change`: what the build says it changed.
 export function startMaking(model, before, change, left) {
-  const old = new Map(left), now = new Map(model.parts.map(p => [p.ref, p]));
+  const old = new Map([...left.parts].map(([ref, was]) => [ref, was.old])), now = new Map(model.parts.map(p => [p.ref, p]));
   const diff = before ? changes(before, model) : change ?? { added: [...now.keys()], changed: [] };
   for (const ref of diff.added) if (!old.has(ref)) old.set(ref, null);
   for (const ref of diff.changed) if (!old.has(ref)) old.set(ref, before?.byRef.get(ref) ?? null);
-  const parts = model.parts.filter(p => old.has(p.ref) && !app.view.hidden.includes(p.ref));
-  if (!parts.length || document.hidden || app.past || !showingMade()) return false;
-  const items = itemsOf(parts, old);
-  queue = { build: model.id, items, at: 0, held: new Set(parts.map(p => p.ref)), deadline: performance.now() + BEHIND * 1000,
-    saved: app.heading(), moved: false, steps: {}, asked: 0 };
+  // A part that only moved, or was only written anew, needs no making: it is at its place at once.
+  const same = p => old.get(p.ref) && sameShape(old.get(p.ref).mesh, p.mesh);
+  const parts = model.parts.filter(p => old.has(p.ref) && !same(p) && !app.view.hidden.includes(p.ref));
+  if (!parts.length || document.hidden || app.past || !showingMade()) {
+    if (left.camera) app.animate(left.camera, null, 400);
+    return false;
+  }
+  const items = itemsOf(parts, old), at = performance.now();
+  for (const item of items) {
+    // A carried part keeps its first deadline, and its progress while its shape is the same.
+    item.deadline = Math.min(at + BEHIND * 1000, ...item.parts.flatMap(p => left.parts.get(p.ref)?.deadline ?? []));
+    const was = left.parts.get(item.lead.ref);
+    if (was?.mesh === item.lead.mesh.hash) [item.states, item.from] = [was.states, was.done];
+  }
+  items.sort((a, b) => a.deadline - b.deadline);
+  queue = { build: model.id, items, at: 0, held: new Set(parts.map(p => p.ref)), saved: left.camera ?? app.heading(), moved: !!left.camera, size: 0 };
   // Whatever goes wrong or stops drawing, nothing stays hidden.
-  queue.watchdog = setTimeout(finishMaking, BEHIND * 1000 + 2000);
-  app.viewer.stage([], queue.held, true);
+  queue.watchdog = setTimeout(finishMaking, items.at(-1).deadline - at + 2000);
+  draw(queue, waiting(queue, items));
   queue.next = requestAnimationFrame(step);
   return true;
 }
 
-// What is to be seen of the item at hand: its states when its steps are there, false while they are being found.
+// One answer for the build, asked again only when a mesh is not in it.
+function stepsFor(me, mesh) {
+  if (!me.asking || me.answer && !me.answer[mesh]) {
+    me.answer = null;
+    me.asking = api(`steps?b=${me.build}`).then(r => r.json()).then(steps => me.answer = steps);
+  }
+  return me.asking;
+}
+
+// What is to be seen of an item: its states when its steps are there, false while they are being found.
 function prepare(me, item) {
   if (item.states !== undefined) return true;
   const part = item.lead, mesh = part.mesh.hash, was = item.old.get(part.ref);
@@ -103,9 +137,9 @@ function prepare(me, item) {
   // Also a part of an earlier build may have them.
   if (!item.asked) {
     item.asked = true;
-    api(`steps?b=${me.build}`).then(r => r.json()).then(steps => tracksOf([part], steps)).then(([track]) => {
+    stepsFor(me, mesh).then(steps => tracksOf([part], steps)).then(([track]) => {
       if (!track) return none();
-      const states = statesSince(track.states, was?.mesh.hash);
+      const states = statesSince(track.states, was?.mesh);
       item.states = states && states.length > 1 ? states : null;
     }).catch(none);
   }
@@ -119,115 +153,145 @@ function natural(item, still) {
   return still ? STILL : item.old.size ? LIT : GLIDE;
 }
 
-// Where a part glides in from, k of the way there: along the way it is put in, or from where it was.
-function gliding(part, was, model, k) {
-  const far = (1 - k) ** 3, matrix = new THREE.Matrix4();
-  if (was) {
-    const [p, q, s] = [new THREE.Vector3(), new THREE.Quaternion(), new THREE.Vector3()];
-    const [p2, q2, s2] = [p.clone(), q.clone(), s.clone()];
-    part.world.decompose(p, q, s);
-    was.world.decompose(p2, q2, s2);
-    matrix.compose(p.lerp(p2, far), q.slerp(q2, far), s);
-  } else {
-    const reach = model.box.getSize(new THREE.Vector3()).length() * 0.15;
-    matrix.makeTranslation(insertion(part.bbox, model.box).multiplyScalar(reach * far)).multiply(part.world);
-  }
-  return part.inverse.clone().multiply(matrix);
+// Where a new part glides in from, k of the way there: along the way it is put in.
+function gliding(part, model, k) {
+  const reach = model.box.getSize(new THREE.Vector3()).length() * 0.15;
+  const matrix = new THREE.Matrix4().makeTranslation(insertion(part.bbox, model.box).multiplyScalar(reach * (1 - k) ** 3));
+  return part.inverse.clone().multiply(matrix.multiply(part.world));
+}
+
+// The line: what is made, and the stage of it, which is not read out.
+function say(line, phase = '') {
+  if (app.making === line && app.makingPhase === phase) return;
+  [app.making, app.makingPhase] = [line, phase];
+  app.statusChanged();
 }
 
 // The stage s seconds of its own pace into an item that takes `whole`.
 function scene(me, item, s, whole, still) {
   const model = app.viewer.model, shown = [];
-  const add = (part, mesh, matrix, flat = false) =>
-    shown.push({ part, mesh, matrix, flat, box: mesh.box.clone().applyMatrix4(part.world.clone().multiply(matrix)) });
+  const add = (...what) => shown.push(entry(...what));
   let phase = '';
   const lead = item.lead, was = item.old.get(lead.ref);
   for (const part of item.parts) {
     if (!me.held.has(part.ref)) continue;
-    const before = item.old.get(part.ref), same = before && before.mesh.hash === part.mesh.hash;
+    const before = item.old.get(part.ref);
     if (part === lead && item.states) {
       const state = stateAt(item.states, Math.min(s, whole - STILL), still);
       add(part, state.mesh, state.matrix, state.flat);
       phase = before ? '' : state.flat ? 'outline' : item.states[0].flat && state.mesh === item.states[1].mesh ? 'blank' : 'features';
-    } else if (same && !still) add(part, part.mesh, gliding(part, before, model, Math.min(1, s / whole)));
-    else if (before) {
+    } else if (before) {
       // The old shape stays until the new one takes its place.
       if (s < whole / 2) add(before, before.mesh, AS_BUILT);
       else add(part, part.mesh, AS_BUILT);
     } else if (!still && (part.mesh === lead.mesh && item.states ? s > whole - GLIDE : true)) {
       // Copies and bought parts come in as the part that they belong to is finished.
       const long = Math.min(GLIDE, whole);
-      if (!item.states || s > whole - long) add(part, part.mesh, gliding(part, null, model, Math.max(0, Math.min(1, (s - whole + long) / long))));
+      if (!item.states || s > whole - long) add(part, part.mesh, gliding(part, model, Math.max(0, Math.min(1, (s - whole + long) / long))));
     }
   }
-  const name = lead.info.label;
-  app.making = was ? `Changing ${name}` : `Making ${name}${phase && `: ${phase}`}`;
-  return shown;
+  return { shown, phase: was ? '' : phase };
 }
 
-// Only when the part being made is out of view or very small, and never once the person moved the camera.
-function look(me, part) {
+// Only when what is being made is out of view or very small, and never once the person moved the camera.
+function look(me, box) {
   if (app.personMoved) return;
   const cam = app.heading(), { r, u } = basis(cam), target = vec(cam.target), aspect = app.viewer.size[0] / app.viewer.size[1];
-  const { min, max } = part.worldBox, low = [Infinity, Infinity], high = [-Infinity, -Infinity];
+  const { min, max } = box, low = [Infinity, Infinity], high = [-Infinity, -Infinity];
   for (let i = 0; i < 8; i++) {
     const p = new THREE.Vector3(i & 1 ? max.x : min.x, i & 2 ? max.y : min.y, i & 4 ? max.z : min.z).sub(target);
     [p.dot(r) / (cam.height * aspect / 2), p.dot(u) / (cam.height / 2)].forEach((v, k) => { low[k] = Math.min(low[k], v); high[k] = Math.max(high[k], v); });
   }
   const out = [...low, ...high].some(v => Math.abs(v) > 1), small = Math.max(high[0] - low[0], high[1] - low[1]) < 0.12;
   if (!out && !small) return;
-  const size = part.worldBox.getSize(new THREE.Vector3()).length();
+  const size = box.getSize(new THREE.Vector3()).length();
   me.moved = true;
   app.settle();
-  app.animate(frame(cam, part.worldBox.clone().expandByScalar(size), aspect), null, 300);
+  app.animate(frame(cam, box.clone().expandByScalar(size), aspect), null, 300);
+}
+
+// What the line says of an item, and of how many more are made at the same time.
+function tell(item, more = 0, phase = '') {
+  const verb = item.old.size ? 'Changing' : made(item.lead) ? 'Making' : 'Adding';
+  say(`${verb} ${item.lead.info.label}${more ? ` and ${more} more` : ''}`, more ? '' : phase);
+}
+
+// The items that play next: one, or as many at once as it takes for none to run out of time.
+function begin(me, rest, now, still) {
+  let sum = 0, need = 0;
+  for (const item of rest) {
+    sum += Math.max(0, natural(item, still) - (item.from ?? 0));
+    need = Math.max(need, sum / Math.max(0.3, (item.deadline - now) / 1000 - 0.5));
+  }
+  const many = Math.max(1, Math.ceil(need)), rate = Math.max(1, need * Math.ceil(rest.length / many) / rest.length);
+  let size = 1;
+  while (size < many && size < rest.length && prepare(me, rest[size])) size++;
+  const batch = rest.slice(0, size), box = new THREE.Box3();
+  for (const item of batch) {
+    item.rate = rate;
+    item.whole = natural(item, still);
+    item.began = now - (item.from ?? 0) / rate * 1000;
+    box.union(item.lead.worldBox);
+  }
+  look(me, box);
+  return size;
 }
 
 function step(now) {
   const me = queue;
   try {
-    const item = me.items[me.at], still = reduced.matches, { viewer } = app;
-    if (!item || viewer.model?.id !== me.build || now > me.deadline) return finishMaking();
+    const still = reduced.matches, { viewer } = app;
+    if (viewer.model?.id !== me.build) return finishMaking();
+    // A safety only: what is past its time shows at once.
+    for (; me.items[me.at]?.deadline < now; me.at++, me.size = 0) me.held = without(me.held, me.items[me.at].parts);
+    const rest = me.items.slice(me.at);
+    if (!rest.length) return finishMaking();
     me.next = requestAnimationFrame(step);
-    if (!prepare(me, item)) {
-      if (app.making !== `Making ${item.lead.info.label}`) {
-        app.making = `Making ${item.lead.info.label}`;
-        app.statusChanged();
+    for (const item of rest) prepare(me, item); // ahead of their turns, so that none waits for its meshes
+    if (!me.size) {
+      if (!prepare(me, rest[0])) {
+        tell(rest[0]);
+        return draw(me, waiting(me, rest));
       }
-      return;
+      me.size = begin(me, rest, now, still);
     }
-    if (item.began === undefined) {
-      // The rest is shortened as far as the time left asks.
-      const rest = me.items.slice(me.at).reduce((sum, i) => sum + natural(i, still), 0);
-      item.rate = Math.max(1, rest / Math.max(0.3, (me.deadline - now) / 1000));
-      item.whole = natural(item, still);
-      item.began = now;
-      look(me, item.lead);
-    }
-    const s = (now - item.began) / 1000 * item.rate, { whole } = item, said = app.making;
-    // A changed part lights up where it changed as the new shape takes over.
-    const lit = !item.states && item.old.has(item.lead.ref) && item.old.get(item.lead.ref).mesh !== item.lead.mesh;
-    const done = s >= whole || lit && s >= whole / 2 && me.held.has(item.lead.ref);
-    if (done) {
-      const out = item.parts.filter(p => me.held.has(p.ref));
-      me.held = new Set(me.held);
-      for (const part of out) me.held.delete(part.ref);
-      viewer.stage([], me.held, true);
-      const was = item.old.get(item.lead.ref);
-      if (out.length) viewer.glow(me.lit = was && was.mesh !== item.lead.mesh ? newFaces(item.lead, was) : out.map(p => p.ref), still);
-    }
-    if (s >= whole) {
-      me.at++;
-      if (me.at === me.items.length) {
-        finishMaking();
-        return viewer.glow(me.lit ?? [], still); // it went with the stage
+    const batch = rest.slice(0, me.size), shown = [], lit = [];
+    let open = null, more = -1, phase = '';
+    for (const item of batch) {
+      if (item.done) continue;
+      const s = (now - item.began) / 1000 * item.rate, { whole } = item, was = item.old.get(item.lead.ref);
+      // A changed part lights up where it changed as the new shape takes over.
+      const swapped = !item.states && was && s >= whole / 2 && me.held.has(item.lead.ref);
+      if (s >= whole || swapped) {
+        const out = item.parts.filter(p => me.held.has(p.ref));
+        me.held = without(me.held, out);
+        if (out.length) lit.push(...was ? newFaces(item.lead, was) : out.map(p => p.ref));
       }
-    } else viewer.stage(scene(me, item, s, whole, still), me.held, true);
-    if (app.making !== said) app.statusChanged();
+      if (s >= whole) {
+        item.done = true;
+        continue;
+      }
+      const seen = scene(me, item, s, whole, still);
+      shown.push(...seen.shown);
+      more++;
+      if (!open) [open, phase] = [item, seen.phase];
+    }
+    if (batch.every(item => item.done)) [me.at, me.size] = [me.at + me.size, 0];
+    draw(me, [...shown, ...waiting(me, me.items.slice(me.at + me.size))]);
+    if (lit.length) viewer.glow(me.lit = lit, still);
+    if (open) tell(open, more, phase);
+    if (me.at === me.items.length) {
+      finishMaking();
+      viewer.glow(me.lit ?? [], still); // it went with the stage
+    }
   } catch (error) {
     console.error(error);
     finishMaking();
   }
 }
+
+// A new set each time: the viewer tells by it that what shows changed.
+const without = (held, parts) => { const left = new Set(held); for (const part of parts) left.delete(part.ref); return left; };
 
 // Before every other listener: what the person does shows everything, and only moving the camera does not.
 document.addEventListener('pointerdown', e => { if (e.target !== $('gl')) finishMaking(); }, true);

@@ -34,9 +34,19 @@ export async function tracksOf(parts, steps) {
   }));
 }
 
+const faceKey = f => `${f.type} ${f.area.toFixed(2)} ${f.center.map(c => c.toFixed(2))}`;
+// The numbers (from 0) of the faces of a mesh that another one does not have.
+export function newFacesOf(mesh, old) {
+  const had = new Set(old.faces.map(faceKey));
+  return mesh.faces.flatMap((f, i) => had.has(faceKey(f)) ? [] : [i]);
+}
+// The same shape, whether or not it is written the same: a state of a part, or a kept part that was made again, has
+// another hash.
+export const sameShape = (a, b) => a.hash === b.hash || a.faces.length === b.faces.length && !newFacesOf(a, b).length;
+
 // A changed part starts from what was there, when that is one of its states; null when it is not.
-export function statesSince(states, hash) {
-  const from = hash ? states.findIndex(s => s.mesh.hash === hash) : 0;
+export function statesSince(states, mesh) {
+  const from = mesh ? states.findIndex(s => sameShape(s.mesh, mesh)) : 0;
   return from < 0 ? null : states.slice(from);
 }
 
@@ -147,7 +157,7 @@ export async function showSteps(refs) {
 
 function start(tracks) {
   stopSteps();
-  finishMaking(); // what the person asked for takes the stage
+  finishMaking(true); // what the person asked for takes the stage
   const { viewer } = app, still = reduced.matches, length = lengthOf(tracks, still), refs = tracks.map(t => t.part.ref);
   const saved = app.heading(), keep = new Set(), box = new THREE.Box3();
   const me = play = { saved, tracks };
