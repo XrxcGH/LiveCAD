@@ -22,7 +22,7 @@ async function turnsOf(before, now) {
   for (const part of fresh) {
     if (!turns.has(part.mesh.hash)) {
       const [track] = await tracksOf([part], steps);
-      turns.set(part.mesh.hash, { states: track && statesSince(track.states, part, before?.byRef.get(part.ref)), parts: [], old: [] });
+      turns.set(part.mesh.hash, { states: track && statesSince(track.states, part, before?.byRef.get(part.ref)), box: track?.box, parts: [], old: [] });
     }
     const turn = turns.get(part.mesh.hash), was = before?.byRef.get(part.ref);
     turn.parts.push(part);
@@ -107,12 +107,10 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
     while (n < all.length && age >= from + lengths[n] * scale) from += lengths[n++] * scale;
     if (n === all.length) return null;
     if (pending.get(now)?.[0] !== n) pending.set(now, [n, new Set(all.slice(n).flatMap(turn => turn.parts.map(p => p.ref)))]);
-    const { states, parts } = all[n];
+    const { states, box, parts } = all[n];
     // Until its turn a changed part keeps its old shape.
     const waiting = all.slice(n + 1).flatMap(turn => turn.old.map(part => ({ part, mesh: part.mesh, matrix: AS_BUILT, flat: false, box: part.bbox })));
-    // stageAt takes a box in the part's own frame and places it; `bbox` is placed already.
-    const built = parts.flatMap(part => stageAt([{ part, states, box: part.bbox }], (age - from) / scale).map(item => ({ ...item, box: part.bbox })));
-    return { held: pending.get(now)[1], items: [...built, ...waiting] };
+    return { held: pending.get(now)[1], items: [...parts.flatMap(part => stageAt([{ part, states, box }], (age - from) / scale)), ...waiting] };
   }
 
   // view: the camera and look to draw with. Call prepare(t) first.
