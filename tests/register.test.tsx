@@ -386,6 +386,16 @@ test('a finding comes in full once, then as a number, and all lists it again', a
   expect(await check()).toContain('1 listed before is gone.')
 })
 
+test('the note on how deep a tapped hole counts is not a finding that goes', async ($, on) => {
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [], screws: { checked: 1, findings: [], skipped: [], whole: 1 } }
+  const state = { ...OK, checks } as any
+  await begin($, on, { state })
+  const check = async () => String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1' } as any)).result)
+  expect(await check()).toContain('A tapped hole counts as thread')
+  state.checks = { ...checks, screws: { checked: 1, findings: [], skipped: [] } }
+  expect(await check()).not.toContain('listed before')
+})
+
 test('what to do about a screw without its thread is said once, and only with new ones', async ($, on) => {
   const hint = 'If this is a screw in its thread, name the thread.'
   const cut = (b: string) => ({ a: 'asm/base', b, pairs: [], count: 1, volume: 4, depth: 0.4, center: [0, 0, 0], kind: 'overlap', hint })

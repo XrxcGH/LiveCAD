@@ -190,6 +190,8 @@ function describeSimulation({ build, seconds, running, done, output, summary, na
   ].join('\n')
 }
 
+const WHOLE = 'A tapped hole counts as thread over its whole length, unless its `drawing` thread says a `depth`.'
+
 // What the checks after a build found. Mistakes first; what is as it should be, in short.
 function describeChecks({ build, seconds, running, error, overlaps, loose, unclosed = [], motion, making, strength, screws }: Checks, told: Set<string>, limits: string[]): string {
   // What an earlier answer listed comes back as a number only.
@@ -237,14 +239,14 @@ function describeChecks({ build, seconds, running, error, overlaps, loose, unclo
     ...list('Overlaps with these can be missed, as built or in motion', unclosed.map(ref => `${short(ref)}, not a closed solid`)),
     ...list('Screwed joints', (screws?.findings ?? []).map(one =>
       `${short(one.screws[0]!)}${one.parts.length ? ` in ${short(one.parts[0]!)}` : ''}${many(one.count)}: ${one.text}`)),
-    ...(screws?.whole ? once('A tapped hole counts as thread over its whole length, unless its `drawing` thread says a `depth`.') : []),
+    ...(screws?.whole ? once(WHOLE) : []),
     ...list('Cannot be made as they are', [...wrong].map(([what, where]) => `${what} On: ${some(where)}`)),
     ...list('Strength', strength.map(one => `${parts(one.refs)}: ${one.ok ? 'passes' : 'FAILS'}` +
       (one.safety === null ? '' : `, safety ${round(one.safety)} of ${one.needs}, ${round(one.stress!)} MPa at ${at(one.where!)}, bends ${round(one.deflection!)} mm${one.limit ? ` of ${one.limit}` : ''}`) +
       (one.frequency == null ? '' : `, ${one.buckling == null ? 'no buckling' : `buckles at ${round(one.buckling)} times the loads of ${one.needs} needed`}, ${round(one.frequency)} Hz${one.above ? ` of ${one.above} needed` : ''}`) +
       one.notes.map(note => `. ${note.replace(/\.$/, '')}`).join(''))),
   ]
-  const solved = before.filter(line => !told.has(line)).length // 0 while the check still runs
+  const solved = before.filter(line => line !== WHOLE && !told.has(line)).length // 0 while the check still runs; the note is no finding
   const fits = overlaps.length - cuts.length
   const missing = [making.length ? '' : 'nothing that cannot be made', cuts.length ? '' : 'no overlaps', motion.length ? '' : 'nothing that collides in motion', loose.length ? '' : 'no loose parts', strength.length ? '' : 'no stress studies'].filter(Boolean)
   return [`Build ${build}, checked${running ? ' so far, still running' : ` in ${seconds} s`}: ${lines.length ? '' : 'nothing wrong. '}${missing.join(', ')}.`, ...lines,
