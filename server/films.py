@@ -39,7 +39,7 @@ class Films:
             if self.steps and self.steps["running"]:
                 raise Bad("the steps are already being made", 409)
             job = {"job": "steps", "path": self.shown_path, "data": shown["data"],
-                   "meshes": sorted({p["mesh"] for p in self.parts.values()}), "seconds": STEP_SECONDS}
+                   "parts": {ref: p["mesh"] for ref, p in self.parts.items()}, "seconds": STEP_SECONDS}
             run = self.steps = {"build": shown["build"], "running": True, "made": 0, "left": 0, "error": None}
             self.touch()
         threading.Thread(target=self.made_steps, args=(run, job), daemon=True).start()

@@ -21,12 +21,13 @@ from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Iterator
 from OCP.gp import gp_Pnt, gp_Vec
 
-from cad_mesh import HEADERS, ShapeMap, hashed, keys, mesh_of, properties, read_header, split, submap, write, xyz
+from cad_mesh import HEADERS, ShapeMap, bounds, keys, mesh_of, properties, read_header, split, submap, write, xyz
 from cad_states import read_steps
 
 MOST = 5       # earlier states of a part
 SEEN = ShapeMap()  # every shape that an operation made, without its place
-MADE = {}          # its number there -> (where it was then, the history of the operation that made it)
+MADE = {}          # its number there -> (where it was then, the history of the operation that made it,
+                   #                      where each shape that it started from was then)
 
 
 def single(shape):
@@ -54,7 +55,9 @@ def record(made, history):
         # a boolean hands an untouched operand back as it was: it keeps what made it
         if any(after.IsPartner(found) for found in (given, *keys(submap(given, Kind.TopAbs_SOLID)))):
             return
-    MADE[SEEN.Add(bare(after))] = after.Location(), history
+    # a script may move one of them later, which moves the shape that the history holds
+    before = [(bare(given), given.Location()) for given in map(single, history.before)]
+    MADE[SEEN.Add(bare(after))] = after.Location(), history, before
 
 
 def entry_of(shape):
@@ -68,7 +71,8 @@ def carry(shape, old):
     if entry:
         after = single(shape.wrapped)
         # where the entry was made, should the shape have been moved since
-        MADE[SEEN.Add(bare(after))] = entry[0].Multiplied(location.Inverted()).Multiplied(after.Location()), entry[1]
+        moved = entry[0].Multiplied(location.Inverted()).Multiplied(after.Location())
+        MADE[SEEN.Add(bare(after))] = moved, *entry[1:]
 
 
 def forget():
@@ -118,12 +122,14 @@ def states_of(shape):
         if number not in MADE or number in passed:
             return found[::-1]
         passed.add(number)
-        at, history = MADE[number]
+        at, history, before = MADE[number]
         # read only now: build123d corrects what an operation started from after it has recorded it
         inputs = [s for s in map(single, history.before) if solid(s)]
         if len(inputs) != 1 or inputs[0].IsPartner(shape):
             return found[::-1]
-        shape = inputs[0].Located(shape.Location().Multiplied(at.Inverted()).Multiplied(inputs[0].Location()))
+        # the same shape: where it was then. One that build123d put there since: where it is
+        stood = next((then for old, then in before if old.IsPartner(inputs[0])), inputs[0].Location())
+        shape = inputs[0].Located(shape.Location().Multiplied(at.Inverted()).Multiplied(stood))
         found.append(shape)
 
 
@@ -248,23 +254,32 @@ def new_steps(data, shape, name, process, deadline):
     return steps
 
 
+def fits(shape, header):
+    """Whether a mesh was made from this shape without place, or from one like it: a part that was kept is written
+    otherwise than a new one, so its hash differs."""
+    faces = list(keys(submap(shape, Kind.TopAbs_FACE)))
+    if len(faces) != len(header["faces"]):
+        return False
+    volume = sum(properties(s, BRepGProp.VolumeProperties_s)[0] for s in keys(submap(shape, Kind.TopAbs_SOLID)))
+    area = sum(properties(f, BRepGProp.SurfaceProperties_s)[0] for f in faces)
+    return (math.isclose(volume, header["volume"], rel_tol=1e-6) and math.isclose(area, header["area"], rel_tol=1e-6)
+            and np.allclose(bounds(shape), header["bbox"], rtol=0, atol=1e-4))
+
+
 def make(data, parts, meshes, seconds):
-    """Write NAME.steps for each of `meshes` that the parts of `parts_of` have and that has steps, the largest first,
-    for at most `seconds`. Returns how many were written and how many there was no time for."""
+    """Write NAME.steps for the meshes of {ref: mesh} that have steps, made from the parts of `parts_of` of the same
+    refs, the largest first, for at most `seconds`. Returns how many were written and how many there was no time for."""
     folder, deadline = Path(data, "mesh"), time.monotonic() + seconds
-    seen, wanted = ShapeMap(), {}
-    for *_, placed, extra in parts:
+    wanted = {}
+    for ref, *_, placed, extra in parts:
         if extra.get("process") in ("bought", "wire") or "wire" in extra:
             continue
-        plain = split(placed)[0]
-        if seen.Contains(plain):  # a copy
-            continue
-        seen.Add(plain)
-        name = hashed(plain)[0]
-        if name in meshes and name not in wanted:
-            with contextlib.suppress(OSError, ValueError, KeyError):  # its mesh is gone
-                if volume := read_header(folder / name)["volume"]:
-                    wanted[name] = volume, plain, extra.get("process")
+        name = meshes.get(ref)
+        if name and name not in wanted:  # not a copy
+            with contextlib.suppress(Exception):  # its mesh is gone
+                header, plain = read_header(folder / name), split(placed)[0]
+                if header["volume"] and fits(plain, header):
+                    wanted[name] = header["volume"], plain, extra.get("process")
     made, left, held = 0, 0, set(HEADERS)
     try:
         for name, (_, plain, process) in sorted(wanted.items(), key=lambda w: -w[1][0]):

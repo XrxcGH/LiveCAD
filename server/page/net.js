@@ -9,7 +9,7 @@ export async function api(path, body, type) {
     init.body = type ? body : JSON.stringify(body);
   }
   const res = await fetch(`api/${path}`, init);
-  if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `Request failed (${res.status})`);
+  if (!res.ok) throw Object.assign(new Error((await res.json().catch(() => null))?.error || `Request failed (${res.status})`), { status: res.status });
   return res;
 }
 

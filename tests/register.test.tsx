@@ -444,6 +444,9 @@ test('film asks for a short wait, and says that it goes on and where it will be'
   const sent = await begin($, on)
   const answer = await $.tool.call({ tool: 'mcp__live-cad__film', path: 'machine.mp4', seconds: 45, agentId: 'a1' } as any)
   expect(sent.find(one => one.path === 'film')?.body).toEqual({ path: '/work/machine.mp4', seconds: 45, wait: 5 })
+  sent.length = 0
+  await $.tool.call({ tool: 'mcp__live-cad__film', path: 'machine.mp4', steps: true, agentId: 'a1' } as any)
+  expect(sent.find(one => one.path === 'film')?.body).toEqual({ path: '/work/machine.mp4', steps: true, wait: 5 })
   expect(String(answer.result)).toContain('40% done. The film goes on in the window while the page stays open, and will be /work/machine.mp4.')
 })
 

@@ -9,6 +9,8 @@ import { SHAPES, kindOf } from './marks.js';
 import { faceColors, resolve } from './looks.js';
 import { isPosed, limitsOf, placer, valueOf, within } from './joints.js';
 import { loadRun } from './simulation.js';
+import { loadBuild } from './meshes.js';
+import { findSteps, lengthOf, made, tracksOf } from './steps.js';
 import { api } from './net.js';
 import { app } from './store.js';
 import * as refs from './refs.js';
@@ -107,16 +109,47 @@ async function simulated(model, { id }) {
   return { ...run, told: t => `Simulation, ${Math.min(run.seconds, t).toFixed(1)} s`, boxes: roomOf(model, run, 120) };
 }
 
-// The timeline of a film, with the model's own name, and after the last build the machine that runs.
-export async function layOut(history, options) {
+// The parts of a build that show how they were made, found first where they are missing.
+async function traced(id, { progress, signal }) {
+  const { parts } = await loadBuild('model', id);
+  let last = 0;
+  const found = await findSteps(id, [...new Set(parts.filter(made).map(p => p.mesh.hash))], {
+    alive: () => !signal?.aborted,
+    // The server ends a film that says nothing for 60 s.
+    tick: () => Date.now() - last >= 5000 && (last = Date.now(), progress?.(0)),
+  });
+  signal?.throwIfAborted();
+  if (found.job?.error) throw new Error(`could not find the steps: ${found.job.error}`);
+  return tracksOf(parts.filter(made), found.steps);
+}
+
+// One run that plays the steps of these parts, alone, and then, after 1 s, what `then` runs.
+function chapter(tracks, then) {
+  const length = lengthOf(tracks), steps = then ? length + 1 : length;
+  const after = s => then && s >= steps;
+  return {
+    seconds: then ? steps + then.seconds : steps,
+    at: s => after(s) ? then.at(s - steps) : { stage: s, section: null, hidden: [], ghost: [], explode: 0, pose: {} },
+    told: s => after(s) ? then.told(s - steps) : 'How the parts were made',
+    boxes: [...tracks.map(t => t.box.clone().applyMatrix4(t.part.world)), ...then?.boxes ?? []],
+  };
+}
+
+// The timeline of a film, with the model's own name, and after the last build how parts were made (`traced` answers
+// the tracks) and the machine that runs.
+export async function layOut(history, options, traced) {
   const timeline = makeTimeline(history, options);
   if (!timeline) return null;
   const build = timeline.builds.at(-1), model = await (await api(`model.json?b=${build.id}`)).json();
   timeline.own = refs.modelName(model.parts) ?? nameOf(stem(build));
   const { simulation } = app.state;
   if (options.motion === 'simulation' && !(simulation?.build === build.id && simulation.summary)) throw new Error('the simulation is of another build');
-  return withRun(timeline, options.motion === 'simulation' ? await simulated(model, simulation)
-    : options.motion ? runOf(model, options.motion) : null);
+  const motion = options.motion === 'simulation' ? await simulated(model, simulation)
+    : options.motion ? runOf(model, options.motion) : null;
+  const tracks = traced ? await traced(build.id) : [];
+  if (!tracks.length) return withRun(timeline, motion);
+  timeline.tracks = tracks;
+  return withRun(timeline, chapter(tracks, motion));
 }
 export const withRun = (timeline, run) => run ? Object.assign(timeline, { run, built: timeline.seconds, seconds: timeline.seconds + run.seconds + 1, hold: 1 }) : timeline;
 
@@ -409,11 +442,13 @@ export function disposeStudio(studio) {
 
 // ---- The film ----
 
-// history: GET /api/history. progress(done 0..1) may throw to stop. Answers { blob, seconds, frames, leftOut }.
+// history: GET /api/history. progress(done 0..1) may throw to stop. Answers { blob, seconds, frames, leftOut }, and with
+// options.steps also `stepped`, how many parts show how they were made.
 export async function makeFilm(history, options, { progress, signal } = {}) {
   const size = (options.size ?? [1920, 1080]).map(v => v - v % 2), fps = options.fps ?? 30;
   if (!await canEncode(size, fps)) throw new Error('This browser cannot encode H.264 video, so it cannot make a film.');
-  const timeline = await layOut(history, { ...options, from: options.from ?? history.builds[beginning(history.builds)]?.id });
+  const timeline = await layOut(history, { ...options, from: options.from ?? history.builds[beginning(history.builds)]?.id },
+    options.steps && (id => traced(id, { progress, signal })));
   if (!timeline) throw new Error('There is no build to film yet.');
   const studio = makeStudio(options.background);
   const replay = createReplay(studio.viewer, timeline, AHEAD);
@@ -441,7 +476,8 @@ export async function makeFilm(history, options, { progress, signal } = {}) {
     await encoder.flush();
     if (failed) throw failed;
     muxer.finalize();
-    return { blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }), seconds: frames / fps, frames, leftOut: timeline.leftOut };
+    return { blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }), seconds: frames / fps, frames, leftOut: timeline.leftOut,
+      stepped: options.steps ? timeline.tracks?.length ?? 0 : undefined };
   } finally {
     if (encoder.state !== 'closed') encoder.close();
     replay.forget();

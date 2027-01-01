@@ -2,6 +2,7 @@
 // For the rest of the page, besides what app.js calls: v.helpers (a group for origin and planes, never
 // picked), v.studio (true: gradient and floor shadow, the look of films and pictures; then call v.apply),
 // v.background(top, bottom) (null goes back to --canvas), v.triangles, v.frameMs. Colors come from CSS.
+// v.stage(items, keep) shows other meshes in place of the parts not in `keep`, for steps.js; null ends that.
 import * as THREE from 'three';
 import { TransformControls } from './vendor/TransformControls.js';
 import { LineSegments2 } from './vendor/LineSegments2.js';
@@ -46,6 +47,8 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
   const helpers = new THREE.Group();
   scene.add(helpers);
   const main = new Assembly(scene), added = new Assembly(scene), removed = new Assembly(scene, { dashed: true });
+  const stage = new Assembly(scene);
+  let staged = null; // { items, keep }
   const overlays = new THREE.Group(), glows = new THREE.Group(), marks = new THREE.Group(), centerMark = new THREE.Group();
   scene.add(overlays, glows, marks, centerMark);
   const plane = new THREE.Plane();
@@ -98,7 +101,39 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     const ppm = h / v.cam.height, lens = h / (2 * Math.tan((v.cam.fov ?? FOV) * DEG / 2));
     const pixels = part => part.mesh.across * (camera === ortho ? ppm : lens / camera.position.distanceTo(part.center)) / ratio;
     main.fadeEdges(pixels);
+    stage.fadeEdges(pixels);
+    for (const item of stage.parts) if (item.flat) stage.lines.mesh.setColorAt(stage.slots.get(item.ref).line, inkOn());
   }
+
+  // An outline has no faces to stand out against, so it takes what is read on the background.
+  const inkOn = () => new THREE.Color(new THREE.Color(painted.split(' ')[0]).getHSL({}).l < 0.3 ? '#eef1f4' : '#1e242b');
+
+  // The staged meshes, where their parts are now. A section does not cut them.
+  function dress() {
+    const wire = v.view.mode === 'wireframe', xray = v.view.mode === 'xray', edges = v.view.mode !== 'plain';
+    const items = staged.items.map(({ part, mesh, matrix, flat, box }) => ({ ref: part.ref, mesh, flat, of: part,
+      world: part.world.clone().multiply(matrix), center: box.getCenter(new THREE.Vector3()), visible: true }));
+    stage.show(items);
+    stage.material({ opacity: xray ? 0.3 : 1, fill: !wire, edges: edges || items.some(i => i.flat), clip: [] });
+    for (const item of items) {
+      stage.style(item, v.lookOf(item.of), item.flat ? inkOn() : wire || xray ? css('--ink') : null, edges, null);
+      if (item.flat) stage.faces.mesh.setVisibleAt(stage.slots.get(item.ref).face, false);
+    }
+  }
+
+  // `items`: { part, mesh, matrix, flat, box }, the box in the world. The same `keep` again only moves them.
+  v.stage = (items, keep) => {
+    if (!items && !staged) return;
+    const same = !!items && staged?.keep === keep;
+    staged = items && { items, keep };
+    faded = '';
+    grounded = false;
+    if (!items) stage.show([]);
+    if (!same) clear(glows);
+    if (!same) { if (v.view) v.apply(v.view); }
+    else { dress(); v.request(); }
+  };
+  v.staged = () => staged;
 
   // Draws the scene into the current target. `sample` is null while moving, else 0, 1, 2 …
   function scenery(w, h, sample) {
@@ -119,6 +154,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     if (grounded || !v.studio || !v.model?.parts.length) return;
     const box = new THREE.Box3();
     for (const part of v.model.parts) if (part.visible) box.union(part.worldBox);
+    for (const item of staged?.items ?? []) box.union(item.box);
     if (!box.isEmpty()) ground.update(box);
     grounded = true;
   }
@@ -216,6 +252,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
   v.dispose = () => {
     stopRefining();
     main.show([]);
+    stage.show([]);
     gizmo.dispose();
     ground.dispose();
     refiner.dispose();
@@ -449,7 +486,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     // Two builds are compared as built. A simulation says for itself where everything is.
     const placeOf = placer(v.model?.joints ?? new Map(), comparing ? {} : v.placed ?? view);
     for (const part of v.model?.parts ?? []) {
-      part.visible = !hidden.has(part.ref);
+      part.visible = staged ? staged.keep.has(part.ref) : !hidden.has(part.ref);
       part.ghost = ghosts.has(part.ref);
       pose(part, view, center, placeOf(part.ref, part.info.joint));
       // Playback and films outline what changed, and move and fade what comes and goes.
@@ -486,7 +523,9 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
           fading: fading < 1 && !part.ghost && look.opacity * see >= 1 && !clip.length } : null;
       main.style(part, look, edgeColor ?? (look.edge ? look.edge.getStyle() : null), view.mode !== 'plain', alone);
     }
-    added.group.visible = removed.group.visible = comparing;
+    added.group.visible = removed.group.visible = comparing && !staged;
+    marks.visible = centerMark.visible = helpers.visible = !staged;
+    if (staged) dress();
     if (comparing) {
       const c = view.compare;
       styleDiff(added, view, center, css('--added'), 1 - 0.85 * c, clip);
@@ -504,6 +543,8 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     clear(overlays);
     clear(glows);
     v.model = model;
+    staged = null;
+    stage.show([]);
     main.show(model?.parts ?? []);
     faded = '';
   };
