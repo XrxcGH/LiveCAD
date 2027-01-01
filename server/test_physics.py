@@ -8,11 +8,13 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import build123d as b
 import numpy as np
 
-sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "library"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "library"))  # its strength, not the one here
+import strength
 import worker
 from cad_bodies import bodies
 from cad_query import Build
@@ -578,6 +580,118 @@ def control(t, joints):
         # else the swing was too slow to tell
         self.assertGreater(np.linalg.norm(found["Shoulder"]["moment"]["speeding"]), 100)
 
+    def taken(self, path, answer, *arguments, **options):
+        """What strength.from_run makes of this answer, from a file like the one of server/simulations.py."""
+        with np.load(path) as file:
+            joints = {joint["name"]: joint for joint in json.loads(str(file["described"]))["joints"]}
+        run = {"id": "one", "joints": joints, **{key: answer[key] for key in ("standing", "gravity", "loads")}}
+        script = Path(path).with_name("machine.py")
+        script.with_suffix(".loads.json").write_text(json.dumps({"Run": run}), "utf-8")
+        with mock.patch.object(sys.modules["__main__"], "__file__", str(script)):
+            return strength.from_run("Run", *arguments, **options)
+
+    def test_the_force_of_a_joint_is_where_what_it_moves_stands_then(self):
+        # an upper arm with a carriage on a rail, and a forearm from which a tool comes out; the points are far off
+        tool = slide(box("Tool", (20, 20, 20), (340, 0, 30)), b.Axis((0, 0, 0), (1, 0, 0)), "Out")
+        fore = b.Compound(label="Fore", children=[box("Link", (150, 20, 20), (275, 0, 30)), tool])
+        hinge(fore, b.Axis((200, 0, 900), (0, 0, 1)), "Elbow")
+        carriage = slide(box("Carriage", (40, 40, 40), (60, 0, 50)), b.Axis((0, -70, 0), (1, 0, 0)), "Rail")
+        upper = b.Compound(label="Upper", children=[box("Beam", (200, 20, 30), **FROM_X), fore, carriage])
+        path = self.model(hinge(upper, b.Axis((0, 0, 0), (0, 1, 0)), "Shoulder"))
+        code = "".join(f'motor("{name}", torque={torque}, speed={speed}, {gear})\ngoal("{name}", {to})\n' for name, torque, speed, gear, to in (
+            ("Shoulder", 1, 600, "ratio=50", -70), ("Elbow", 0.2, 1500, "ratio=50", 100), ("Out", 0.1, 3000, "radius=10", 80),
+            ("Rail", 0.1, 3000, "radius=10", 90)))
+        # gravity from the side, so that the arm has the most to hold once it is up, and a push then
+        answer = self.loads(path, code + 'gravity(-9806.65, 0, 0)\nload("M/Upper/Fore/Tool", 0.5)\n'
+                            'push("M/Upper/Beam", (-60, 0, 0), at=(200, 0, 0), start=1.5)', 2)
+        out = json.loads(Path(path).with_name("out.json").read_text("utf-8"))["joints"]["Out"]
+        link, tip = 150 * 20 * 20 * PLA, 20**3 * PLA + 0.5
+        for peak in ("moment", "force"):
+            instant = answer["loads"]["Shoulder"][peak]
+            loads = self.taken(path, answer, "Shoulder", {"Elbow": "pin", "Rail": "rail"}, peak)
+            elbow, rail = (instant["joints"][name] for name in ("Elbow", "Rail"))
+            angle = math.radians(elbow["value"])
+            turn = np.array([[math.cos(angle), -math.sin(angle), 0], [math.sin(angle), math.cos(angle), 0], [0, 0, 1]])
+            reached = (75 * link + (140 + np.interp(instant["t"] * 60, np.arange(len(out)), out)) * tip) / (link + tip)
+            for faces, then, turn, point, center, kg in (
+                    ("pin", elbow, turn, (200, 0, 900), (200, 0, 30) + turn @ (reached, 0, 0), link + tip),
+                    ("rail", rail, np.eye(3), (rail["value"], -70, 0), (60 + rail["value"], 0, 50), 40**3 * PLA)):
+                mine = [load for load in loads if load.get("faces") == faces]
+                np.testing.assert_allclose(mine[0]["at"], center, atol=1, err_msg=f"{peak} {faces}")
+                self.close(mine[0]["inert"], kg, 1e-5)
+                # all of it together is what it was with the force at the joint's own point
+                force, moment = -turn @ then["force"], -1000 * turn @ then["moment"]
+                np.testing.assert_allclose(sum(np.array(load["force"]) for load in mine), force, atol=1e-9 * np.linalg.norm(force))
+                np.testing.assert_allclose(sum(np.cross(np.subtract(load["at"], point), load["force"]) for load in mine), moment,
+                                           atol=1e-9 * (np.linalg.norm(moment) + 1000 * np.linalg.norm(force)))
+        then = answer["loads"]["Shoulder"]["moment"]
+        self.assertGreater(then["t"], 1.49)
+        self.assertGreater(then["joints"]["Elbow"]["value"], 90)
+
+    def test_a_post_buckles_the_same_wherever_its_axis_is_given(self):
+        # 30 kg turn on a steel post. With h the height of their center above its top, k L tan(k L) = L / h.
+        stiff, down, own = 200000 * 10**4 / 12 / 1000**2, 30 * G, 10 * 10 * 1000 * 7.85e-6 * G
+        for height, start, root in ((0, 0, math.pi / 2), (0, 500, math.pi / 2), (0, 1000, math.pi / 2), (50, 0, 1.49613)):
+            post = box("Post", (10, 10, 1000), (0, 0, 500))
+            table = hinge(box("Table", (100, 100, 20), (0, 0, 1000 + height)), b.Axis((0, 0, start), (0, 0, 1)), "Turn")
+            path = self.model(post, table)
+            answer = self.loads(path, f'load("M/Table", {30 - 100 * 100 * 20 * PLA})', 0.1)
+            faces = post.faces().sort_by(b.Axis.Z)
+            strength.study(post, faces[0], self.taken(path, answer, None, {"Turn": faces[-1]}),
+                           material=dict(E=200000, nu=0.3, yield_=1000, density=7.85))
+            # the limit of its own weight is 7.837 EI / L^2
+            factor = 1 / (down / (root**2 * stiff) + own / (7.837 * stiff))  # 1.39, and 1.26 with the center 50 mm up
+            self.assertAlmostEqual(strength.solve(post).buckling, factor, delta=0.01 * factor, msg=f"{height} {start}")
+
+    def test_what_hangs_on_a_free_hinge_does_not_steady_the_post(self):
+        # 30 kg on the post of the test above. It feels what hangs free at the height of the hinge, also below a trolley,
+        # and what stands on a hinge that friction holds at its own height.
+        stiff, down, own = 200000 * 10**4 / 12 / 1000**2, 30 * G, 10 * 10 * 1000 * 7.85e-6 * G
+        for height, trolley, root in ((-300, False, math.pi / 2), (-300, True, math.pi / 2), (50, False, 1.49613)):
+            post = box("Post", (10, 10, 1000), (0, 0, 500))
+            top = hinge(box("Weight", (40, 40, 40), (0, 0, 1000 + height)), b.Axis((0, 0, 1000), (0, 1, 0)), "Hook")
+            code = f'load("M/Weight", {30 - 40**3 * PLA})\nfriction("Hook", 1)'
+            if trolley:
+                top = slide(b.Compound(label="Trolley", children=[box("Cart", (20, 20, 20), (0, 0, 1000)), top]),
+                            b.Axis((0, 0, 0), (1, 0, 0)), "Rail")
+                code = f'load("M/Trolley/Weight", {30 - (40**3 + 20**3) * PLA})\nfriction("Rail", 50)'
+            path = self.model(post, top)
+            answer, faces = self.loads(path, code, 0.1), post.faces().sort_by(b.Axis.Z)
+            loads = self.taken(path, answer, None, {"Rail" if trolley else "Hook": faces[-1]})
+            np.testing.assert_allclose(loads[1]["at"], (0, 0, 1000 + max(height, 0)), atol=0.01)
+            self.close(loads[1]["inert"], 30, 1e-5)
+            strength.study(post, faces[0], loads, material=dict(E=200000, nu=0.3, yield_=1000, density=7.85))
+            factor = 1 / (down / (root**2 * stiff) + own / (7.837 * stiff))
+            self.assertAlmostEqual(strength.solve(post).buckling, factor, delta=0.01 * factor, msg=f"{height} {trolley}")
+
+    def test_an_arm_buckles_the_same_with_the_point_of_the_axis_beside_it(self):
+        # a thin level strip with 2 kg 100 mm beyond its tip, which 52.2 N buckle sideways: see test_strip_buckles_sideways
+        for side in (0, 300):
+            strip = box("Strip", (200, 2, 20), **FROM_X)
+            fore = hinge(box("Fore", (20, 20, 20), (300, 0, 0)), b.Axis((200, side, 0), (0, 1, 0)), "Elbow")
+            path = self.model(strip, fore)
+            answer = self.loads(path, f'friction("Elbow", 50)\nload("M/Fore", {2 - 20**3 * PLA})', 0.1)
+            faces = strip.faces().sort_by(b.Axis.X)
+            strength.study(strip, faces[0], self.taken(path, answer, None, {"Elbow": faces[-1]}),
+                           material=dict(E=68000, nu=0.33, yield_=270, density=2.7))
+            self.assertAlmostEqual(strength.solve(strip).buckling, 52.2 / (2 * G), delta=0.1, msg=str(side))
+
+    def test_the_frequency_of_an_arm_has_the_mass_on_its_joint(self):
+        arm = box("Arm", (300, 20, 20), **FROM_X)
+        fore = hinge(box("Fore", (20, 20, 20), (400, 0, 0)), b.Axis((300, 0, 0), (0, 1, 0)), "Elbow")
+        half = hinge(b.Compound(label="Half", children=[arm, fore]), b.Axis((0, 0, 0), (0, 1, 0)), "Shoulder")
+        path = self.model(half)
+        answer = self.loads(path, f'friction("Shoulder", 50)\nfriction("Elbow", 50)\nload("M/Half/Fore", {3 - 20**3 * PLA})', 0.2)
+        faces = arm.faces().sort_by(b.Axis.X)
+        strength.study(arm, faces[0], self.taken(path, answer, "Shoulder", {"Elbow": faces[-1]}), above=60,
+                       material=dict(E=68000, nu=0.33, yield_=270, density=2.7))
+        found, stiff, own = strength.solve(arm), 68000 * 20**4 / 12, 300 * 20 * 20 * 2.7e-6
+        # 3 kg at 100 mm beyond the end, and a little of the arm itself: 19 Hz, and 180 without them
+        give = (300**3 / 3 + 100 * 300**2 + 100**2 * 300) * 3e-3 / stiff + 300**3 / 3 * 0.2427e-3 * own / stiff
+        self.close(found.frequency, 1 / (2 * math.pi * math.sqrt(give)), 0.02)
+        self.assertFalse(found.ok)
+        np.testing.assert_allclose(found.reactions, (0, 0, (3 + own) * G), atol=0.1)  # 32.6 N
+
     def test_loads_of_a_slide_off_its_start(self):
         carriage = slide(box("Weight", (100, 100, 100), (200, 0, 0)), b.Axis((0, 0, 0), (1, 0, 0)), "X")
         code = ('motor("X", torque=1, speed=600, radius=20)\ngoal("X", 300)\n'
@@ -589,20 +703,38 @@ def control(t, joints):
         np.testing.assert_allclose(found["force"], (0, 0, down), atol=0.01 * down)
         np.testing.assert_allclose(found["moment"], (0, -0.2 * down, 0), atol=0.002 * down)
 
-    def test_the_blow_at_a_stop_is_the_same_with_smaller_steps(self):
-        path = self.model(self.arm(limits=(-10, 30)))  # it falls onto its stop
+    def inside(self, path, code):
+        """What code says that has physics.py as a module, and the job of a run as `job`. It fails without an answer."""
         job = {"bodies": path, "code": "", "folder": None, "out": os.path.join(os.path.dirname(path), "out.json"),
                "seconds": 0.5, "loads": True}
-        code = ("import json, sys; sys.path.insert(0, sys.argv[1]); import physics\n"
-                "for step in (0.001, 0.00025):\n"
-                "    physics.STEPS = (step,) * 3\n"
-                "    physics.send(physics.answer(json.loads(sys.argv[2])))")
+        code = f"import json, sys; sys.path.insert(0, sys.argv[1]); import physics\njob = json.loads(sys.argv[2])\n{code}"
         needs = [word for one in ("mujoco-core==4.2.0", "coacd==1.0.14", "manifold3d==4.*", "numpy") for word in ("--with", one)]
         done = subprocess.run(["uv", "run", "--quiet", "--no-project", *needs, "python", "-c", code, str(SERVER.parent),
                                json.dumps(job)], capture_output=True, text=True, encoding="utf-8")
-        peaks = [message["loads"]["Shoulder"]["force"] for line in done.stdout.splitlines()
-                 if "loads" in (message := json.loads(line))]
-        self.assertEqual(len(peaks), 2, done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return [message for line in done.stdout.splitlines() if "progress" not in (message := json.loads(line))]
+
+    def test_a_run_without_a_name_keeps_no_series_for_its_loads(self):
+        series, one, *rest = self.inside(self.model(self.arm()), (
+            "simulate = physics.simulate\n"
+            "def looked_at(*arguments):\n"
+            "    run = simulate(*arguments)\n"
+            "    physics.send({'series': sorted(key for key, value in vars(run).items() if getattr(value, 'ndim', 0) == 3)})\n"
+            "    return run\n"
+            "physics.simulate = looked_at\n"
+            "for loads in (False, True):\n"
+            "    physics.send(physics.answer({**job, 'loads': loads}))"))
+        self.assertEqual(series, {"series": ["force", "moment"]})
+        self.assertEqual(rest[0], {"series": ["force", "moment", "pull", "speeding", "turning"]})
+        self.assertEqual(one, {key: rest[1][key] for key in ("summary", "output")})  # nothing else differs
+
+    def test_the_blow_at_a_stop_is_the_same_with_smaller_steps(self):
+        answers = self.inside(self.model(self.arm(limits=(-10, 30))),  # it falls onto its stop
+                              "for step in (0.001, 0.00025):\n"
+                              "    physics.STEPS = (step,) * 3\n"
+                              "    physics.send(physics.answer(job))")
+        peaks = [answer["loads"]["Shoulder"]["force"] for answer in answers]
+        self.assertEqual(len(peaks), 2)
         sizes = [np.linalg.norm(one["joints"]["Shoulder"]["force"]) for one in peaks]
         self.assertGreater(sizes[0], 3 * self.ARM * G)
         self.close(sizes[1], sizes[0], 0.1)

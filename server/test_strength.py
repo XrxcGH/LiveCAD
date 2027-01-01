@@ -228,6 +228,28 @@ class Strength(unittest.TestCase):
         self.assertAlmostEqual(answer.buckling, 1 / share, delta=0.02 / share)     # 246, 350 with no arm
         self.assertTrue(any("turns about its own center" in note for note in answer.notes))
 
+    def test_what_a_joint_carries_counts_for_the_frequency_alone(self):
+        """As from_run gives it: a force at a point, and the mass that it is the weight of."""
+        post = Box(10, 10, 200)
+        base, top = ends(post, Axis.Z)
+        own, middle = 10 * 10 * 200 * RHO * 1e-9, (0, 0, 100)
+        push, loads = force(top, (0, 0, -1e-3 * 9806.65), middle), [acceleration((0, 0, -1))]
+        alone, moved, by_hand = (solve(study(post, base, [*loads, one], material=ALU, above=150))
+                                 for one in (push, {**push, "inert": 1}, carried(top, 1, middle)))
+        first = sqrt(3 * E * 10**4 / 12 / 200**3 / (1e-3 + 0.2427 * own)) / (2 * pi)     # 23 Hz, and 203 without it
+        self.assertAlmostEqual(moved.frequency, first, delta=0.02 * first)
+        self.assertAlmostEqual(moved.frequency, by_hand.frequency, delta=1e-3 * first)
+        self.assertEqual((alone.ok, moved.ok), (True, False))
+        np.testing.assert_allclose(moved.reactions, [0, 0, (1e-3 + own) * 9806.65], atol=1e-3)    # once, not twice
+        for key, share in (("buckling", 1e-3), ("stress", 1e-2), ("deflection", 1e-3)):    # as in test_column_buckles
+            self.assertAlmostEqual(getattr(moved, key), getattr(alone, key), delta=share * getattr(alone, key))
+        self.assertTrue(any("carried(faces, kg)" in note for note in alone.notes))
+        self.assertFalse(any("carried(faces, kg)" in note for note in moved.notes))
+        self.assertTrue(any("as carried() says, in a study without from_run." in note for note in moved.notes))
+        self.assertEqual([any("leaves out a loose part" in note for note in one.notes) for one in (alone, moved, by_hand)],
+                         [False, True, False])
+        self.assertTrue(any(note.endswith("as carried() says.") for note in by_hand.notes))
+
     def test_what_stands_on_a_wide_face(self):
         post = Box(10, 10, 40) + Pos(0, 0, 25) * Box(100, 100, 10)
         base, top = ends(post, Axis.Z)
