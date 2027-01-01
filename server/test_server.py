@@ -1481,16 +1481,16 @@ class Units(unittest.TestCase):
     def checked(self, number_):
         return lambda: self.app.checks and self.app.checks["build"] == number_ and not self.app.checks["running"]
 
-    def reported(self, pictured):
+    def reported(self, pictured, drawings=False, **more):
         """The answer of a report of a model with one part, with stand-ins for its pictures and its pages."""
         from unittest import mock
         app = self.app
         self.show()
         app.parts, app.weighed = {"M/a": {"ref": "M/a"}}, {"total": 1, "missing": [], "surfaces": [], "limits": []}
         stand_ins = {"materials": lambda: None, "parts_list": lambda: ([], [], [], []), "supplies": lambda: {},
-                     "pictured": pictured, "printed": lambda *a: {"pages": 1}}
+                     "pictured": pictured, "printed": lambda *a: {"pages": 1}, **more}
         with mock.patch.multiple(app, **stand_ins), mock.patch("binder.listed", lambda *a: []):
-            return app.report(str(self.folder / "r.pdf"), {"drawings": False}, "claude")
+            return app.report(str(self.folder / "r.pdf"), {"drawings": drawings}, "claude")
 
     def test_a_save_that_fails_while_the_report_is_drawn(self):
         from checks import Bad
@@ -1502,6 +1502,20 @@ class Units(unittest.TestCase):
 
         with self.assertRaisesRegex(Bad, "changed while the report was made"):
             self.reported(pictured)
+
+    def test_a_save_that_fails_during_the_drawings_or_the_printing_is_told(self):
+        from checks import Bad
+
+        def broken(answer):
+            def stand_in(*a):
+                with self.app.cond:
+                    self.app.build["status"] = "error"
+                return answer
+            return stand_in
+
+        for more, told in (({"sheets": broken([])}, "while the report was made"), ({"printed": broken({"pages": 1})}, "while the report was printed")):
+            with self.assertRaisesRegex(Bad, told):
+                self.reported(lambda *a: [], drawings="sheets" in more, **more)
 
     def test_a_report_while_checks_run_does_not_say_that_there_are_none(self):
         with self.app.cond:

@@ -364,10 +364,15 @@ class Binder:
                     facts["drawings"] = str(Path(folder, "sheets.json"))
                 except Bad as e:
                     undrawn = [f"none, {e}"]
+            with self.cond:  # a save may fail while the sheets are drawn
+                need(self.current_build(facts["build"]) and self.build["status"] == "ok",
+                     "the model changed while the report was made, make it again")
             source = Path(folder, "report.json")
             source.write_text(json.dumps(facts), "utf-8")
             answer = self.printed("report.py", source, path)
         with self.cond:
+            need(self.current_build(facts["build"]) and self.build["status"] == "ok",
+                 f"the model changed while the report was printed, so {path} is of the build before: make it again with overwrite")
             self.say("export", f"Saved {os.path.basename(path)}", by, detail=path)
             self.touch()
         lost = [what for what, there in (("requirements", facts["requirements"]), ("documents", notes["document"]),
