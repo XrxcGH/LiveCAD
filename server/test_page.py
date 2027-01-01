@@ -7,7 +7,9 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
 
@@ -47,6 +49,17 @@ hinge(rotor, Axis((40, 45, 0), (0, 0, 1)), "Spin")
 block = Pos(-50, 0, 0) * Box(30, 30, 20) - Pos(-50, -12, 0) * Cylinder(6, 40)
 block.label = "block"
 show(Compound(label="hand", children=[plate, tip, wheel, rotor, block]))
+"""
+LOADED = """from build123d import *
+import strength
+from motion import hinge
+arm = Pos(200, 130, 50) * Box(100, 10, 10)
+arm.label, arm.material, arm.process = "arm", "alu_g6061_t6", "mill"
+ends = arm.faces().sort_by(Axis.X)
+strength.study(arm, ends[0], [strength.force(ends[-1], (0, 0, -3000))])
+block = Pos(230, 200, 50) * Box(SIZE, 10, 10)
+block.label = "block"
+show(Compound(label="loaded", children=[arm, block]))
 """
 # Where a point is in the window: of a part as it was built, or without a part, of the model as it is seen.
 WHERE = """([ref, point]) => {
@@ -382,7 +395,12 @@ def steady(page):
         tools.send(f"{domain}.enable")
     root = tools.send("DOM.getDocument")["root"]["nodeId"]
     texts = [tools.send("DOM.querySelector", {"nodeId": root, "selector": f"#w{weight}"}) for weight in (400, 600)]
-    page.evaluate(STEADY, [tools.send("CSS.getPlatformFontsForNode", text)["fonts"][0]["postScriptName"] for text in texts])
+    for _ in range(50):    # a text that is not drawn yet has no font
+        fonts = [tools.send("CSS.getPlatformFontsForNode", text)["fonts"] for text in texts]
+        if all(fonts):
+            break
+        page.wait_for_timeout(100)
+    page.evaluate(STEADY, [found[0]["postScriptName"] for found in fonts])
     tools.detach()
 
 
@@ -417,6 +435,7 @@ def screens(page):
 
 def fixed(page, api, load, picture, folder, errors):
     """What once went wrong."""
+    assert api("open", {"path": str(folder / "bracket.py"), "wait": 240})["build"]["status"] == "ok"  # an earlier build to play back
     machine = folder / "machine.py"
     machine.write_text(MACHINE, "utf-8")
     assert api("open", {"path": str(machine), "wait": 240})["build"]["status"] == "ok"
@@ -694,6 +713,58 @@ def turned(point, degrees):
     """A point after a turn about the X axis."""
     (x, y, z), a = point, math.radians(degrees)
     return [x, y * math.cos(a) - z * math.sin(a), y * math.sin(a) + z * math.cos(a)]
+
+
+def stressed(page, api, load, folder):
+    """A strength finding keeps its picture through a build, with the arrow of a section in the middle of the part."""
+    loaded = folder / "loaded.py"
+    loaded.write_text(LOADED.replace("SIZE", "10"), "utf-8")
+    assert api("open", {"path": str(loaded), "wait": 240})["build"]["status"] == "ok"
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    drawn = "document.querySelector('.stress-legend')?.getClientRects().length"
+
+    def checked():
+        for _ in range(480):
+            state = api("state")
+            if (state["checks"] or {}).get("build") == state["build"]["shown"] and not state["checks"]["running"]:
+                return state
+            page.wait_for_timeout(500)
+        raise AssertionError("the checks do not end")
+
+    checked()
+    run_tool(page, "Checks panel")
+    page.locator(".check-row.entry", has_text="arm").first.click()
+    wait_until(page, drawn)
+    run_tool(page, "Section view")
+    page.locator("#dialog").get_by_role("button", name="Y", exact=True).click()
+    page.wait_for_timeout(700)
+    place = [round(v) for v in page.evaluate("app.viewer.gizmo.object.position.toArray()")]
+    assert (place[0], place[2]) == (200, 50), f"the arrow is not in the middle of the model: {place}"
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(700)
+
+    shown = api("state")["build"]["shown"]
+    loaded.write_text(LOADED.replace("SIZE", "12"), "utf-8")
+    wait_until(page, f"app.state.build.shown !== {json.dumps(shown)}", 240)
+    checked()
+    wait_until(page, f"app.view.stress === 'loaded/arm' && {drawn}", 30)
+    assert page.locator(".check-row.entry.sel", has_text="arm").count() == 1, "the finding goes out at a build"
+    page.locator("#gl").focus()
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(700)
+    assert api("state")["view"]["stress"] is None and not page.evaluate(drawn), "Escape leaves the stress picture"
+
+    # A joint that only the newest build has still counts while an older one is looked at.
+    turning = 'hinge(block, Axis((200, 165, 50), (0, 0, 1)), "Swing", limits=(0, 180))\nshow('
+    loaded.write_text(LOADED.replace("SIZE", "12").replace("show(", turning), "utf-8")
+    page.locator(".check-row.entry", has_text="Collide as Swing").wait_for(timeout=240_000)
+    page.locator("#track .slot").first.click()
+    wait_until(page, "app.past && !app.viewer.model.joints.has('Swing')")
+    page.wait_for_timeout(700)
+    assert page.locator(".check-row.entry", has_text="Collide as Swing").count() == 1, "a collision of the newest build is left out"
+    page.locator("#bLive").click()
+    page.locator("#dockClose").click()
 
 
 def by_hand(page, api, load, folder, errors):
@@ -1314,6 +1385,117 @@ def being_made(page, api, load, base, folder, errors):
     assert not errors, errors
 
 
+def basics(page, api, load, picture, model):
+    """The view, a film, pictures, and a report."""
+    state = api("open", {"path": str(model), "wait": 240})
+    assert state["build"]["status"] == "ok", state["build"]
+    load("light")
+    assert page.locator("#tree .part").count() >= 3, "the tree lacks parts"
+    readable(page)
+
+    run_tool(page, "Properties panel")
+    box = page.locator("#gl").bounding_box()
+    for across, down in [(.5, .5), (.45, .55), (.55, .6), (.4, .45), (.6, .55)]:
+        page.mouse.click(box["x"] + box["width"] * across, box["y"] + box["height"] * down)
+        page.wait_for_timeout(300)
+        if api("state")["view"]["selection"]:
+            break
+    assert api("state")["view"]["selection"], "a click selects nothing"
+    assert "Reference" in page.locator("#dockBody").inner_text(), "Properties stays empty"
+    page.locator("#dockClose").click()
+
+    api("view", {"selection": [], "by": "claude"})
+    whole = picture()
+    api("view", {"section": {"axis": "x", "offset": 0, "flip": False}, "by": "claude"})
+    cut = picture()
+    assert cut != whole, "the section does not draw"
+    load("dark")
+    assert picture() != cut, "the dark theme does not draw"
+    readable(page)
+    api("view", {"section": None, "by": "claude"})
+
+    page.evaluate(NOTE_TEXT)
+    film = model.with_name("film.mp4")
+    answer = api("film", {"path": str(film), "seconds": 1, "size": [320, 240], "wait": 180})["film"]
+    assert answer["done"] == 1 and not answer["error"], answer
+    drawn = page.evaluate("[...window.drawn]")
+    assert "Post Bracket" in drawn and "BRK-000" in drawn, f"the film does not name the model: {drawn}"
+    assert page.evaluate(BEGINNING) == 1, "a film starts with another model"
+    cameras = {how: page.evaluate(CAMERA, how) for how in ("orbit", "follow", "grow", "still")}
+    for how, camera in cameras.items():
+        assert camera["uneven"] < 0.002 and camera["edge"] < 0.9 and camera["whole"], f"the film's camera jumps with {how}: {camera}"
+    assert cameras["still"]["path"] < 1e-6, f"a film without movement moves: {cameras['still']}"
+    runs = {how: page.evaluate(RUN, how) for how in cameras}
+    for how, run in runs.items():
+        assert run["uneven"] < 0.003 and run["edge"] < 0.9, f"the running machine leaves the frame with {how}: {run}"
+        assert (run["seconds"], run["before"], round(run["up"]), run["end"], run["told"]) == (11, 0, -90, 0, "Arm -45°"), run
+    assert runs["still"]["path"] < 1e-6, f"a film without movement moves as the machine runs: {runs['still']}"
+    assert cameras["grow"]["back"] > 1.5, f"the camera does not zoom out as the model grows: {cameras['grow']}"
+    assert cameras["follow"]["last"] < 0.7, f"the camera does not go to the new parts: {cameras['follow']}"
+    player = page.context.browser.new_page()
+    # A see-through part is drawn on its own, and still in its color.
+    api("look", {"refs": [POST], "color": "#ff0000", "opacity": 0.6})
+    red = player.evaluate(RED, "data:image/png;base64," + base64.b64encode(picture()).decode())
+    assert red > 0.005, f"a see-through part loses its color: {red}"
+    api("look", {"refs": [POST], "color": None, "opacity": None})
+    player.set_content("<video muted></video>")
+    length, *size = player.evaluate(PLAY, "data:video/mp4;base64," + base64.b64encode(film.read_bytes()).decode())
+    assert abs(length - 1) < 0.05 and size == [320, 240], (length, size)
+    player.close()
+
+    # Pictures and the report come from a studio of their own: the window stays as it is.
+    box = page.locator("#viewport").bounding_box()
+    middle = {"x": box["x"] + box["width"] * 0.3, "y": box["y"] + box["height"] * 0.3,
+              "width": box["width"] * 0.4, "height": box["height"] * 0.4}
+    before = page.screenshot(clip=middle)
+    parts = {}
+    for name, scene in {"whole": {}, "post": {"refs": [POST]}, "front": {"view": "front"}}.items():
+        file = model.with_name(f"{name}.png")
+        assert api("shot", {"width": 400, "height": 300, "scene": scene, "path": str(file)})["size"] == file.stat().st_size
+        parts[name] = file.read_bytes()
+    assert len(set(parts.values())) == 3, "pictures of different things look the same"
+    api("record", {"entries": [{"kind": "request", "t": 1.8e12, "text": "A bracket for a 20 mm post"},
+                               {"kind": "time", "category": "Modeling", "seconds": 90.5}]})
+    model.with_name("requirements.md").write_text(
+        "| Requirement | Value | Source | Check | Result |\n|---|---|---|---|---|\n| Holds the post | 20 mm | Request | measured | met |\n", "utf-8")
+    pdf = model.with_name("report.pdf")
+    answer = api("report", {"path": str(pdf), "purpose": "Holds a post.", "result": "It fits."})
+    assert pdf.read_bytes()[:5] == b"%PDF-" and answer["pages"] > 4, answer
+    assert not {"requirements", "requests", "pictures"} & set(answer["missing"]), answer
+    for _ in range(20):  # the fine shading comes back a moment after a redraw
+        if (after := page.screenshot(clip=middle)) == before:
+            break
+        page.wait_for_timeout(500)
+    assert after == before, "a report changes the window"
+
+
+def spaced(page, api, load, model):
+    """Every panel, menu, and dialog has its text in the middle and room around it, in four kinds of windows."""
+    assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+
+    spacing, faults = (HERE / "test_spacing.js").read_text("utf-8"), []
+
+    def measure(name):
+        page.wait_for_timeout(250)
+        faults.extend(f"{name}: {fault}" for fault in page.evaluate(spacing))
+
+    for (width, height), theme in itertools.product([(850, 1290), (420, 800)], ["light", "dark"]):
+        page.set_viewport_size({"width": width, "height": height})
+        load(theme)
+        steady(page)
+        api("view", {"selection": [POST]})
+        for name in screens(page):
+            measure(f"{width} {theme}, {name}")
+    for width in 420, 320:
+        page.set_viewport_size({"width": width, "height": 720})
+        page.wait_for_timeout(500)
+        assert page.evaluate("document.documentElement.scrollWidth") <= width, f"sideways scrolling at {width} px"
+    model.write_text("show(", "utf-8")
+    page.locator("#sFailed").wait_for(timeout=60_000)
+    measure("failed build")
+    assert not faults, "\n".join(faults)
+
+
 def check(ready, model):
     base = f"http://127.0.0.1:{ready['port']}/"
 
@@ -1344,114 +1526,20 @@ def check(ready, model):
             page.wait_for_timeout(600)
             return page.locator("#gl").screenshot()
 
-        state = api("open", {"path": str(model), "wait": 240})
-        assert state["build"]["status"] == "ok", state["build"]
-        load("light")
-        assert page.locator("#tree .part").count() >= 3, "the tree lacks parts"
-        readable(page)
-
-        run_tool(page, "Properties panel")
-        box = page.locator("#gl").bounding_box()
-        for across, down in [(.5, .5), (.45, .55), (.55, .6), (.4, .45), (.6, .55)]:
-            page.mouse.click(box["x"] + box["width"] * across, box["y"] + box["height"] * down)
-            page.wait_for_timeout(300)
-            if api("state")["view"]["selection"]:
-                break
-        assert api("state")["view"]["selection"], "a click selects nothing"
-        assert "Reference" in page.locator("#dockBody").inner_text(), "Properties stays empty"
-        page.locator("#dockClose").click()
-
-        api("view", {"selection": [], "by": "claude"})
-        whole = picture()
-        api("view", {"section": {"axis": "x", "offset": 0, "flip": False}, "by": "claude"})
-        cut = picture()
-        assert cut != whole, "the section does not draw"
-        load("dark")
-        assert picture() != cut, "the dark theme does not draw"
-        readable(page)
-        api("view", {"section": None, "by": "claude"})
-
-        page.evaluate(NOTE_TEXT)
-        film = model.with_name("film.mp4")
-        answer = api("film", {"path": str(film), "seconds": 1, "size": [320, 240], "wait": 180})["film"]
-        assert answer["done"] == 1 and not answer["error"], answer
-        drawn = page.evaluate("[...window.drawn]")
-        assert "Post Bracket" in drawn and "BRK-000" in drawn, f"the film does not name the model: {drawn}"
-        assert page.evaluate(BEGINNING) == 1, "a film starts with another model"
-        cameras = {how: page.evaluate(CAMERA, how) for how in ("orbit", "follow", "grow", "still")}
-        for how, camera in cameras.items():
-            assert camera["uneven"] < 0.002 and camera["edge"] < 0.9 and camera["whole"], f"the film's camera jumps with {how}: {camera}"
-        assert cameras["still"]["path"] < 1e-6, f"a film without movement moves: {cameras['still']}"
-        runs = {how: page.evaluate(RUN, how) for how in cameras}
-        for how, run in runs.items():
-            assert run["uneven"] < 0.003 and run["edge"] < 0.9, f"the running machine leaves the frame with {how}: {run}"
-            assert (run["seconds"], run["before"], round(run["up"]), run["end"], run["told"]) == (11, 0, -90, 0, "Arm -45°"), run
-        assert runs["still"]["path"] < 1e-6, f"a film without movement moves as the machine runs: {runs['still']}"
-        assert cameras["grow"]["back"] > 1.5, f"the camera does not zoom out as the model grows: {cameras['grow']}"
-        assert cameras["follow"]["last"] < 0.7, f"the camera does not go to the new parts: {cameras['follow']}"
-        player = browser.new_page()
-        # A see-through part is drawn on its own, and still in its color.
-        api("look", {"refs": [POST], "color": "#ff0000", "opacity": 0.6})
-        red = player.evaluate(RED, "data:image/png;base64," + base64.b64encode(picture()).decode())
-        assert red > 0.005, f"a see-through part loses its color: {red}"
-        api("look", {"refs": [POST], "color": None, "opacity": None})
-        player.set_content("<video muted></video>")
-        length, *size = player.evaluate(PLAY, "data:video/mp4;base64," + base64.b64encode(film.read_bytes()).decode())
-        assert abs(length - 1) < 0.05 and size == [320, 240], (length, size)
-        player.close()
-
-        # Pictures and the report come from a studio of their own: the window stays as it is.
-        box = page.locator("#viewport").bounding_box()
-        middle = {"x": box["x"] + box["width"] * 0.3, "y": box["y"] + box["height"] * 0.3,
-                  "width": box["width"] * 0.4, "height": box["height"] * 0.4}
-        before = page.screenshot(clip=middle)
-        parts = {}
-        for name, scene in {"whole": {}, "post": {"refs": [POST]}, "front": {"view": "front"}}.items():
-            file = model.with_name(f"{name}.png")
-            assert api("shot", {"width": 400, "height": 300, "scene": scene, "path": str(file)})["size"] == file.stat().st_size
-            parts[name] = file.read_bytes()
-        assert len(set(parts.values())) == 3, "pictures of different things look the same"
-        api("record", {"entries": [{"kind": "request", "t": 1.8e12, "text": "A bracket for a 20 mm post"},
-                                   {"kind": "time", "category": "Modeling", "seconds": 90.5}]})
-        model.with_name("requirements.md").write_text(
-            "| Requirement | Value | Source | Check | Result |\n|---|---|---|---|---|\n| Holds the post | 20 mm | Request | measured | met |\n", "utf-8")
-        pdf = model.with_name("report.pdf")
-        answer = api("report", {"path": str(pdf), "purpose": "Holds a post.", "result": "It fits."})
-        assert pdf.read_bytes()[:5] == b"%PDF-" and answer["pages"] > 4, answer
-        assert not {"requirements", "requests", "pictures"} & set(answer["missing"]), answer
-        for _ in range(20):  # the fine shading comes back a moment after a redraw
-            if (after := page.screenshot(clip=middle)) == before:
-                break
-            page.wait_for_timeout(500)
-        assert after == before, "a report changes the window"
-
-        fixed(page, api, load, picture, model.parent, errors)
-        by_hand(page, api, load, model.parent, errors)
-        made(page, api, load, model.parent, errors)
-        being_made(page, api, load, base, model.parent, errors)
-        assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
-
-        spacing, faults = (HERE / "test_spacing.js").read_text("utf-8"), []
-
-        def measure(name):
-            page.wait_for_timeout(250)
-            faults.extend(f"{name}: {fault}" for fault in page.evaluate(spacing))
-
-        for (width, height), theme in itertools.product([(850, 1290), (420, 800)], ["light", "dark"]):
-            page.set_viewport_size({"width": width, "height": height})
-            load(theme)
-            steady(page)
-            api("view", {"selection": [POST]})
-            for name in screens(page):
-                measure(f"{width} {theme}, {name}")
-        for width in 420, 320:
-            page.set_viewport_size({"width": width, "height": 720})
-            page.wait_for_timeout(500)
-            assert page.evaluate("document.documentElement.scrollWidth") <= width, f"sideways scrolling at {width} px"
-        model.write_text("show(", "utf-8")
-        page.locator("#sFailed").wait_for(timeout=60_000)
-        measure("failed build")
-        assert not faults, "\n".join(faults)
+        for name, part in {
+            "basics": lambda: basics(page, api, load, picture, model),
+            "fixed": lambda: fixed(page, api, load, picture, model.parent, errors),
+            "by_hand": lambda: by_hand(page, api, load, model.parent, errors),
+            "made": lambda: made(page, api, load, model.parent, errors),
+            "being_made": lambda: being_made(page, api, load, base, model.parent, errors),
+            "stressed": lambda: stressed(page, api, load, model.parent),
+            "spaced": lambda: spaced(page, api, load, model),
+        }.items():
+            if name in (sys.argv[1:] or [name]):
+                began = time.monotonic()
+                print(f"{name} …", flush=True)
+                part()
+                print(f"{name}: {time.monotonic() - began:.0f} s", flush=True)
         assert not errors, errors
         browser.close()
 

@@ -89,7 +89,7 @@ function found(checks, weighed) {
   const byVolume = [...overlaps].sort((a, b) => b.volume - a.volume);
   const clashes = byVolume.filter(o => o.kind !== 'fit').map(overlap), fits = byVolume.filter(o => o.kind === 'fit').map(overlap);
   // Whose joint is gone by now is of a build that is being replaced.
-  const moving = motion.filter(m => app.viewer?.model?.joints.has(m.joint)).map(m => {
+  const moving = motion.filter(m => app.past || app.viewer?.model?.joints.has(m.joint)).map(m => {
     const at = v => m.kind === 'hinge' ? `${num(v, 1)}°` : words(length(v));
     return { key: `motion ${m.joint} ${m.a} ${m.b}`, title: `${name(m.a, m.b)} and ${name(m.b, m.a)}`, value: at(m.worst), text: `Collide as ${m.joint} goes from ${at(m.from)} to ${at(m.to)}`,
       more: [`Shown where it is worst: ${words(volume(m.volume))}.`], refs: [m.a, m.b], highlight: { [m.a]: FIRST, [m.b]: SECOND }, pose: { [m.joint]: m.worst } };
@@ -158,7 +158,8 @@ const rest = (now, was) => same(now, was) || !!now && typeof now === 'object'
 function settle() {
   const { shown } = app.state.build;
   if (shown !== lit.build) {
-    lit.set = Object.fromEntries(lit.ours.filter(k => rest(app.view[k], lit.set[k])).map(k => [k, app.view[k]]));
+    // Every build takes the stress picture away: relight brings it back.
+    lit.set = Object.fromEntries(lit.ours.filter(k => rest(app.view[k], lit.set[k]) || k === 'stress' && !app.view.stress).map(k => [k, app.view[k]]));
     lit.build = shown;
   }
   lit.ours = Object.keys(lit.set).filter(k => same(app.view[k], lit.set[k]));
@@ -210,7 +211,7 @@ function light(entry) {
 // mass under its limit, or a build added parts around it.
 function relight(entry) {
   const { parts, set } = lights(entry, lit.before.hidden);
-  const keys = ['highlight', 'ghost', 'pose'].filter(k => lit.ours.includes(k) && !same(set[k], lit.set[k]));
+  const keys = ['highlight', 'ghost', 'pose', 'stress'].filter(k => lit.ours.includes(k) && !same(set[k], lit.set[k]));
   if (app.viewer.model?.id !== app.state.build.shown || !parts.length || !keys.length) return;
   const changes = Object.fromEntries(keys.map(k => [k, set[k]]));
   Object.assign(lit.set, changes);
@@ -221,7 +222,7 @@ function relight(entry) {
 export function follow() {
   if (!lit) return;
   // The stress picture could not be drawn, or someone else changed it; or another model was opened.
-  if (lit.set.stress && app.view.stress !== lit.set.stress || lit.path !== app.state.model?.path) return release();
+  if (lit.set.stress && app.view.stress !== lit.set.stress && lit.build === app.state.build.shown || lit.path !== app.state.model?.path) return release();
   settle();
   const { checks, mass } = app.state, seen = JSON.stringify([checks, mass, app.viewer.model?.id]);
   if (seen === lit.seen) return;

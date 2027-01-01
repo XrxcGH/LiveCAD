@@ -452,7 +452,8 @@ export async function makeFilm(history, options, { progress, signal } = {}) {
   if (!timeline) throw new Error('There is no build to film yet.');
   const studio = makeStudio(options.background);
   const replay = createReplay(studio.viewer, timeline, AHEAD, true);
-  const canvas = new OffscreenCanvas(...size), ctx = canvas.getContext('2d');
+  // In plain memory: an encoder that has to fetch each picture from a busy graphics chip can take seconds for one.
+  const canvas = new OffscreenCanvas(...size), ctx = canvas.getContext('2d', { willReadFrequently: true });
   const current = app.viewer.cam;
   // shortcut: the file is held in memory until it is saved; write it in pieces if films pass a few hundred MB.
   const muxer = new Muxer({ target: new ArrayBufferTarget(), video: { codec: 'avc', width: size[0], height: size[1], frameRate: fps }, fastStart: 'in-memory' });
@@ -469,7 +470,10 @@ export async function makeFilm(history, options, { progress, signal } = {}) {
       const picture = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
       encoder.encode(picture, { keyFrame: i % (fps * 2) === 0 });
       picture.close();
-      while (encoder.encodeQueueSize > 8) await new Promise(done => encoder.addEventListener('dequeue', done, { once: true }));
+      // An encoder that fails takes nothing off its queue: look again each second, so that its error is told.
+      while (!failed && encoder.encodeQueueSize > 8) {
+        await new Promise(done => { encoder.addEventListener('dequeue', done, { once: true }); setTimeout(done, 1000); });
+      }
       if (i % 15 === 0) await progress?.((i + 1) / frames);
       await breathe();
     }

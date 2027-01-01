@@ -647,7 +647,10 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
         if (move) proxy.position.add(vec(move.position));
         proxy.quaternion.setFromRotationMatrix(part.pose);
       } else {
-        v.boxOf([]).getCenter(proxy.position)[cut.axis] = cut.offset;
+        // Of all that the person sees: parts in the colors of their stress are hidden here and drawn on their own.
+        const { hidden } = v.view.of ?? v.view, box = new THREE.Box3();
+        for (const p of v.model.parts) if (!hidden.includes(p.ref)) box.union(p.worldBox);
+        box.getCenter(proxy.position)[cut.axis] = cut.offset;
         proxy.quaternion.identity();
       }
       proxy.updateMatrixWorld();

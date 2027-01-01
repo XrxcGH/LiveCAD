@@ -485,8 +485,9 @@ class Joints(dict):
         return (self.state.xpos[body] + self.state.xmat[body].reshape(3, 3) @ local) * 1000
 
 
-def simulate(machine, control, seconds, last):
-    """Run it. Returns what happened at every step, in SI. TooFast ends it unless this is the `last` step to try."""
+def simulate(machine, control, seconds, last, keep):
+    """Run it. Returns what happened at every step, in SI, with what loads() needs only to `keep` them. TooFast ends it
+    unless this is the `last` step to try."""
     script, model = machine.script, machine.model
     state = mujoco.MjData(model)
     mujoco.mj_forward(model, state)
@@ -522,7 +523,8 @@ def simulate(machine, control, seconds, last):
 
     q = np.zeros((count + 1, len(names)))
     speed = q.copy()
-    force, moment, pull, turning, speeding = (np.zeros((count + 1, len(names), 3)) for _ in range(5))
+    force, moment = (np.zeros((count + 1, len(names), 3)) for _ in range(2))
+    felt = {key: np.zeros((count + 1, len(names), 3)) for key in ("pull", "turning", "speeding") if keep}
     torque = np.zeros((count + 1, len(motored)))
     frames = [min(count, round(n / FPS / step)) for n in range(int(seconds * FPS + 1e-9) + 1)]
     poses, contacts = {key: [] for key in free}, {}
@@ -657,11 +659,12 @@ def simulate(machine, control, seconds, last):
             # into the frame of the carried part, which is the model's as built
             force[i + 1] = np.einsum("nji,nj->ni", turn, through[:, 3:])
             moment[i + 1] = np.einsum("nji,nj->ni", turn, through[:, :3] + np.cross(arm, through[:, 3:]))
-            turning[i + 1] = np.einsum("nji,nj->ni", turn, state.cvel[moving, :3])
-            for n, body in enumerate(moving):
-                # with gravity in it, as an accelerometer reads it: what the mass feels is the opposite
-                mujoco.mj_objectAcceleration(model, state, mujoco.mjtObj.mjOBJ_BODY, body, six, 0)
-                pull[i + 1, n], speeding[i + 1, n] = -(six[3:] @ turn[n]) / G, six[:3] @ turn[n]
+            if keep:
+                felt["turning"][i + 1] = np.einsum("nji,nj->ni", turn, state.cvel[moving, :3])
+                for n, body in enumerate(moving):
+                    # with gravity in it, as an accelerometer reads it: what the mass feels is the opposite
+                    mujoco.mj_objectAcceleration(model, state, mujoco.mjtObj.mjOBJ_BODY, body, six, 0)
+                    felt["pull"][i + 1, n], felt["speeding"][i + 1, n] = -(six[3:] @ turn[n]) / G, six[:3] @ turn[n]
         totals = {}
         for c in range(state.ncon):
             touch = state.contact[c]
@@ -674,8 +677,8 @@ def simulate(machine, control, seconds, last):
         if i % max(1, count // 8) == 0:
             send({"progress": round(0.2 + 0.8 * i / count, 3)})
     return SimpleNamespace(step=step, names=names, motored=motored, q=q, speed=speed, torque=torque, force=force,
-                           moment=moment, pull=pull, turning=turning, speeding=speeding, frames=frames, poses=poses,
-                           contacts=contacts, state=state, free=free, follows=follows, drive=drive, passed=passed)
+                           moment=moment, frames=frames, poses=poses, contacts=contacts, state=state, free=free,
+                           follows=follows, drive=drive, passed=passed, **felt)
 
 
 def rounded(value, digits=3):
@@ -776,6 +779,9 @@ def loads(machine, run):
     "frame" has the instants at which the most goes into the frame, where those are others.
     `size` is that most, in N·m or N. The moment in it is about the point of the joint's line closest to what the joint
     moves: the joint's own point may be anywhere on that line, where a steady weight would hide the rest.
+    `weight` is [kg, x, y, z] of everything that the joint moves, in the axes and the place of the carried part as built,
+    with what is on further joints where it stands then. What hangs on a hinge that turns freely counts at the height of its
+    axis: it does not steady the part that holds it.
     """
     names, joints = run.names, [machine.script.joints[n] for n in run.names]
     axes, units = [np.array(j["direction"]) for j in joints], [machine.unit(n) for n in names]
@@ -801,11 +807,40 @@ def loads(machine, run):
         """In the axes of the part that holds the joint: a steady push is steady there, however fast the joint spins."""
         return turned(getattr(run, what)[1:][span, n], axes[n], angle[span, n])
 
+    pose = mujoco.MjData(machine.model)
+    places = [machine.model.joint(name).qposadr[0] for name in names]
+
+    def mean(n, what, span):
+        """In the axes of the part that the joint moves."""
+        return turned(held(n, what, span).mean(0), axes[n], -angle[span, n].mean())
+
+    def acting(n, span):
+        """Where the weight of all that joint n moves acts in the pose, in m."""
+        model, body, joint = machine.model, machine.bodies["joint", names[n]], machine.model.joint(names[n]).id
+        at = model.body_mass[body] * pose.xipos[body]
+        for k, other in enumerate(joints):
+            if other["on"] == names[n]:
+                at = at + moved[names[k]][0] * acting(k, span)
+        at = at / moved[names[n]][0]
+        if joints[n]["kind"] == "hinge" and not joints[n]["follows"] and names[n] not in run.motored:
+            arm, pull = pose.xanchor[joint] - at, pose.xmat[body].reshape(3, 3) @ mean(n, "force", span)
+            arm = arm - (arm @ pose.xaxis[joint]) * pose.xaxis[joint]
+            # only up along the force: what stands on the hinge, or lies level on a stop, still acts at its center
+            at = at + max(arm @ pull, 0) / max(pull @ pull, 1e-12) * pull
+        return at
+
+    def weight(n, span):
+        body = machine.bodies["joint", names[n]]
+        pose.qpos[places] = value[span].mean(0)
+        mujoco.mj_kinematics(machine.model, pose)
+        center = (acting(n, span) - pose.xpos[body]) @ pose.xmat[body].reshape(3, 3)
+        return [moved[names[n]][0], *(center + machine.origin["joint", names[n]]) * 1000]
+
     def means(n, span):
         at = value[span, n].mean() / units[n]
         return {"value": math.remainder(at, 360) if joints[n]["kind"] == "hinge" else at,  # many turns take up the digits
-                **{what: turned(held(n, what, span).mean(0), axes[n], -angle[span, n].mean()) for what in ("force", "moment")},
-                "drive": drive[span, n].mean()}
+                **{what: mean(n, what, span) for what in ("force", "moment")},
+                "drive": drive[span, n].mean(), "weight": weight(n, span)}
 
     half, found = round(MEAN / 2 / run.step), {}
     low, high = np.maximum(steps - half, 0), np.minimum(steps + half + 1, len(steps))
@@ -882,7 +917,7 @@ def answer(job):
                 control = names.get("control")
                 machine = Machine(data, described, script, step)
                 try:
-                    run = simulate(machine, control, seconds, last)
+                    run = simulate(machine, control, seconds, last, job.get("loads"))
                     break
                 except TooFast:
                     continue

@@ -502,7 +502,7 @@ test('simulate runs the code and says what each joint did, or why it stopped', a
 test('export says how many of each to make, and what could not be drawn', async ($, on) => {
   const sent = await begin($, on)
   const answer = await $.tool.call({ tool: 'mcp__live-cad__export', path: 'out', each: true, format: 'pdf', agentId: 'a1' } as any)
-  expect(sent.find(one => one.path === 'export')?.body).toEqual({ path: '/work/out', each: true, format: 'pdf' })
+  expect(sent.find(one => one.path === 'export')?.body).toEqual({ path: '/work/out', each: true, format: 'pdf', by: 'claude' })
   expect(String(answer.result)).toContain('/work/out/Plate.pdf (2 KB), make 4\nNot drawn: Gear: too small')
 })
 
@@ -531,10 +531,10 @@ test('a sheet of small parts is not told as one part to make', async ($, on) => 
 test('film asks for a short wait, and says that it goes on and where it will be', async ($, on) => {
   const sent = await begin($, on)
   const answer = await $.tool.call({ tool: 'mcp__live-cad__film', path: 'machine.mp4', seconds: 45, agentId: 'a1' } as any)
-  expect(sent.find(one => one.path === 'film')?.body).toEqual({ path: '/work/machine.mp4', seconds: 45, wait: 5 })
+  expect(sent.find(one => one.path === 'film')?.body).toEqual({ path: '/work/machine.mp4', seconds: 45, wait: 5, by: 'claude' })
   sent.length = 0
   await $.tool.call({ tool: 'mcp__live-cad__film', path: 'machine.mp4', steps: true, agentId: 'a1' } as any)
-  expect(sent.find(one => one.path === 'film')?.body).toEqual({ path: '/work/machine.mp4', steps: true, wait: 5 })
+  expect(sent.find(one => one.path === 'film')?.body).toEqual({ path: '/work/machine.mp4', steps: true, wait: 5, by: 'claude' })
   expect(String(answer.result)).toContain('40% done. The film goes on in the window while the page stays open, and will be /work/machine.mp4.')
 })
 

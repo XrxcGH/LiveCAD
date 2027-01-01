@@ -19,8 +19,8 @@ def joint(kind, point, direction, on=None):
     return {"kind": kind, "point": point, "direction": direction, "on": on}
 
 
-def then(value, force, moment, drive=0):
-    return {"value": value, "force": force, "moment": moment, "drive": drive}
+def then(value, force, moment, drive=0, weight=(1, 0, 0, 0)):
+    return {"value": value, "force": force, "moment": moment, "drive": drive, "weight": weight}
 
 
 def instant(raw, joints, pull=(0, 0, -1), size=1):
@@ -31,9 +31,9 @@ def instant(raw, joints, pull=(0, 0, -1), size=1):
 JOINTS = {"Shoulder": joint("hinge", [0, 0, 100], [0, 1, 0]), "Drum": joint("hinge", [0, 50, 0], [0, 1, 0]),
           "Elbow": joint("hinge", [200, 0, 100], [0, 0, 1], "Shoulder"), "Reach": joint("slide", [150, 0, 100], [1, 0, 0], "Shoulder")}
 SWING = {"Shoulder": then(20, [0, 0, 50], [0, -6, 0]), "Drum": then(0, [0, 0, 7], [0, 0, 0]),
-         "Elbow": then(90, [10, 0, 30], [0, 4, 2]), "Reach": then(50, [1, 2, 3], [0, 0.3, 0])}
+         "Elbow": then(90, [10, 0, 30], [0, 4, 2], weight=[3, 260, 0, 130]), "Reach": then(50, [1, 2, 3], [0, 0.3, 0], weight=[1, 150, 20, 100])}
 STOP = {"Shoulder": then(0, [0, 0, 60], [0, -5, 0]), "Drum": then(0, [0, 0, 8], [0, 9, 0]),
-        "Elbow": then(0, [0, 0, 40], [0, 0, 0]), "Reach": then(0, [0, 0, 4], [0, 0, 0])}
+        "Elbow": then(0, [0, 0, 40], [0, 0, 0], weight=[4, 200, 0, 130]), "Reach": then(0, [0, 0, 4], [0, 0, 0])}
 LOADS = {"Shoulder": {"moment": instant(1.2, SWING, (0.5, 0, -1.5), 6), "force": instant(3, STOP, (0, 0, -2), 60)},
          "Drum": {"moment": instant(1, STOP, size=9), "force": instant(1, STOP, size=8)}}
 RUN = {"id": "one", "build": 3, "seconds": 3, "standing": False, "gravity": [0, 0, -1], "weights": {}, "joints": JOINTS, "loads": LOADS}
@@ -77,6 +77,12 @@ class Loads(unittest.TestCase):
         np.testing.assert_allclose(turned, (0, -300, 0), atol=1e-6)
         self.assertEqual(self.pull(loads), (0.5, 0, -1.5))
         self.assertEqual(len(loads), 7)
+        # The force is at the center of what the joint moves. That of the forearm was 60 mm out along x and 30 mm up, and is
+        # out along y now. That of the carriage has gone along.
+        for faces, at, kg in ((PIN, (200, 60, 130), 3), (RAIL, (200, 20, 100), 1)):
+            first, *couple = (load for load in loads if load.get("faces") == faces)
+            np.testing.assert_allclose(first["at"], at, atol=1e-9)
+            self.assertEqual([load.get("inert") for load in (first, *couple)], [kg, None, None])
         # the moment is a couple: two opposite forces 100 mm apart
         _, one, other = (load for load in loads if load.get("faces") == PIN)
         self.assertAlmostEqual(np.linalg.norm(np.subtract(one["at"], other["at"])), 100)
@@ -92,10 +98,20 @@ class Loads(unittest.TestCase):
         np.testing.assert_allclose(pushed, (-3, -1, -2), atol=1e-9)
         np.testing.assert_allclose(turned, (-1000, 0, 0), atol=1e-6)
 
+    def test_a_weight_is_one_force_at_its_center(self):
+        # 40 N that turn on a post, 100 mm beside the axis at z = 950, wherever on that line its point is given
+        for z in (0, 500, 1000):
+            joints = {"Turn": joint("hinge", [0, 0, z], [0, 0, 1])}
+            rest = instant(1, {"Turn": then(0, [0, 0, 40], [0, -4, 0], weight=[4, 100, 0, 950])})
+            self.keep(Lift={**RUN, "joints": joints, "loads": {"Turn": {"moment": rest, "force": rest}}})
+            [pull, load] = from_run("Lift", None, {"Turn": PIN})
+            del load["from"]
+            self.assertEqual(load, {"faces": PIN, "force": (0, 0, -40), "at": (100, 0, 950), "inert": 4})
+
     def test_the_couple_pushes_along_the_force_of_the_joint(self):
-        # A level forearm of 40 N whose center is 100 mm beyond the elbow. How the arm buckles goes with the sum of each
-        # point times its force, which is then that of the weight where it is.
-        swing = {**SWING, "Elbow": then(0, [0, 0, 40], [0, -4, 0])}
+        # A push of 40 N 100 mm beyond the elbow, on a forearm whose center is at the elbow. How the arm buckles goes with
+        # the sum of each point times its force, which is then that of the push where it is.
+        swing = {**SWING, "Elbow": then(0, [0, 0, 40], [0, -4, 0], weight=[1, 200, 0, 100])}
         self.keep(Lift={**RUN, "loads": {"Shoulder": {"moment": instant(1, swing)}}})
         loads = [load for load in from_run("Lift", "Shoulder", {"Elbow": PIN}) if "force" in load]
         self.assertEqual(len(loads), 3)
@@ -103,7 +119,7 @@ class Loads(unittest.TestCase):
                                    np.outer((300, 0, 100), (0, 0, -40)), atol=1e-6)
         # a moment about the force, or without one, has no such direction
         for pushed in ([0, 0, 40], [0, 0, 0]):
-            swing["Elbow"] = then(0, pushed, [0, 0, 3])
+            swing["Elbow"] = then(0, pushed, [0, 0, 3], weight=[1, 200, 0, 100])
             self.keep(Lift={**RUN, "loads": {"Shoulder": {"moment": instant(1, swing)}}})
             turned = self.sum_of(from_run("Lift", "Shoulder", {"Elbow": PIN}), PIN, (200, 0, 100))[1]
             np.testing.assert_allclose(turned, (0, 0, -3000), atol=1e-6)
@@ -121,6 +137,7 @@ class Loads(unittest.TestCase):
         pushed, turned = self.sum_of(loads, PIN, (200, 0, 100))
         np.testing.assert_allclose(pushed, (0, -5, -15), atol=1e-9)
         np.testing.assert_allclose(turned, (2000, 0, -1000), atol=1e-6)
+        self.assertEqual(loads[1]["inert"], 1.5)
         self.assertEqual(self.pull(loads), (0.5, 0, -1.5))
 
     def test_the_instant_of_the_largest_force(self):
@@ -187,7 +204,9 @@ class Loads(unittest.TestCase):
             self.assertRaisesRegex(ValueError, said, from_run, *arguments)
         from_run("Drop", "Shoulder", {"Elbow": PIN})  # what a joint moves is not on the frame
         before = {"Shoulder": {"moment": {k: v for k, v in LOADS["Shoulder"]["moment"].items() if k != "size"}}}  # a run without what is compared
-        for bad in ({}, [], {k: v for k, v in RUN.items() if k != "loads"}, {**RUN, "loads": before}):
+        nowhere = {name: {k: v for k, v in one.items() if k != "weight"} for name, one in SWING.items()}  # and without the centers
+        for bad in ({}, [], {k: v for k, v in RUN.items() if k != "loads"}, {**RUN, "loads": before},
+                    {**RUN, "loads": {"Shoulder": {"moment": instant(1, nowhere)}}}):
             self.keep(Lift=bad)
             self.assertRaisesRegex(ValueError, "'Lift' in machine.loads.json is damaged", from_run, "Lift", "Shoulder", {})
         self.file.write_text(json.dumps({"Lift": RUN}), "utf-8-sig")  # as some editors save it
@@ -213,7 +232,7 @@ class Loads(unittest.TestCase):
         study(arm, ends[-1], [*from_run("Lift", "Shoulder", {"Elbow": ends[0]}), force(ends[0], (0, -5, 0))], material=alu)
         pull, pushed, *_, by_hand = arm.study["loads"]
         # the model's X is the other way along the arm's Y, and its Y is the arm's X
-        np.testing.assert_allclose(pushed["at"], (0, -100, 0), atol=1e-9)
+        np.testing.assert_allclose(pushed["at"], (60, -100, 30), atol=1e-9)
         np.testing.assert_allclose(pushed["force"], (-10, 0, -30), atol=1e-9)
         for key, value in {"acceleration": (0, -0.5, -1.5), "about": (0, 20, 0), "turning": (2, 0, 0), "speeding": (-30, 0, 0)}.items():
             np.testing.assert_allclose(pull[key], value, atol=1e-9, err_msg=key)
@@ -229,12 +248,15 @@ class Loads(unittest.TestCase):
         study(arm, ends[0], loads, material=dict(E=68000, nu=0.33, yield_=270, density=2.7))
         kept = arm.study["loads"]
         self.assertEqual(["from" in load for load in kept], [True] * 4 + [False])
-        np.testing.assert_allclose(kept[1]["at"], (100, 0, 0), atol=1e-9)  # in the part's own axes
+        np.testing.assert_allclose(kept[1]["at"], (100, 60, 30), atol=1e-9)  # in the part's own axes
         place = kept[0]["from"]["place"]
         np.testing.assert_allclose(place, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 100, 0, 100, 1], atol=1e-9)
         text = json.dumps(arm.study)
         study(arm, ends[0], [*from_run("Lift", "Shoulder", {"Elbow": ends[-1]}), loads[-1]], material=dict(E=68000, nu=0.33, yield_=270, density=2.7))
         self.assertEqual(json.dumps(arm.study), text)
+        # a pull by hand would leave out what the joints carry
+        self.assertRaisesRegex(ValueError, "does not pull on what the joints of from_run", study, arm, ends[0],
+                               [*loads, strength.acceleration((0, 0, -20))], material=dict(E=68000, nu=0.33, yield_=270, density=2.7))
         # the same numbers from another run are solved once, and the solver never hears of the run
         asked = []
         solver = types.SimpleNamespace(ask=lambda job: asked.append(job) or {"safety": 3})
