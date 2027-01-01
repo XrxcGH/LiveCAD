@@ -49,14 +49,10 @@ class Routes:
 
     def post_check(self, body):
         wait, app = self.seconds(body), self.app
-
-        def ready():
-            return app.done >= app.wanted and (app.build["status"] != "ok" or app.checks and not app.checks["running"]
-                                               and app.checks["build"] == app.build["shown"])
         with app.cond:  # asked for: checks start again where the workers were let go
             app.resting = False
             app.cond.notify_all()
-        self.send(200, app.wait(ready, wait))
+        self.send(200, app.wait(app.settled, wait))
 
     def post_saved(self, body):
         path = self.file_path(body)

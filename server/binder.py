@@ -24,7 +24,7 @@ KINDS = {"request": ("text",), "question": ("question", "answer"), "opened": ("h
          "tokens": ("model", "category", "input", "output", "cache_read", "cache_write")}
 COUNTS = ("input", "output", "cache_read", "cache_write")
 ASSEMBLIES = 12  # pictures of them at most
-FILM_WAIT = 300  # seconds a report waits for a film that is being made
+FILM_WAIT = 180  # seconds a report waits for a film that is being made: a request may end after 300 without an answer
 IDENTITY = [float(i % 5 == 0) for i in range(16)]
 WAITING = "Waiting for the person"
 METHOD = [
@@ -286,9 +286,11 @@ class Binder:
         with self.cond:  # the page draws the pictures, and the report lists the film
             self.cond.wait_for(lambda: self.closing or not self.filming, FILM_WAIT)
             film = "still running" if self.filming else self.film and self.film["error"]  # it may have failed before this
+        self.wait(lambda: self.closing or self.settled(), 60)  # a save or a new material during the film starts the build or its checks again
         self.materials()  # for their names
         with self.cond:
             need(self.build["shown"] is not None, "nothing is built yet")
+            need(self.done >= self.wanted, "the model is still building: ask for the report again")
             need(self.current_build(self.build["shown"]), "the model does not build now: fix it, then make the report")
             label = next(iter(self.parts)).split("/")[0]
             code, title = parted(label)

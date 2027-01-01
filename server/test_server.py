@@ -1687,6 +1687,8 @@ class Units(unittest.TestCase):
         self.show(1, path)
         with app.cond:
             app.parts, app.weighed = {"a": {}}, {"total": 1, "missing": [], "limits": []}
+            app.checks = {"build": 1, "running": False, "seconds": 0, "error": None,
+                          "overlaps": [], "loose": [], "motion": [], "making": [], "strength": []}
             entry = {"id": 1, "time": 0, "seconds": 0, "summary": {"parts": 1}, "change": None, "mass": None}
             app.history[1] = {**entry, "path": path.upper() if os.name == "nt" else path}
             (self.folder / "supplies.json").write_text('[{"name": "Glue", "needed": 1, "vendor": "A"}]', "utf-8")
@@ -1739,6 +1741,26 @@ class Units(unittest.TestCase):
             self.assertNotIn("slow.mp4", [f["file"] for f in given["files"]])
             app.end_film(app.film["id"], "the graphics context was lost")  # before the report is asked
             self.assertEqual(report()["film"], "the graphics context was lost")
+
+    def test_report_has_the_checks_that_start_while_it_waits_for_the_film(self):
+        app = self.app
+        given, laid_out = self.reporting(str(self.folder / "a.py"))
+        app.pages.append(deque())
+        film = app.start_film(str(self.folder / "a.mp4"), {}, False, "claude")
+        answers, checks = [], app.checks
+        with laid_out, mock.patch.object(app, "pictured", return_value=[]):
+            waiting = threading.Thread(target=lambda: answers.append(app.report(str(self.folder / "a.pdf"), {}, "claude")), daemon=True)
+            waiting.start()
+            with app.cond:
+                app.checks = {**checks, "running": True}  # as a new material does
+            app.end_film(film, None)
+            waiting.join(0.5)
+            self.assertEqual(answers, [])
+            with app.cond:
+                app.checks = {**checks, "seconds": 7}
+                app.touch()
+            waiting.join(10)
+        self.assertEqual((len(answers), given["checks"]["seconds"]), (1, 7))
 
     def test_report_gathers_one_build_and_every_export(self):
         app, path = self.app, str(self.folder / "a.py")

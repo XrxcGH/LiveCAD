@@ -45,7 +45,7 @@ const PANE = {
 } as const
 
 // Stands for the engine and the server. Answers the requests the plugin sent.
-async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', exported = EXPORTED as any, clock = {} as any, ran = () => {}, report = {} as any, stopped = new Promise<void>(() => {}) } = {}) {
+async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', exported = EXPORTED as any, clock = {} as any, ran = () => {}, report = {} as any, saved = { at: 1 }, stopped = new Promise<void>(() => {}) } = {}) {
   const sent: { path: string; port: number; token: string; body: any }[] = []
   Object.assign(clock, { advance: mock.clock(on).advance })
   on('command.register', () => ({ value: { command: 'cad' } }))
@@ -57,6 +57,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   const said = new Set()
   on('fs.exists', (_: unknown, e: any) => ({ value: !missing || !e.path.endsWith(missing) }))
+  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: saved.at, isLink: false } }))
   on('process.open', (_: unknown, e: any) => {
     started.push(e)
     if (!isRunning) throw new Error('not found')
@@ -232,13 +233,14 @@ test('an edit of a watched file answers with its build, and another file does no
 
 test('a shell command that names a watched file answers with its new build, also when it failed', async ($, on) => {
   const state: any = { ...OK, build: { ...OK.build, id: 1 } }
+  const saved = { at: 1 }
   let next = 1
-  const sent = await begin($, on, { state, ran: () => { state.build = { ...state.build, id: next }; state.rev++ } })
+  const sent = await begin($, on, { state, saved, ran: () => { saved.at = next; state.build = { ...state.build, id: next }; state.rev++ } })
   await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
   const shell = (command: string, tool = 'Bash', more = {}) => $.tool.call({ tool, command, ...more } as any)
   const states = () => sent.filter(one => one.path === 'state?wait=20').length
-  expect((await shell('touch sizes.py')).context).toBeUndefined() // the same build
-  expect(states()).toBe(1)
+  expect((await shell('wc sizes.py')).context).toBeUndefined() // nothing saved
+  expect(states()).toBe(0)
   next = 2
   expect(String((await shell('python gen.py > Sizes.py', 'PowerShell')).context)).toContain('Live CAD, after this command:\n/work/bracket.py: ok')
   next = 3
@@ -254,23 +256,38 @@ test('a shell command that names a watched file answers with its new build, also
   expect(sent).toHaveLength(asked)
 })
 
-test('a shell command answers with a build that kept its id, and waits only when it saved a file', async ($, on) => {
-  const state: any = { ...OK, build: { ...OK.build, id: 1, status: 'setup' } }
-  let saves = false
-  let mtimeMs = 1
-  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs, isLink: false } }))
-  const sent = await begin($, on, { state, ran: () => { if (saves) { mtimeMs++; state.build = { ...state.build, status: 'error', error: { message: 'bad line', line: 1 } }; state.rev++ } } })
+// 'error': the CAD kernel did not start, and the next try has the same id.
+for (const status of ['setup', 'error'])
+  test(`a shell command answers with a build that kept its id, after ${status}`, async ($, on) => {
+    const state: any = { ...OK, build: { ...OK.build, id: 1, status } }
+    const saved = { at: 1 }
+    await begin($, on, { state, saved, ran: () => { saved.at++; state.build = { ...state.build, status: 'error', error: { message: 'bad line', line: 1 } }; state.rev++ } })
+    await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+    expect(String((await $.tool.call({ tool: 'Bash', command: 'cat > bracket.py <<EOF' } as any)).context)).toContain('bad line')
+  })
+
+test('a shell command that only reads a file says nothing of a build that ends meanwhile', async ($, on) => {
+  const state: any = { ...OK, build: { ...OK.build, id: 1 } }
+  const sent = await begin($, on, { state, ran: () => { state.build = { ...state.build, id: 2 }; state.rev++ } })
   await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
-  const shell = (command: string) => $.tool.call({ tool: 'Bash', command } as any)
-  expect((await shell('git diff bracket.py')).context).toBeUndefined()
+  expect((await $.tool.call({ tool: 'Bash', command: 'grep WIDTH bracket.py' } as any)).context).toBeUndefined()
   expect(sent.filter(one => one.path === 'state?wait=20')).toHaveLength(0)
-  saves = true
-  expect(String((await shell('cat > bracket.py <<EOF')).context)).toContain('bad line')
+})
+
+test('a shell command that ends the server does not start it again', async ($, on) => {
+  const [started, saved]: [any[], { at: number }] = [[], { at: 1 }]
+  let stop = () => {}
+  const stopped = new Promise<void>(resolve => { stop = resolve })
+  await begin($, on, { state: OK, started, stopped, saved, ran: () => { saved.at++; stop() } })
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+  const answer = await $.tool.call({ tool: 'Bash', command: 'pkill python; touch bracket.py' } as any)
+  expect([answer.result, answer.context, started.length]).toEqual(['ran', undefined, 1])
 })
 
 test('a shell command finds a name with an escaped space', async ($, on) => {
   const state: any = { ...OK, model: { path: '/work/my part.py', name: 'my part.py', files: ['/work/my part.py'] }, build: { ...OK.build, id: 1 } }
-  await begin($, on, { state, ran: () => { state.build = { ...state.build, id: 2 }; state.rev++ } })
+  const saved = { at: 1 }
+  await begin($, on, { state, saved, ran: () => { saved.at++; state.build = { ...state.build, id: 2 }; state.rev++ } })
   await $.tool.call({ tool: 'mcp__live-cad__open', path: 'my part.py' })
   expect(String((await $.tool.call({ tool: 'Bash', command: 'sed -i s/1/2/ my\\ part.py' } as any)).context)).toContain('/work/my part.py: ok')
 })
@@ -284,7 +301,8 @@ test('a shell command with no running model asks nothing', async ($, on) => {
 
 test('a server error leaves the shell command its own answer', async ($, on) => {
   let runs = 0
-  const sent = await begin($, on, { state: OK, refused: 'state?wait=20', ran: () => { runs++ } })
+  const saved = { at: 1 }
+  const sent = await begin($, on, { state: OK, saved, refused: 'state?wait=20', ran: () => { runs++; saved.at++ } })
   await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
   const answer = await $.tool.call({ tool: 'Bash', command: 'touch bracket.py' } as any)
   expect(answer.result).toBe('ran')
