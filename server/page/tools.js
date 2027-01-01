@@ -225,7 +225,7 @@ export function exportDialog(refs) {
   // A cut list is one file; a DXF file holds one part, so different parts take a file each, as the server tells them apart.
   const fit = () => {
     const chosen = what.value === 'some' ? partRefs(refs) : [];
-    const shapes = new Set(app.viewer.model.parts.filter(p => !chosen.length || chosen.some(r => p.ref === r || p.ref.startsWith(`${r}/`))).map(p => [p.mesh.hash, p.info.process, p.info.k, app.look(p).material].join()));
+    const shapes = new Set(app.viewer.model.parts.filter(p => !chosen.length || chosen.some(r => p.ref === r || p.ref.startsWith(`${r}/`))).map(p => [p.mesh.hash, p.info.process, p.info.k, app.look(p).material, p.info.label].join()));
     const csv = kind.value === 'csv', forced = kind.value === 'sheets' || kind.value === 'dxf' && shapes.size > 1;
     each.disabled = csv || forced;
     each.checked = !csv && (forced || wanted);

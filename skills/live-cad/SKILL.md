@@ -201,7 +201,7 @@ Say plainly in `result` what falls short. Read its answer: it names what was mis
 
 - `inspect` with `materials: "alu"` lists names and densities. Its mass leaves out parts without a material, so say so when you give a mass.
 - A material brings its real color. Set another color only when the person asks for one, or for a finish such as anodizing: `bd_materials.factory("alu_g6061_t6")(finish=anodize("#1c1e21"))`, with `from bd_materials.finishes import anodize`.
-- Set materials in a script you wrote. Use `look` for a STEP file, a face, or a density of your own, such as a print with infill.
+- Set materials in a script you wrote. Use `look` for a STEP file, a face, or a density of your own, such as a print with infill. A strength study counts that density, and still the stiffness and strength of the solid material.
 - What the person sets in the window wins over the script. Do not overwrite it unless they ask.
 
 ## Listen to the window

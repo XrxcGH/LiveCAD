@@ -102,6 +102,8 @@ function fillRow(row, i) {
   row.setAttribute('aria-selected', sel);
   row.twist.style.visibility = node.kids.length ? '' : 'hidden';
   if (node.kids.length) row.setAttribute('aria-expanded', isOpen(node)); else row.removeAttribute('aria-expanded');
+  row.twist.title = isOpen(node) ? 'Collapse' : 'Expand';
+  row.twist.setAttribute('aria-label', row.twist.title);
   setIcon(row.mark, node.kind);
   row.name.textContent = node.label;
   row.number.textContent = node.number ?? '';

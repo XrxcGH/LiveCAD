@@ -105,6 +105,71 @@ class Making(unittest.TestCase):
             self.assertRaisesRegex(ValueError, f"a {key} that lacks", extra_of, part, "p")
             delattr(part, key)
 
+    def test_what_is_set_on_a_builder_counts(self):
+        from cad_script import collect, fake_ocp_vscode, parts_of
+        study = {"fixed": [1], "loads": [], "E": 1, "nu": 0.3, "yield": 1, "density": 1, "safety": 2}
+        script = '''
+from build123d import *
+with BuildPart(Plane.XY.offset(5)) as p:
+    with BuildSketch() as face:
+        with BuildLine() as line:
+            Polyline((0, 0), (9, 0), (9, 9), close=True)
+        make_face()
+    extrude(amount=1)
+'''
+
+        def found(more):
+            fake_ocp_vscode()  # forgets what the script before showed
+            names = {"STUDY": study}
+            exec(script + more, names)
+            parts, _, limits = parts_of(collect(names))
+            return [(label, color and tuple(round(v, 2) for v in tuple(color)[:3]), material, extra) for _, label, color, (material, _), _, extra in parts], limits
+
+        bare = found("")
+        self.assertEqual(bare, ([("p", None, None, {})], []))  # nothing of the builder's own
+        told = '''.label, {0}.material, {0}.color = "TST-101 Wedge", "petg", "red"
+{0}.process, {0}.k, {0}.max_mass, {0}.drawing = "print", 0.4, 2, {{"finish": "Raw"}}
+{0}.study = STUDY
+{0}.order = {{"vendor": "Acme", "stock": 900, "cut": 9}}
+{0}.joint = {{"kind": "slide", "name": "Lift", "point": [0, 0, 0], "direction": [0, 0, 1], "limits": None, "on": None, "follows": None}}
+'''
+        everything = found("p.part" + told.format("p.part"))
+        [(label, color, material, extra)], limits = everything
+        self.assertEqual((label, color, material, limits), ("TST-101 Wedge", (1, 0, 0), "petg_generic", [{"ref": label, "max": 2000}]))
+        self.assertEqual(set(extra), {"process", "k", "drawing", "study", "order", "joint", "limits"})
+        self.assertEqual(found("p" + told.format("p")), everything)
+        # also in a list, a dict, and a Compound that has only the shape
+        for shown in ("result = [p]", "result = {'other': p}", "show(p)", "result = Compound(children=[p.part])"):
+            [(label, color, material, _)], limits = found("p" + told.format("p") + shown)
+            self.assertEqual((label, color, material, len(limits)), ("TST-101 Wedge", (1, 0, 0), "petg_generic", 1), shown)
+        for thing in ("face", "line"):
+            [(label, color, *_)], _ = found(f"{thing}.label, {thing}.color = 'Outline', 'red'\nresult = {thing}")
+            self.assertEqual((label, color), ("Outline", (1, 0, 0)))
+        # what stands on the shape itself wins, and a color over the one that a material brings
+        own = "p.part.label, p.part.process, p.part.color = 'Own', 'mill', 'blue'\np.label, p.process, p.material = 'B', 'print', 'petg'"
+        [(label, color, material, extra)], _ = found(own)
+        self.assertEqual((label, color, material, extra), ("Own", (0, 0, 1), "petg_generic", {"process": "mill"}))
+        self.assertEqual(found("p.part.material, p.color = 'petg', 'red'")[0][0][1:3], ((1, 0, 0), "petg_generic"))
+        self.assertRaisesRegex(ValueError, "Write its limit in kg", found, "p.max_mass = 0")
+        self.assertRaisesRegex(ValueError, "a wire that lacks", found, "p.wire = {'name': 'W1'}")
+        self.assertEqual(found("p.max_mass = 2\np.max_mass = None")[1], [])
+        # in a loop or a function too, whether its shape was taken before or is moved after, and over a label of before
+        many = '''
+taken = []
+def plate(n):
+    with BuildPart() as q:
+        q.label = "Draft"
+        Box(n, 1, 1)
+    taken.append(q.part)
+    q.label, q.material, q.color, q.max_mass = f"TST-10{n} Plate", "petg", "red", 2
+    return Pos(0, 9, 0) * q.part
+moved = [plate(n) for n in (1, 2, 3)]
+'''
+        for shown in "taken", "moved":
+            parts, limits = found(f"{many}result = Compound(label='M', children={shown})")
+            self.assertEqual([part[:3] for part in parts], [(f"TST-10{n} Plate", (1, 0, 0), "petg_generic") for n in (1, 2, 3)], shown)
+            self.assertEqual(limits, [{"ref": f"M/TST-10{n} Plate", "max": 2000} for n in (1, 2, 3)], shown)
+
     def test_an_order_is_checked_and_stands_on_bought_parts(self):
         from cad_script import extra_of, parts_of
         part = b.Box(1, 1, 1)

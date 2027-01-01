@@ -101,6 +101,42 @@ def as_color(value):
         return None
 
 
+TAKEN = ("process", "study", "wire", "k", "drawing")  # what extra_of takes as it stands
+SAID = ("label", "material", "color", "order", "joint", "max_mass", *TAKEN)  # all that parts_of reads; a material sets the color
+
+
+def said(thing):
+    """What the script said on a shape or a builder itself, without what build123d has there under the same names."""
+    own = vars(thing)
+    found = {name: value for name in SAID if (value := own.get(name, own.get(f"_{name}"))) is not None}
+    if not found.get("label"):  # empty when nobody set it
+        found.pop("label", None)
+    if "color" in found and (finished := own.get("_material")) and finished.pbr and stands_in(found["color"], finished):
+        del found["color"]
+    return found
+
+
+def hand_over(builder, name, value, plain=b.Builder.__setattr__):
+    """Set an attribute of a builder. What the script says on one goes to its shape at once, or as its block ends, and
+    not over what the script said on the shape itself."""
+    plain(builder, name, value)
+    shape = getattr(builder, "_placed_obj", None)  # set as the block ends, and what .part, .sketch, and .line give after it
+    if shape is None or name not in (*SAID, "_placed_obj"):
+        return
+    mine, given = said(builder), vars(builder).setdefault("_given", {})
+    # build123d puts a label on the shape itself
+    own = {n: v for n, v in said(shape).items() if v is not given.get(n) and v is not mine.get(n)}
+    for n in SAID:
+        if n in own:
+            setattr(shape, n, own[n])  # again: a material brings its color
+        elif n in mine or n in given:
+            setattr(shape, n, mine.get(n))
+            given[n] = said(shape).get(n)
+
+
+b.Builder.__setattr__ = hand_over  # so it also holds for a builder in a loop or a function, and for copies of its shape
+
+
 def shapes(thing, name, color):
     """(shape, fallback label, color) for anything that can be shown."""
     if isinstance(thing, b.Builder):
@@ -204,7 +240,7 @@ def order_of(shape):
 
 def extra_of(shape, ref, inside=False):
     """What the script says about how a part is made and loaded; see Making in docs/protocol.md."""
-    extra = {key: value for key in ("process", "study", "wire", "k", "drawing")
+    extra = {key: value for key in TAKEN
              if (value := getattr(shape, key, None)) is not None and not callable(value)}  # every Shape has a wire()
     if bought(shape):
         extra.setdefault("process", "bought")
@@ -229,13 +265,17 @@ def extra_of(shape, ref, inside=False):
     return extra
 
 
+def stands_in(color, finished):
+    """Is this the color that the material gave the shape?"""
+    return all(abs(x - y) < 1e-3 for x, y in zip(tuple(color)[:3], finished.pbr.interpolate_color()[:3]))
+
+
 def shown_color(shape, name, color):
     """The color to show. A plain material gives the shape its catalog color, which is only a stand-in."""
     finished = shape.material
     if color is None or finished is None or finished.finish or finished.color or not finished.pbr:
         return color
-    stand_in = all(abs(x - y) < 1e-3 for x, y in zip(tuple(color)[:3], finished.pbr.interpolate_color()[:3]))
-    return color_of(name) or color if stand_in else color
+    return color_of(name) or color if stands_in(color, finished) else color
 
 
 def parts_of(roots):
