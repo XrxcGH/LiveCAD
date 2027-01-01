@@ -194,17 +194,18 @@ function settle() {
   lit.ours = Object.keys(lit.set).filter(k => same(app.view[k], lit.set[k]));
 }
 
-// Puts back what the finding changed, unless someone has changed it since.
-function release() {
+// Puts back what the finding changed, unless someone has changed it since. `stay`: also leaves a camera that was moved
+// where it is, for a finding that nobody asked to put out.
+function release(stay = false) {
   if (!lit) {
     if (app.view.stress) app.update({ stress: null });
     return;
   }
   settle();
-  const { before, ours } = lit;
+  const { before, ours, camera } = lit;
   lit = null;
   app.update(Object.fromEntries(ours.map(k => [k, before[k]])));
-  app.go(before.camera, null);
+  if (!stay || same(app.view.camera, camera)) app.go(before.camera, null);
 }
 
 // Before playback, which shows other builds and sends nothing: later the colors would have no finding.
@@ -235,6 +236,7 @@ function light(entry) {
   lit = { key: entry.key, before, set, ours: KEYS, build: app.state.build.shown, path: app.state.model?.path };
   app.update({ ...set });
   app.fit(parts);
+  lit.camera = app.view.camera;  // as the finding aimed it
 }
 
 // The one that is lit has other parts, another color, or another worst pose now, as when a material set in the window brings a
@@ -260,7 +262,7 @@ export function follow() {
   lit.seen = seen;
   const entry = found(checks, mass, measured).groups.flatMap(g => [...g.entries, ...g.fits ?? []]).find(e => e.key === lit.key);
   if (entry) relight(entry);
-  else if (checks && !checks.running) release();  // one that runs has not found everything yet
+  else if (checks && !checks.running) release(true);  // one that runs has not found everything yet
 }
 
 // Before keys.js, so that Escape first puts the view back. A note to place and a part in the hand come before that.

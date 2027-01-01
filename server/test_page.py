@@ -1008,6 +1008,25 @@ def film_of_an_encoder_that_fails_or_stalls(page, api, load, folder, errors):
 FAULTS.append(film_of_an_encoder_that_fails_or_stalls)
 
 
+def the_camera_when_a_finding_goes_out(page, api, load, folder, errors):
+    """A finding that goes out when the checks end leaves a camera that was moved since where it is."""
+    text = window_text()
+    file = opened(page, api, load, folder, "moved.py", text)
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["highlight"], "no finding is lit"
+    page.evaluate("app.fit(['win/stop'])")
+    page.wait_for_timeout(700)
+    camera = settled(page, api)["view"]["camera"]
+    file.write_text(text.replace("Pos(-45, 0, 0)", "Pos(-30, 0, 0)"), "utf-8")
+    wait_until(page, "!Object.keys(app.view.highlight).length", 240)
+    page.wait_for_timeout(700)
+    after = settled(page, api)["view"]["camera"]
+    assert math.dist(after["position"], camera["position"]) < 1, f"the camera flew back: {after['position']} from {camera['position']}"
+
+
+FAULTS.append(the_camera_when_a_finding_goes_out)
+
+
 def stressed(page, api, load, folder):
     """A strength finding keeps its picture through a build, with the arrow of a section in the middle of the part."""
     loaded = folder / "loaded.py"
