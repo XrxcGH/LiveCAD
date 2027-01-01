@@ -289,7 +289,7 @@ def nested(job):
             try:
                 *flat, t = flattened(model, refs[0])
             except ValueError as e:
-                left.append(f"{named(refs)}: {e}")
+                left.append(f"{named(refs)}: {e}".replace("#face", f"{refs[0]}#face"))
                 continue
             flats.append(((part["process"], part["material"] or ""), t, refs, flat))
         for kind, t, refs, flat in sorted(flats, key=lambda f: f[:2]):

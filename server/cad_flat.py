@@ -92,6 +92,11 @@ def _across(solid, up):
     low, t = box.min.Z, box.size.Z
     tops, rounds, walls = [], {}, []
     pocket = ValueError("not one flat profile: it has a pocket or a step of partial depth that is not a round hole")
+    for index, face in enumerate(local.faces(), 1):  # first: the upright faces beside a chamfer only look like a pocket
+        if face.geom_type == b.GeomType.PLANE and 1e-6 < abs(face.normal_at().Z) < 1 - 1e-7:
+            high = face.bounding_box().size.Z
+            raise ValueError(f"not one flat profile: face #face{index} is slanted, a {high:.3g} mm high chamfer or taper. "
+                             "Take it off the cut part and ask for it in a drawing note.")
     for face in local.faces():
         bb = face.bounding_box()
         z0, z1 = bb.min.Z - low, bb.max.Z - low
@@ -104,7 +109,7 @@ def _across(solid, up):
                 elif not (nz < 0 and z1 < TOL) and not _circle(face.outer_wire()):
                     raise pocket
             elif abs(nz) > 1e-6 or not full:
-                raise ValueError("not one flat profile: a face is slanted, chamfered or stepped") if abs(nz) > 1e-6 else pocket
+                raise pocket
         elif face.geom_type in (b.GeomType.CYLINDER, b.GeomType.CONE):
             cone = face.geom_type == b.GeomType.CONE
             surface = _surface(face)

@@ -154,6 +154,14 @@ class Plates(Files):
             flat_of(b.Compound([box(0, 1, 0, 1, 0, 1), box(5, 6, 0, 1, 0, 1)]))
 
 
+class EdgeBreaks(unittest.TestCase):
+    def test_a_chamfer_on_the_outline_is_named_with_its_face(self):
+        plate = box(0, 40, 0, 30, 0, 6)
+        plate = plate.chamfer(0.5, None, plate.faces().sort_by(b.Axis.Z)[-1].edges())
+        with self.assertRaisesRegex(ValueError, r"face #face\d+ is slanted, a 0.5 mm high chamfer"):
+            flat_of(plate)
+
+
 class Bent(Files):
     def test_bracket(self):
         face, bends = unfold(turned(bracket()))
