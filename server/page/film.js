@@ -435,8 +435,8 @@ export async function makeFilm(history, options, { progress, signal, stall = 60 
       if (studio.viewer.lost()) throw new Error('The graphics context was lost. Make the film again.');
       await drawFrame(studio, replay, i / fps, options, size, current, ctx);
       const picture = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
-      encoder.encode(picture, { keyFrame: i % (fps * 2) === 0 });
-      picture.close();
+      try { encoder.encode(picture, { keyFrame: i % (fps * 2) === 0 }); }
+      finally { picture.close(); }  // also when a failed encoder refuses it
       // An encoder that fails takes nothing off its queue: look again each second, so that its error is told.
       let queued = encoder.encodeQueueSize, since = performance.now();
       while (!failed && encoder.encodeQueueSize > 8) {
