@@ -274,7 +274,7 @@ class Binder:
                     row |= {k: max(row[k], o[k]) for k in ("volume", "depth")}
         limits = self.weighed["limits"]
         return {"build": c["build"], "seconds": c["seconds"], "error": c["error"],
-                "limits": len(limits), "over": sum(one["mass"] > one["max"] for one in limits), "open": self.open_limits(),
+                "findings": self.troubles(), "limits": len(limits), "over": sum(one["mass"] > one["max"] for one in limits), "open": self.open_limits(),
                 "fits": sum(o["kind"] == "fit" for o in c["overlaps"]),
                 "overlaps": list(cuts.values()),
                 "motion": [{**m, "a": name(m["a"]), "b": name(m["b"])} for m in c["motion"]],

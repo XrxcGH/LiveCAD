@@ -400,9 +400,11 @@ def requirement_counts(requirements):
 def findings(checks):
     if not checks or checks.get("error"):
         return NONE
-    count = len(items(checks, "overlaps")) + len(items(checks, "motion")) + len(items(checks, "loose"))
-    count += sum(len(items(m, "findings")) for m in items(checks, "making"))
-    count += sum(s.get("ok") is False for s in items(checks, "strength")) + (checks.get("over") or 0)
+    count = checks.get("findings")  # as the panel counts them: the rows here are grouped by name
+    if count is None:
+        count = len(items(checks, "overlaps")) + len(items(checks, "motion")) + len(items(checks, "loose"))
+        count += sum(len(items(m, "findings")) for m in items(checks, "making"))
+        count += sum(s.get("ok") is False for s in items(checks, "strength")) + (checks.get("over") or 0)
     return f"{count:,}"
 
 

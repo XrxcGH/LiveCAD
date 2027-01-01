@@ -6,7 +6,7 @@ What changed for you in each version.
 
 ### New
 
-- **Drag a part that moves.** A part on a hinge or a slide follows the mouse in the view, stops at its limits, and takes along what hangs on it. Escape puts it back. The right-click menu has "Turn or slide…" for the same by slider and number.
+- **Drag a part that moves.** A part on a hinge or a slide follows the mouse in the view, stops at its limits, and takes along what hangs on it. Escape puts it back. A hinge without limits turns as far as you like. The right-click menu has "Turn or slide…" for the same by slider and number.
 - **Cut where you point.** The section goes through the face, edge, or part that is selected, and through the center of a hole. While the Section dialog is open, an arrow in the view pulls the cut.
 - **Loads from a simulation.** Claude can give a simulation a name, such as "Lift", and the strength study of a part then takes its loads from that run. They are the forces and moments in the joints of the part, and its own weight and acceleration, at the moment when they are largest. The Checks panel says when the run is out of date, such as after a part got heavier or a joint moved. The loads are in `NAME.loads.json` beside the model.
 - **The model opened last.** When you come back to a conversation, the CAD panel offers the model that was opened last. Nothing runs until you click it.
@@ -41,17 +41,17 @@ What changed for you in each version.
 - A model that rests while you work on another one is still checked when its build used a lot of memory or left something running, and no longer holds on to memory after a failed build or when its window loads again, except where it has to measure what is selected.
 - While an earlier build plays back, the part list no longer shows parts that the build took out.
 - Bushings, keys, retaining rings, sprockets, O-rings, pipe flanges, and the rails and motors of `bd_warehouse` count as bought without a word in the script. Before, the cut list and the report had them as parts to make, and each got a drawing.
-- A pin, a bushing, or another part without a thread that is a little too large for its hole is now always an overlap. Before, it passed as a screw in its thread when one of the two parts was bought or had a thread somewhere else. A bought screw from a file that is drawn without its thread is then an overlap too, until Claude names the thread on the drawing of the part with the hole. The finding says how.
+- A pin, a bushing, or another part without a thread that is too large for its hole, by more than a press fit, is now an overlap. Before, it passed as a screw in its thread when one of the two parts was bought or had a thread somewhere else. A bought screw from a file that is drawn without its thread is then an overlap too, until Claude names the thread on the drawing of the part with the hole. The finding says how.
 - A retaining ring of `bd_warehouse` in the groove of its standard is no longer an overlap.
 - An assembly that is there more than once has the same number, such as "Lift <1>", in the mass limits as in the tree.
 - The report lists an assembly with a mass limit once, also when it is nested very deep.
 - Long material names, such as "Alloy Steel 4140, Quenched and Tempered", are no longer cut in the title block of a drawing.
 - The parts list of an assembly drawing no longer cuts its heading NAME to "N…" when the names are short and a material is long.
 - A density or an infill that you set in the window now counts in the strength study too, at once, and the result says so. Before, the study kept the density of the script without a word, so a part under its own weight could pass that should have failed. For an infill, stiffness and strength are still those of the solid material, and the result says that as well.
-- One file for each part no longer puts parts of the same shape with another number, material, or mass into one file. Before, two such parts gave one drawing with a wrong mass. The Export window gives each of them a DXF file of its own too.
+- One file for each part no longer puts parts of the same shape with another number, material, or mass into one file. Before, two such parts gave one drawing with a wrong mass. The Export window gives parts with another number or material a DXF file of their own too.
 - A label, material, mass limit, or anything else that a script sets on a builder, such as `p.label` after `with BuildPart() as p:`, is no longer lost.
 - Words in the heads of the report's tables, such as "Number", no longer break in two.
-- The Checks panel shows the numbers of parts that have the same name and are not copies, such as "TST-101 Bracket" and "TST-102 Bracket". Before, it counted them as "Bracket × 2". An overlap between several pairs now names every part, in the report too.
+- The Checks panel shows the numbers of parts that have the same name and are not copies, such as "TST-101 Bracket" and "TST-102 Bracket". Before, it counted them as "Bracket × 2". An overlap between several pairs now names its parts, up to 50 pairs, in the report too.
 - The window is easier to read and to use with a screen reader: more contrast for the letters of the view cube and the axes, a name for the tabs, and "Collapse" on a row of the tree that is open.
 
 ## 0.5.0

@@ -148,7 +148,7 @@ export function record(on: Parameters<Register>[0]) {
       if (!project && usedShell)
         for (const key of running.keys()) {
           const state = key ? await call($, key, 'state').catch(() => undefined) : undefined
-          if (state && state.build.id !== builds[key]) await touch($, key)
+          if (state?.model && state.build.id !== builds[key]) await touch($, key)
         }
       if (project) await flush($, project)
     }

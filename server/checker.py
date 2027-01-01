@@ -196,7 +196,7 @@ class Checker:
     def studies(self, number_):
         """Solve the stress study of each different part that has one."""
         with self.cond:
-            if not self.current_build(number_):
+            if not self.current_build(number_) or self.checks["build"] != number_:  # or a new look or run asked for new checks
                 return
             different = {}
             for ref, part in self.parts.items():
@@ -220,7 +220,7 @@ class Checker:
             for n, ((key, other, note, _), (study, refs)) in enumerate(different.items()):
                 part, answer = self.parts[refs[0]], folder / f"{key}.json"
                 with self.cond:
-                    if not self.current_build(number_):
+                    if not self.current_build(number_) or self.checks["build"] != number_:
                         return
                     self.checks["progress"] = {"done": n, "total": len(different), "label": f"Strength of {part['label']}"}
                     self.touch()
@@ -233,7 +233,7 @@ class Checker:
                     self.solve(solver, {**part, "study": study}, folder / key, answer)
                 found = json.loads(answer.read_text("utf-8"))
                 with self.cond:
-                    if not self.current_build(number_):
+                    if not self.current_build(number_) or self.checks["build"] != number_:
                         return
                     if other:
                         found["ok"] = False

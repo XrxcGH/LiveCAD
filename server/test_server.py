@@ -1458,6 +1458,7 @@ class Units(unittest.TestCase):
         app.checks["overlaps"] = [{"kind": "overlap", "a": "M/T-1 Bar", "b": "M/Base", "count": 60, "volume": 5, "depth": 1,
                                    "pairs": [["M/T-1 Bar", "M/Base"]] * 49 + [["M/T-2 Bar~2", "M/Base"]]}]
         self.assertEqual([(o["a"], o["b"], o["count"]) for o in app.checked()["overlaps"]], [("T-1 Bar", "Base", 59), ("T-2 Bar", "Base", 1)])
+        self.assertEqual((app.checked()["findings"], app.troubles()), (2, 2))  # one overlap and one limit, not one per row
         app.checks["overlaps"] = []
         app.checks, app.weighed = None, {"limits": [{"mass": 5, "max": 5, "missing": 1}]}
         with mock.patch.object(app, "fit_and_making"), mock.patch.object(app, "studies"):
@@ -1508,6 +1509,28 @@ class Units(unittest.TestCase):
             self.until(lambda: len(solved) == 3 and self.checked(1)())
         self.assertEqual(solved, [None, "steel", None])
         self.until(lambda: not app.workers)
+
+    def test_studies_stop_when_a_new_check_is_asked_for(self):
+        import checker
+        app, solved = self.app, []
+        study = {"fixed": [1], "loads": [], "density": 1, "safety": 2, "yield": 40}
+        app.parts = {ref: {"label": ref, "mesh": ref, "matrix": None, "center": [0] * 3, "material": None, "density": 1,
+                           "study": study} for ref in ("a", "b")}
+
+        def solve(solver, part, field, answer):
+            with app.cond:
+                solved.append((part["label"], app.checks["build"]))
+                if len(solved) == 1:
+                    app.checks["build"] = None  # as a new density or a named run does
+            answer.write_text(json.dumps({"ok": True, "safety": 3, "where": None, "notes": []}), "utf-8")
+
+        with (mock.patch.object(app, "fit_and_making"), mock.patch.object(app, "solve", solve),
+              mock.patch.object(checker, "Worker", FakeWorker)):
+            self.show(1)
+            self.until(self.checked(1))
+        # the first pass ends after one part, and the next one takes that from the cache
+        self.assertEqual(solved, [("a", 1), ("b", 1)])
+        self.assertEqual(len(app.checks["strength"]), 2)
 
     def test_a_density_set_in_the_window_counts_in_a_study(self):
         import checker

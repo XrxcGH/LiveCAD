@@ -105,6 +105,17 @@ class Making(unittest.TestCase):
             self.assertRaisesRegex(ValueError, f"a {key} that lacks", extra_of, part, "p")
             delattr(part, key)
 
+    def test_threads_or_fits_that_are_not_a_list_are_refused(self):
+        from cad_script import extra_of
+        part = b.Box(1, 1, 1)
+        for key in ("threads", "fits"):
+            for value in (True, 5, {"diameter": 8}, "M8"):
+                part.drawing = {key: value}
+                self.assertRaisesRegex(ValueError, f"p has a drawing whose {key} is not a list", extra_of, part, "p")
+            for value in (None, (), []):
+                part.drawing = {key: value}
+                extra_of(part, "p")
+
     def test_what_is_set_on_a_builder_counts(self):
         from cad_script import collect, fake_ocp_vscode, parts_of
         study = {"fixed": [1], "loads": [], "E": 1, "nu": 0.3, "yield": 1, "density": 1, "safety": 2}

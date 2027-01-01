@@ -256,6 +256,9 @@ def extra_of(shape, ref, inside=False):
     notes = extra.get("drawing", {})
     if not isinstance(notes, dict) or not notes.keys() <= DRAWN:
         raise ValueError(f"{ref} has a drawing that is not a dict of {', '.join(sorted(DRAWN))}.")
+    for key in ("threads", "fits"):  # the check and the drawing go through them
+        if not isinstance(notes.get(key), (list, tuple, type(None))):
+            raise ValueError(f"{ref} has a drawing whose {key} is not a list.")
     module, threads = type(shape).__module__, {}  # the diameters at which it is meant to reach into another part
     if module == "bd_warehouse.fastener" and hasattr(shape, "thread_pitch"):  # a washer has none
         threads = {shape.thread_diameter: shape.thread_size}

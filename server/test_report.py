@@ -320,6 +320,10 @@ class Report(unittest.TestCase):
             self.assertIn(said, flat)
         self.assertRegex(flat, "Check findings Time worked Tokens( Not recorded){3} 3 ")  # one of fit, and two over
 
+    def test_the_count_of_findings_is_the_one_handed_over(self):
+        _, text = self.make({"checks": {"findings": 2, "over": 0, "loose": [["A"], ["B"], ["C"]]}})
+        self.assertRegex(" ".join(text.split()), "Check findings Time worked Tokens( Not recorded){3} 2 ")
+
     def test_what_to_order(self):
         link = "https://example.com/91290A140"
         line = {"part": "Socket screw", "number": "91290A140", "needed": 120, "pack": 100, "packs": 2, "price": 14.25,

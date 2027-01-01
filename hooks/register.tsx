@@ -179,14 +179,25 @@ function describeChecks({ build, seconds, running, error, overlaps, loose, unclo
     const rest = [lines.length > news.length ? `${lines.length - news.length} as listed before` : '', news.length > most ? `${news.length - most} more` : ''].filter(Boolean)
     return lines.length ? [`${title} (${lines.length}):`, ...shown.map(line => `- ${line}`), ...(rest.length ? [`and ${rest.join(', and ')}`] : [])] : []
   }
-  const many = (n: number) => (n > 1 ? ` (${n} of these)` : '')
-  const cuts = overlaps.filter(one => one.kind === 'overlap').map(one => ({
-    line: `${short(one.a)} and ${short(one.b)}${many(one.count)}: ${round(one.volume)} mm³, ${round(one.depth)} mm deep, at ${at(one.center)}`, hint: one.hint }))
+  // One finding can hold parts with other names: one ref for each name, the first few.
+  const named = (refs: string[]) => {
+    const seen = new Set<string>()
+    return refs.filter(ref => {
+      const name = ref.split('/').at(-1)!.replace(/~\d+$/, '')
+      return !seen.has(name) && !!seen.add(name)
+    })
+  }
+  const many = (n: number, mixed: boolean) => (n > 1 ? ` (${n} ${mixed ? 'places' : 'of these'})` : '')
+  const cuts = overlaps.filter(one => one.kind === 'overlap').map(one => {
+    const [a, b] = [one.a, one.b].map((first, side) => named([first, ...(one.pairs ?? []).map(pair => pair[side]!)])) as [string[], string[]]
+    return { line: `${some(a, 3)} and ${some(b, 3)}${many(one.count, a.length > 1 || b.length > 1)}: ${round(one.volume)} mm³, ${round(one.depth)} mm deep, at ${at(one.center)}`, hint: one.hint }
+  })
+  const parts = (refs: string[]) => `${some(named(refs), 3)}${many(refs.length, named(refs).length > 1)}`
   // The same mistake on many parts is one line.
   const wrong = new Map<string, string[]>()
   for (const { refs, name, findings } of making)
     for (const { text, faces } of findings) {
-      const where = `${short(refs[0]!)}${many(refs.length)}${faces.length ? ` #face${faces.slice(0, 10).join(', #face')}` : ''}`
+      const where = `${parts(refs)}${faces.length ? ` #face${faces.slice(0, 10).join(', #face')}` : ''}`
       wrong.set(`${name}: ${text}`, [...(wrong.get(`${name}: ${text}`) ?? []), where])
     }
   const lines = [
@@ -201,7 +212,7 @@ function describeChecks({ build, seconds, running, error, overlaps, loose, unclo
     ...list('Loose: these touch nothing else', loose.map(([first, ...rest]) => short(first!) + (rest.length ? `, with ${rest.length} more that hold only to it` : ''))),
     ...list('Overlaps with these can be missed, as built or in motion', unclosed.map(ref => `${short(ref)}, not a closed solid`)),
     ...list('Cannot be made as they are', [...wrong].map(([what, where]) => `${what} On: ${some(where)}`)),
-    ...list('Strength', strength.map(one => `${short(one.refs[0]!)}${many(one.refs.length)}: ${one.ok ? 'passes' : 'FAILS'}` +
+    ...list('Strength', strength.map(one => `${parts(one.refs)}: ${one.ok ? 'passes' : 'FAILS'}` +
       (one.safety === null ? '' : `, safety ${round(one.safety)} of ${one.needs}, ${round(one.stress!)} MPa at ${at(one.where!)}, bends ${round(one.deflection!)} mm${one.limit ? ` of ${one.limit}` : ''}`) +
       (one.frequency == null ? '' : `, ${one.buckling == null ? 'no buckling' : `buckles at ${round(one.buckling)} times the loads of ${one.needs} needed`}, ${round(one.frequency)} Hz${one.above ? ` of ${one.above} needed` : ''}`) +
       one.notes.map(note => `. ${note}`).join(''))),
@@ -690,9 +701,10 @@ export const register: Register = on => {
   on('tool.run', { tool: 'mcp__live-cad__check' }, async ($, e) => {
     const key = await pick($, e.model)
     const { older } = await settled($, key)
-    const { checks, mass } = await keep($, key, await call($, key, 'check', { wait: Number(e.wait ?? 120) }))
+    const { checks, mass, build } = await keep($, key, await call($, key, 'check', { wait: Number(e.wait ?? 120) }))
     if (e.all || !listed.has(key)) listed.set(key, new Set())
-    return { result: older + (checks ? describeChecks(checks, listed.get(key)!, [...overLimits(mass), ...openLimits(mass)]) : 'The checks have not started yet. Call `check` again.') }
+    // Checks of another build, or of none after a new material or run, are not those of what is shown.
+    return { result: older + (checks && checks.build === build.shown ? describeChecks(checks, listed.get(key)!, [...overLimits(mass), ...openLimits(mass)]) : 'The checks have not started or finished yet. Call `check` again.') }
   }).catch(refuse)
 
   on('tool.run', { tool: 'mcp__live-cad__simulate' }, async ($, e) => {
