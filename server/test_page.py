@@ -1030,6 +1030,24 @@ def a_tab_shown_all_while_an_older_build_is_looked_at(page, api, load, folder, e
     assert view["hidden"] == [], f"Live hid what Claude showed: {view['hidden']}"
 
 
+def escape_after_a_build_that_takes_a_part_and_lowers_a_limit(page, api, load, folder, errors):
+    """Escape puts back neither a joint position past its new limit nor a face of a part that is gone."""
+    file = opened(page, api, load, folder, "gone.py", window_text())
+    api("view", {"pose": {"Swing": 80}, "selection": ["win/stop#face1"], "by": "claude"})
+    settled(page, api)
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["highlight"], "no finding is lit"
+    file.write_text(window_text(limit=60).replace("[plate, a, b, stop]", "[plate, a, b]"), "utf-8")
+    wait_until(page, "app.viewer.model.joints.get('Swing').limits[1] === 60 && app.viewer.model.id === app.state.build.shown", 240)
+    checked(page, api)
+    settled(page, api)
+    page.locator("#gl").focus()
+    page.keyboard.press("Escape")
+    view, here = settled(page, api)["view"], page.evaluate("({ pose: app.view.pose, selection: app.view.selection })")
+    assert (view["pose"], view["selection"]) == ({}, []), f"after Escape: {view}"
+    assert here == {"pose": {}, "selection": []}, f"the page after Escape: {here}"
+
+
 def faults(page, api, load, folder, errors, each):
     for fault in each:
         page.set_viewport_size({"width": 850, "height": 1290})
@@ -1482,7 +1500,8 @@ def check(ready, model):
             "others": lambda: faults(page, api, load, model.parent, errors, (
                 live_after_an_older_build, section_of_another_model, said_for_a_build,
                 film_of_an_encoder_that_fails_or_stalls,
-                a_tab_shown_all_while_an_older_build_is_looked_at)),
+                a_tab_shown_all_while_an_older_build_is_looked_at,
+                escape_after_a_build_that_takes_a_part_and_lowers_a_limit)),
             "spaced": lambda: spaced(page, api, load, model),
         }.items():
             if name in (sys.argv[1:] or [name]):

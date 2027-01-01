@@ -191,6 +191,13 @@ function settle() {
     lit.before = { ...lit.before, selection: lit.before.selection.filter(kept), highlight: Object.fromEntries(Object.entries(lit.before.highlight).filter(([ref]) => kept(ref))) };
     lit.build = shown;
   }
+  // Nor what the model on screen no longer has or can do: a part that is gone, a joint position past a new limit.
+  if (app.viewer.model?.id === shown) {
+    const { byRef, joints } = app.viewer.model, parts = [...byRef.keys()];
+    const there = ref => { const { part } = splitRef(ref); return byRef.has(part) || parts.some(r => r.startsWith(`${part}/`)); };
+    const fits = ([name, value]) => { const j = joints.get(name); return !!j && !j.follows && (!j.limits || value >= j.limits[0] && value <= j.limits[1]); };
+    lit.before = { ...lit.before, selection: lit.before.selection.filter(there), pose: Object.fromEntries(Object.entries(lit.before.pose ?? {}).filter(fits)) };
+  }
   lit.ours = Object.keys(lit.set).filter(k => same(app.view[k], lit.set[k]));
 }
 
