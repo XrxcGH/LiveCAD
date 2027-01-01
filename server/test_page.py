@@ -854,6 +854,23 @@ def escape_after_a_build(page, api, load, folder, errors):
 FAULTS.append(escape_after_a_build)
 
 
+def colors_after_a_reload(page, api, load, folder, errors):
+    """A page that loads again while a finding is lit keeps its colors, and Show all takes them away."""
+    opened(page, api, load, folder, "reload.py", window_text())
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["highlight"], "no finding is lit"
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    wait_until(page, "!!app.viewer.model")
+    page.evaluate("app.contextMenu(null, 100, 100)")
+    page.get_by_role("menuitem", name="Show all").click()
+    view = settled(page, api)["view"]
+    assert (view["highlight"], view["ghost"]) == ({}, []), f"Show all leaves colors: {view}"
+
+
+FAULTS.append(colors_after_a_reload)
+
+
 def stressed(page, api, load, folder):
     """A strength finding keeps its picture through a build, with the arrow of a section in the middle of the part."""
     loaded = folder / "loaded.py"
