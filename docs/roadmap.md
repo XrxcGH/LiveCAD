@@ -13,7 +13,7 @@ The shared 3D window, with failed builds shown in place, compare, exact measurin
 ## 2. Whole machines
 
 - A project of many files. Each part is kept until its own source changes, so editing one plate does not rebuild the machine.
-- Joints with limits, gears, racks, belts, and screws, which you can move with a slider (built), and by dragging a part.
+- Joints with limits, gears, racks, belts, and screws, which you can move with a slider or by dragging a part (built).
 - Standard screws, nuts, washers, bearings, and inserts by size, with matching holes.
 - The steps inside a part, so you can watch a plate go from sketch to finished part.
 - Sliders for the named sizes of a script, and saved sets of values.

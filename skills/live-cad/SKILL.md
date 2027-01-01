@@ -153,7 +153,7 @@ hinge(gear, Axis((36, 0, 0), (0, 0, 1)), "Second Gear", follows=("Motor", -18 / 
 - Nest the tree as the machine moves: the forearm inside the upper arm, so that the shoulder carries the elbow. `on="Shoulder"` says it when the tree does not.
 - Build the model where every joint is at 0. The checks then move each joint through its limits, the others at 0, and name what collides and where.
 - Two joints that can collide with each other only in some poses need your own look: `pose({"Shoulder": 90, "Elbow": -120})` in `run`, then `measure`. Go through every pose the machine will really use.
-- `view(pose={...})` shows a pose to the person, who has a slider for each joint in the Motion panel.
+- `view(pose={...})` shows a pose to the person, who can also drag a part that a joint moves, or use its slider in the Motion panel.
 
 ## Run it by real physics
 

@@ -5,6 +5,7 @@ import { splitRef, partRefs } from './refs.js';
 import { markTree, revealSelection, setPanel } from './tree.js';
 import { noteDialog } from './tools.js';
 import { contextMenu, isLive } from './menus.js';
+import { movable } from './drag.js';
 
 const { view } = app;
 let frame = 0, timer = 0, cost = 0, at = null, last = null;
@@ -14,12 +15,17 @@ export function hover(point) {
   clearTimeout(timer);
   const run = () => {
     frame = 0;
-    let ref = null;
+    if (app.nav.busy()) return; // what was under the pointer may be in the hand by now
+    let found = [];
     if (at && !app.placing) {
       const start = performance.now();
-      ref = app.viewer.pick(...at, app.filter)[0]?.ref ?? null;
+      found = app.viewer.pick(...at, app.filter);
       cost = performance.now() - start;
     }
+    const ref = found[0]?.ref ?? null;
+    // A press takes the nearest face, also when an edge lights up. shortcut: no hand while only edges are picked,
+    // pick faces as well if that is ever missed.
+    $('stage').classList.toggle('movable', !!movable(found.find(f => splitRef(f.ref).kind !== 'edge')?.part.ref));
     if (ref === app.viewer.hover) return;
     app.viewer.setHover(ref);
     markTree();
@@ -42,10 +48,10 @@ export function click([x, y], add) {
   if (add) { last = null; return select(toggle(view.selection, top)); }
   // While measuring, a plain click pairs with the one before.
   if (dialogId() === 'measure') return select(view.selection.includes(top) ? toggle(view.selection, top) : [...view.selection.slice(-1), top]);
-  const same = last && last.cam === viewer.cam && Math.hypot(x - last.x, y - last.y) < 5;
+  const same = last && last.cam === viewer.cam && last.pose === view.pose && Math.hypot(x - last.x, y - last.y) < 5;
   // Clicks on one spot alternate: select, deselect, then the next thing behind.
   const count = same ? last.count + 1 : view.selection.length === 1 && view.selection[0] === top ? 1 : 0;
-  last = { x, y, cam: viewer.cam, count };
+  last = { x, y, cam: viewer.cam, pose: view.pose, count };
   select(count % 2 ? [] : [found[(count / 2) % found.length].ref]);
 }
 
@@ -72,7 +78,7 @@ export function setPlacing(on) {
   if (on && innerWidth < 700 && !($('dock').hidden && $('panel').hidden)) { app.openDock(null); setPanel(false); $('viewport').focus(); }
   if (on) { closeDialog(true); app.viewer.setHover(null); say('Click a face to pin a note for Claude. Esc cancels.', 60_000); }
   else say('', 0);
-  app.toolbarChanged();
+  app.refresh(); // the handles of the dialog that closed go with it
 }
 app.setPlacing = setPlacing;
 

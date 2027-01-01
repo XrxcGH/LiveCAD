@@ -2,6 +2,7 @@
 import base64
 import itertools
 import json
+import math
 import re
 import shutil
 import struct
@@ -27,6 +28,37 @@ plate.label = "plate"
 hinge(plate, Axis.X, "Swing", limits=(0, 90))
 show(Compound(label="machine", children=[Compound(label="Gearbox", children=pins), plate]))
 """
+# A plate on a hinge, a tip that slides on it, a wheel that follows it the other way round, a rotor without limits, and
+# a block whose hole is open at the front.
+HAND = """from build123d import *
+from motion import hinge, slide
+plate = Pos(0, 30, 0) * Box(30, 40, 5)
+plate.label = "plate"
+hinge(plate, Axis.X, "Swing", limits=(0, 90))
+tip = Pos(0, 60, 0) * Box(10, 10, 10)
+tip.label = "tip"
+slide(tip, Axis.Y, "Reach", limits=(0, 20), on="Swing")
+wheel = Pos(40, 10, 0) * Box(10, 30, 10)
+wheel.label = "wheel"
+hinge(wheel, Axis((40, 0, 0), (1, 0, 0)), "Wheel", follows=("Swing", -1))
+rotor = Pos(40, 45, 0) * Box(10, 30, 4)
+rotor.label = "rotor"
+hinge(rotor, Axis((40, 45, 0), (0, 0, 1)), "Spin")
+block = Pos(-50, 0, 0) * Box(30, 30, 20) - Pos(-50, -12, 0) * Cylinder(6, 40)
+block.label = "block"
+show(Compound(label="hand", children=[plate, tip, wheel, rotor, block]))
+"""
+# Where a point is in the window: of a part as it was built, or without a part, of the model as it is seen.
+WHERE = """([ref, point]) => {
+  const { viewer } = app, box = document.querySelector('#gl').getBoundingClientRect();
+  const { x, y } = viewer.project(point, viewer.model.byRef.get(ref));
+  return [box.x + x, box.y + y];
+}"""
+# As if a simulation had moved the whole machine.
+AWAY = """() => import('three').then(({ Matrix4 }) => {
+  app.viewer.placed = { pose: { Swing: 20 }, free: [], base: new Matrix4().makeTranslation(0, 12, 0) };
+  app.viewer.apply(app.view);
+})"""
 LOSE = """async () => {
   const lose = document.querySelector('#gl').getContext('webgl2').getExtension('WEBGL_lose_context');
   const wait = ms => new Promise(done => setTimeout(done, ms));
@@ -346,6 +378,211 @@ def fixed(page, api, load, picture, folder, errors):
     page.locator("#dockClose").click()
 
 
+def turned(point, degrees):
+    """A point after a turn about the X axis."""
+    (x, y, z), a = point, math.radians(degrees)
+    return [x, y * math.cos(a) - z * math.sin(a), y * math.sin(a) + z * math.cos(a)]
+
+
+def by_hand(page, api, load, folder, errors):
+    """A part that a joint moves follows the mouse, and so does the section."""
+    hand = folder / "hand.py"
+    hand.write_text(HAND, "utf-8")
+    assert api("open", {"path": str(hand), "wait": 240})["build"]["status"] == "ok"
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    plate, grip, cursor = "hand/plate", (0, 40, 2.5), "getComputedStyle(document.querySelector('#gl')).cursor"
+    arrow = "app.viewer.gizmo.getHelper().visible"
+
+    def view(**changes):
+        """The view once a change by Claude, if any, and what the page sends have arrived."""
+        if changes:
+            api("view", {**changes, "by": "claude"})
+        page.wait_for_timeout(700)
+        return api("state")["view"]
+
+    def where(ref, point):
+        return page.evaluate(WHERE, [ref, list(point)])
+
+    def press(start, *stops):
+        page.mouse.move(*start)
+        page.mouse.down()
+        for stop in stops:
+            page.mouse.move(*stop, steps=8)
+
+    def drag(start, *stops):
+        press(start, *stops)
+        page.mouse.up()
+        return view()
+
+    def until(text):
+        for _ in range(240):
+            if page.evaluate(text):
+                return
+            page.wait_for_timeout(500)
+        raise AssertionError(f"never: {text}")
+
+    for explode in 0, 0.5:
+        view(explode=explode, pose={})
+        shift = page.evaluate("app.viewer.model.byRef.get('hand/plate').offset.toArray()")
+        goal = where(None, [a + b for a, b in zip(turned(grip, 40), shift)])
+        pose = drag(where(plate, grip), goal)["pose"]
+        assert math.dist(where(plate, grip), goal) < 2, f"the plate is not under the mouse, exploded by {explode}: {pose}"
+        assert abs(pose["Swing"] - 40) < 1, pose
+
+    view(explode=0, selection=["hand/block"])
+    press(where(plate, grip), where(None, turned(grip, 60)), where(None, turned(grip, 110)))
+    page.evaluate("window.kept = app.view.pose")
+    page.mouse.move(*where(None, turned(grip, 150)), steps=8)
+    assert page.evaluate("window.kept === app.view.pose"), "a drag past the limit sets the limit at every step"
+    page.mouse.up()
+    far = view()
+    assert far["pose"] == {"Swing": 90}, f"a drag does not end at the limit: {far['pose']}"
+    page.mouse.move(*where(plate, grip))
+    view()
+    assert page.evaluate(cursor) == "grab", "no open hand over a part that moves"
+    press(where(plate, grip), where(None, turned(grip, 30)))
+    assert abs(page.evaluate("app.view.pose.Swing") - 30) < 1, "the joint does not come back from its limit"
+    assert page.evaluate(cursor) == "grabbing", "no closed hand during a drag"
+    page.keyboard.press("Escape")
+    page.mouse.move(*where(None, turned(grip, 60)))
+    page.mouse.up()
+    after = view()
+    assert after["pose"] == {"Swing": 90}, f"Escape does not put the joint back: {after['pose']}"
+    assert after["selection"] == ["hand/block"], "Escape during a drag clears the selection"
+    page.mouse.click(*where(plate, grip))
+    after = view()
+    assert after["selection"][0].startswith(plate) and after["pose"] == {"Swing": 90}, f"a click on the plate: {after}"
+
+    camera = page.evaluate("app.viewer.cam")
+    after = drag(where("hand/block", (-55, 5, 10)), where(None, (0, 0, 0)))
+    assert after["pose"] == {"Swing": 90}, "a part without a joint moves one"
+    assert page.evaluate("app.viewer.cam") == camera, "a drag on a part turns the view"
+    page.mouse.move(*where("hand/block", (-55, 5, 10)))
+    view()
+    assert page.evaluate(cursor) not in ("grab", "grabbing"), "a hand over a part that stays"
+
+    view(pose={})
+    x, y = where(plate, (0, 10, -2.5))
+    page.mouse.move(x, y + 3)
+    view()
+    assert "#edge" in (page.evaluate("app.viewer.hover") or ""), "no edge lights up just outside the plate"
+    assert page.evaluate(cursor) != "grab", "an open hand beside a part, where a drag turns the view"
+    spot = where("hand/tip", (3, 60, 5))
+    page.mouse.click(*spot)
+    covered = view()["selection"]
+    drag(spot, where(None, (3, 70, 5)))
+    page.mouse.click(*spot)
+    found = view()["selection"]
+    assert found and found != covered, f"a click where a part was before a drag: {found} after {covered}"
+    view(pose={})
+    page.evaluate(AWAY)
+    after = drag(where(plate, grip), where(None, (0, 0, 0)))
+    assert after["pose"] == {} and page.evaluate("!!app.viewer.placed"), "a drag ends a simulation that moved the machine"
+    page.evaluate("() => { app.viewer.placed = null; app.refresh(); }")
+
+    pose = drag(where("hand/wheel", (40, 20, 5)), where(None, turned((40, 20, 5), -25)))["pose"]
+    assert set(pose) == {"Swing"} and abs(pose["Swing"] - 25) < 1, f"a wheel that follows does not move its leader: {pose}"
+    swing = pose["Swing"]
+    pose = drag(where("hand/tip", (0, 60, 5)), where(None, turned((0, 70, 5), swing)))["pose"]
+    assert pose["Swing"] == swing and abs(pose["Reach"] - 10) < 1, f"a joint that is carried: {pose}"
+
+    # Claude builds again while the plate is in the hand.
+    press(where(plate, grip), where(None, turned(grip, 28)))
+    hand.write_text(HAND.replace("(0, 90)", "(0, 30)"), "utf-8")
+    until("app.viewer.model.joints.get('Swing').limits[1] === 30")
+    page.mouse.move(*where(None, turned(grip, 60)), steps=8)
+    page.mouse.up()
+    pose = view()["pose"]
+    assert pose["Swing"] == 30, f"the limit of a build during the drag does not hold: {pose}"
+    # Escape also works while the parts of the new build are still on their way.
+    waiting = []
+    page.route("**/api/model.json?*", lambda route: waiting.append(route))
+    press(where(plate, grip), where(None, turned(grip, 10)))
+    hand.write_text(HAND, "utf-8")
+    until("app.viewer.model.id !== app.state.build.shown")
+    page.keyboard.press("Escape")
+    page.mouse.up()
+    for route in waiting:
+        route.continue_()
+    page.unroute("**/api/model.json?*")
+    until("app.viewer.model.id === app.state.build.shown")
+    pose = view()["pose"]
+    assert pose["Swing"] == 30, f"Escape does not put the joint back during a build: {pose}"
+    assert not errors, errors
+
+    # Once round and a bit more: the panel goes on from there.
+    rim = [where(None, (40 - 13 * math.sin(a * math.pi / 4), 45 + 13 * math.cos(a * math.pi / 4), 2)) for a in range(10)]
+    spun = drag(*rim)["pose"]["Spin"]
+    assert abs(spun - 405) < 5, f"a rotor without limits does not go round with the mouse: {spun}"
+
+    page.mouse.click(*where("hand/block", (-55, 5, 10)), button="right")
+    page.get_by_role("menuitem", name="Move…").wait_for()
+    assert page.get_by_role("menuitem", name="Turn or slide…").count() == 0, "a part without a joint can be turned"
+    page.keyboard.press("Escape")
+    page.mouse.click(*where(plate, grip), button="right")
+    page.get_by_role("menuitem", name="Turn or slide…").click()
+    swing = page.get_by_role("group", name="Swing").get_by_role("slider")
+    swing.wait_for()
+    assert swing.evaluate("slider => slider === document.activeElement"), "the keyboard is not at the joint of the part"
+    spin = page.get_by_role("group", name="Spin")
+    spin.get_by_role("slider").focus()
+    page.keyboard.press("ArrowRight")
+    pose = view()["pose"]
+    assert abs(pose["Spin"] - spun - 3.6) < 0.01, f"an arrow key does not start where the rotor stands: {pose}"
+    spin.get_by_role("spinbutton").fill("500")
+    page.keyboard.press("Enter")
+    assert view()["pose"]["Spin"] == 500, "a number past half a turn is cut off"
+    assert abs(float(spin.get_by_role("slider").input_value()) - 140) < 0.01, "the slider is not where the rotor stands"
+    page.locator("#dockClose").click()
+
+    # The cut goes through what is selected first, and an arrow pulls it.
+    block, flat = page.evaluate("['block', 'plate'].map(name => app.viewer.model.byRef.get(`hand/${name}`).info.faces)")
+    hole = f"hand/block#face{[face['type'] for face in block].index('cylinder') + 1}"
+    depth = [face["center"][1] for face in flat]
+    front, back = (f"{plate}#face{depth.index(end(depth)) + 1}" for end in (min, max))
+    run_tool(page, "Section view")
+
+    def across(axis):
+        page.locator("#dialog").get_by_role("button", name=axis, exact=True).click()
+        return view()["section"]["offset"]
+
+    # A cut along an outer face would show nothing: that one goes through the middle of the part.
+    for selection, middle in ([hole], -12), ([front], 30), ([back], 30), (["hand/block", plate], 0), ([], 25):
+        view(selection=selection, pose={})
+        assert abs(across("Y") - middle) < 0.02, f"the cut is not through the middle of {selection or 'the model'}"
+    view(selection=[plate], pose={"Swing": 30})
+    middle = turned((0, 30, 0), 30)[2]
+    assert abs(across("Z") - middle) < 0.02, "the cut is not through the plate where it stands now"
+    reach = page.evaluate("app.viewer.cam.height") * 0.06  # from the cut to the middle of the arrow
+    x, y, z = page.evaluate("app.viewer.gizmo.object.position.toArray()")
+    offset = drag(where(None, (x, y, z + reach)), where(None, (x, y, z + reach + 5)))["section"]["offset"]
+    assert abs(offset - middle - 5) < 1, f"the arrow loses the cut of a machine in another pose: {offset}"
+    page.mouse.click(*where(None, (x, y, offset + reach)), button="right")
+    page.locator("#menu").wait_for(timeout=5000)  # the arrow takes only the left button
+    page.keyboard.press("Escape")
+    view(selection=[], pose={})
+    across("Y")
+    offset = drag(where(None, (-10, 25 + reach, 0)), where(None, (-10, 37 + reach, 0)))["section"]["offset"]
+    assert abs(offset - 37) < 1, f"the arrow does not pull the cut: {offset}"
+    offset = drag(where(None, (-10, offset + reach, 0)), where(None, (-10, offset + reach + 60, 0)))["section"]["offset"]
+    assert abs(offset - 65) < 0.01, f"the cut leaves the model: {offset}"
+    across("Y")
+    # Where the Move dialog has a handle for two axes.
+    page.mouse.click(*where(None, (3, 30, 2.5)))
+    assert view()["selection"][0].startswith(plate), "a click beside the arrow selects nothing"
+    page.keyboard.press("Escape")
+    assert view()["section"] is None and not page.evaluate(arrow), "the arrow outlives its dialog"
+    run_tool(page, "Section view")
+    assert page.evaluate(arrow), "no arrow while the Section dialog is open"
+    page.locator("#bMenu").click()
+    page.get_by_role("menuitem", name="Clear the history…").click()
+    page.get_by_role("button", name="Keep the history").wait_for()
+    assert not page.evaluate(arrow), "the arrow stays when another dialog takes the place of its own"
+    page.keyboard.press("Escape")
+    view(section=None)
+
+
 def check(ready, model):
     base = f"http://127.0.0.1:{ready['port']}/"
 
@@ -454,6 +691,7 @@ def check(ready, model):
         assert after == before, "a report changes the window"
 
         fixed(page, api, load, picture, model.parent, errors)
+        by_hand(page, api, load, model.parent, errors)
         assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
 
         spacing, faults = (HERE / "test_spacing.js").read_text("utf-8"), []

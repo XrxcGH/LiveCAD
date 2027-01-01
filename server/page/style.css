@@ -122,6 +122,8 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
 #viewport:focus-visible { outline: 0; }
 #viewport.tabbed:focus { outline: 2px solid var(--accent); outline-offset: -2px; }
 #gl { display: block; width: 100%; height: 100%; touch-action: none; }
+#stage.movable #gl { cursor: grab; }
+#stage.movable #gl:active { cursor: grabbing; }
 #stage.placing #gl { cursor: crosshair; }
 #stage.stale #viewport::after { content: ""; position: absolute; inset: 0; border: 2px solid var(--bad); pointer-events: none; }
 #pins { position: absolute; inset: 0; pointer-events: none; }

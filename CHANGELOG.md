@@ -6,6 +6,8 @@ What changed for you in each version.
 
 ### New
 
+- **Drag a part that moves.** A part on a hinge or a slide follows the mouse in the view, stops at its limits, and takes along what hangs on it. Escape puts it back. The right-click menu has "Turn or slide…" for the same by slider and number.
+- **Cut where you point.** The section goes through the face, edge, or part that is selected, and through the center of a hole. While the Section dialog is open, an arrow in the view pulls the cut.
 - **Loads from a simulation.** Claude can give a simulation a name, such as "Lift", and the strength study of a part then takes its loads from that run: what the joints on the part push and turn, and the weight and the speeding up of the part itself, all at the moment when they are largest. The Checks panel says when the run is out of date, such as after a part got heavier or a joint moved. The loads are in `NAME.loads.json` beside the model.
 
 ### Fixed
