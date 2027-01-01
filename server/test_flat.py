@@ -140,6 +140,18 @@ class Plates(Files):
         self.assertEqual(sorted(c.dxf.radius for c in msp.query('CIRCLE[layer=="CUT"]')), [1.5, 2.5])
         self.assertEqual(len(msp.query('CIRCLE[layer=="MARK"]')), 3)
 
+    def test_a_bore_in_three_steps(self):
+        plate = box(0, 60, 0, 60, 0, 12)
+        plate -= hole(30, 30, 10, -1, 13)
+        plate -= hole(30, 30, 30, 8, 13)  # 4 from the top
+        plate -= hole(30, 30, 20, 5, 13)  # 7 from the top
+        plate -= hole(30, 30, 16, -1, 2)  # 2 from the bottom
+        ops = sorted((o[4], round(o[2], 3), round(o[3], 3)) for o in second_operations(plate))
+        self.assertEqual(ops, [("bottom", 16, 2), ("top", 20, 7), ("top", 30, 4)])
+        groove = box(0, 60, 0, 60, 0, 12) - hole(30, 30, 10, -1, 13) - hole(30, 30, 20, 9, 13) - hole(30, 30, 24, 6, 9)
+        with self.assertRaisesRegex(ValueError, "pocket"):
+            flat_of(groove)
+
     def test_refusals(self):
         for shape, words in ((box(0, 50, 0, 40, 0, 10) - box(10, 20, 10, 20, 5, 11), "pocket"),
                              (box(0, 50, 0, 40, 0, 5) + box(10, 20, 10, 20, 5, 9), "flat profile"),

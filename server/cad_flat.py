@@ -154,12 +154,23 @@ def _across(solid, up):
         open_ = reach > t - 1e-3
         if open_:
             through.append((x, y, bore))
-        for r, z0, z1, cone in found:
+        # a bore may step down more than once: each narrower step belongs to the face that the wider one before it is on
+        sides = {}
+        for side in ("top", "bottom"):
+            edge, last = t if side == "top" else 0, math.inf
+            for step in sorted(found, key=lambda s: -s[2] if side == "top" else s[1]):
+                meets = abs((step[2] if side == "top" else step[1]) - edge) < 1e-3
+                if meets and bore < step[0] < last:
+                    sides.setdefault(step, side)
+                    edge, last = step[1] if side == "top" else step[2], step[0]
+        for step in found:
+            r, z0, z1, cone = step
             top, bottom = z1 > t - 1e-3, z0 < 1e-3
             if not open_ and r == bore and not cone:
                 top = any(s[2] > t - 1e-3 for s in found)
                 kind, depth = "blind hole", t - z0 if top else z1
-            elif r > bore and (top or bottom):
+            elif r > bore and (top or bottom or step in sides):
+                top = top or sides.get(step) == "top"
                 kind, depth = "countersink" if cone else "counterbore", t - z0 if top else z1
             elif r == bore or (cone and not open_):
                 continue  # the bore itself, or a drill point
