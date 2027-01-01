@@ -704,7 +704,7 @@ def parts_section(data, width):
 def checks_section(data, width):
     checks = data.get("checks")
     if not checks:
-        return [P("No checks were recorded.")]
+        return [P("The checks were still running when this report was made." if data.get("checking") else "No checks were recorded.")]
     out = []
     build, took = checks.get("build"), checks.get("seconds")
     out.append(P(f"Checks ran on build {said(build)} and took {duration(took)}."))

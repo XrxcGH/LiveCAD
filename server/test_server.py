@@ -1774,6 +1774,20 @@ class Units(unittest.TestCase):
             waiting.join(10)
         self.assertEqual((len(answers), given["checks"]["seconds"]), (1, 7))
 
+    def test_no_report_of_an_older_version(self):
+        _, laid_out = self.reporting(str(self.folder / "a.py"))
+        self.app.build["status"] = "error"  # the last save does not build, and the build before it is still shown
+        with laid_out:
+            self.assertRaisesRegex(Exception, "does not build now", self.app.report, str(self.folder / "a.pdf"), {}, "claude")
+
+    def test_names_that_a_script_does_not_see(self):
+        from pool import SECRET
+        hidden = ("GITHUB_TOKEN AWS_SECRET_ACCESS_KEY ANTHROPIC_API_KEY OPENAI_KEYS PGPASSWORD DB_PASS MYSQL_PWD SSHPASS "
+                  "GPG_PASSPHRASE PRIVATEKEY GITHUB_PAT GOOGLE_APPLICATION_CREDENTIALS live_cad_token").split()
+        seen = ("PATH PATHEXT PWD OLDPWD HOME TEMP UV_INDEX_INTERNAL_PASSWORD UV_KEYRING_PROVIDER GIT_CONFIG_COUNT "
+                "GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 KEYBOARD_LAYOUT PYTHONPATH").split()
+        self.assertEqual([name for name in hidden + seen if SECRET.match(name)], hidden)
+
     def test_report_gathers_one_build_and_every_export(self):
         app, path = self.app, str(self.folder / "a.py")
         given, laid_out = self.reporting(path)

@@ -265,6 +265,8 @@ class Report(unittest.TestCase):
         reader, text = self.make({})
         self.assertIn("Not recorded", text)
         self.assertIn("No checks were recorded.", text)
+        _, text = self.make({"checking": True}, "checking")
+        self.assertIn("The checks were still running when this report was made.", text)
         _, text = self.make({"checks": {"fits": 0}}, "none")
         self.assertIn("No part was studied for strength.", text)
 

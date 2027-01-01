@@ -57,7 +57,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   const said = new Set()
   on('fs.exists', (_: unknown, e: any) => ({ value: !missing || !e.path.endsWith(missing) }))
-  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: saved.at, isLink: false } }))
+  on('fs.stat', () => (saved.at ? { value: { kind: 'file', size: 1, mtimeMs: saved.at, isLink: false } } : { deny: 'no such file' }) as any)
   on('process.open', (_: unknown, e: any) => {
     started.push(e)
     if (!isRunning) throw new Error('not found')
@@ -271,6 +271,15 @@ test('a shell command that only reads a file says nothing of a build that ends m
   const sent = await begin($, on, { state, ran: () => { state.build = { ...state.build, id: 2 }; state.rev++ } })
   await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
   expect((await $.tool.call({ tool: 'Bash', command: 'grep WIDTH bracket.py' } as any)).context).toBeUndefined()
+  expect(sent.filter(one => one.path === 'state?wait=20')).toHaveLength(0)
+})
+
+test('a shell command that takes a file away says nothing of the build before it', async ($, on) => {
+  const saved = { at: 1 }
+  const sent = await begin($, on, { state: OK, saved, ran: () => { saved.at = 0 } })
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+  const answer = await $.tool.call({ tool: 'Bash', command: 'mv bracket.py frame.py' } as any)
+  expect([answer.result, answer.context]).toEqual(['ran', undefined])
   expect(sent.filter(one => one.path === 'state?wait=20')).toHaveLength(0)
 })
 

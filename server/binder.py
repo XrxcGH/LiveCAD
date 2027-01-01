@@ -291,7 +291,7 @@ class Binder:
         with self.cond:
             need(self.build["shown"] is not None, "nothing is built yet")
             need(self.done >= self.wanted, "the model is still building: ask for the report again")
-            need(self.current_build(self.build["shown"]), "the model does not build now: fix it, then make the report")
+            need(self.build["status"] == "ok", "the model does not build now: fix it, then make the report")
             label = next(iter(self.parts)).split("/")[0]
             code, title = parted(label)
             make, buy, wires, assemblies = self.parts_list()
@@ -299,7 +299,7 @@ class Binder:
             facts = {"utc_offset": time.localtime().tm_gmtoff // 60, "title": title, "number": code, "file": os.path.basename(self.shown_path), "date": time.strftime("%Y-%m-%d"),
                      "build": self.build["shown"], "make": make, "buy": buy, "order": listed(self.parts.values(), self.supplies()),
                      "wires": wires, "assemblies": assemblies,
-                     "checks": self.checked(), "method": METHOD,
+                     "checks": self.checked(), "checking": bool(self.checks and self.checks["running"]), "method": METHOD,
                      "summary_of_model": {"parts": len(self.parts), "different": len(make) + len(buy), "mass": self.weighed["total"],
                                           "size": [b - a for a, b in zip(low, high)], "missing_mass": len(self.weighed["missing"])},
                      "builds": [{"id": e["id"], "time": e["time"], "seconds": e["seconds"], "parts": e["summary"]["parts"],

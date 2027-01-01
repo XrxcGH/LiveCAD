@@ -618,7 +618,7 @@ export const register: Register = on => {
   // Another build may end meanwhile, and a busy model keeps its id for a new save.
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
     const command = e.command.toLowerCase().replace(/\\(?= )/g, '') // my\ part.py
-    const times = async (files: string[]) => String(await Promise.all(files.map(file => $.fs.stat(file).then(one => one.mtimeMs, () => 0))))
+    const times = (files: string[]) => Promise.all(files.map(file => $.fs.stat(file).then(one => one.mtimeMs, () => 0))) // 0: missing
     const named = e.run_in_background ? [] : Object.entries(await read($, models)).flatMap(([key, { state }]) =>
       running.has(key) && state?.model?.files.some(file => command.includes(file.split(/[\\/]/).at(-1)!.toLowerCase()))
         ? [{ key, files: state.model.files }] : [])
@@ -627,8 +627,9 @@ export const register: Register = on => {
     const ran = await next(e)
     if (ran.deny !== undefined || (ran.result as { backgroundTaskId?: string } | undefined)?.backgroundTaskId) return ran
     const built = await Promise.all(named.map(async ({ key, files }, i) => {
-      // Asked again after the command: one that ended the server must not start it.
-      if (!running.has(key) || (await times(files)) === before[i]) return null
+      const after = await times(files)
+      // A file that is gone builds nothing. Asked again after the command: one that ended the server must not start it.
+      if (!running.has(key) || !after.some((time, j) => time && time !== before[i]![j])) return null
       const state = await call($, key, 'state?wait=20').catch(() => null)
       return state && { key, text: describe(await keep($, key, state)) }
     }))
