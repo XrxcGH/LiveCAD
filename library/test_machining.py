@@ -1,4 +1,6 @@
 """python library/test_machining.py"""
+import contextlib
+import io
 import math
 import unittest
 import warnings
@@ -102,6 +104,11 @@ class Machining(unittest.TestCase):
         self.assertEqual(screw_length("M5", 9, 7.5), 20)
         self.assertEqual(screw_length("M5-0.8", 30, 7.5), 40)
         self.assertAlmostEqual(screw_length("1/4-20", 9, 9.5), 19.05)
+        # a sheet under two pitches: the thread starts there, and all of it past the sheet counts
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertAlmostEqual(screw_length("1/4-20", 1.5875, 9.525), 19.05)
+        self.assertIn("goes 17.46 mm past the grip: give the hole that depth", said.getvalue())
         self.assertEqual(screw_length("M5", 5, 7.5, "iso10642"), 16)
         self.assertEqual(screw_length("M10", 3, 5), 16)  # the shortest M10 that is listed
         self.raises("No standard M3", screw_length, "M3", 45, 4.5)  # M3 ends at 30

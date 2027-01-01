@@ -187,8 +187,13 @@ def screw_length(size, grip, hold, kind=None):
         if size.startswith("M") and made.nominal_lengths and length not in made.nominal_lengths:
             continue
         start = made.length_offset() + made.grip_length + made.thread_offset  # where the thread starts
-        have = min(start + made.thread_length, grip + hold) - max(start, grip)
+        # no screw has thread in the two pitches under its head, and a thinner grip than that is no plain shank
+        if start > max(grip, 2 * made.thread_pitch) + 1e-3:
+            continue
+        have = start + made.thread_length - max(start, grip)  # all of it past the grip: the screw goes that deep
         if have >= hold - 1e-6:
+            if length - grip > hold + 1e-6:
+                print(f"screw_length: {size} x {length:g} goes {length - grip:.4g} mm past the grip: give the hole that depth.")
             return length
         longest = max(longest, have)
     raise ValueError(f"No standard {size} screw of the type {kind} has {hold:g} mm of thread past {grip:g} mm"

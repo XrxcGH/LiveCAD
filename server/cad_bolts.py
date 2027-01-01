@@ -274,7 +274,8 @@ def judge(build, ref, beside, told, materials, whole):
     jams = {}
     for (other, what), spans in holders.items():
         into = max(min(low for low, _ in spans), 0)
-        if start - into > pitch + PLAY:
+        # a screw threaded to its head still has two pitches without thread there
+        if start > 2 * pitch + PLAY and start - into > pitch + PLAY:
             jams[other, what] = into
             findings["short", other] = (
                 f"The plain shank reaches {number(start - into)} mm into the "

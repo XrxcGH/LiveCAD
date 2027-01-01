@@ -245,6 +245,11 @@ class NotFound(Case):
         self.clean(shapes)  # 10 mm of 9.525
 
 
+    def test_an_inch_screw_through_a_thin_sheet(self):
+        """Its thread starts two pitches under the head, deeper than the sheet is thick."""
+        screw = cap(1.2, 19.05, size="1/4-20", fastener_type="asme_b18.3")
+        self.clean({"sheet": plate(0, 1.2, [(6.8, 0, 0)]), "base": of(plate(-24, 0) - tapped("1/4-20", 18, blind=False)), "screw": screw})
+
     def test_a_screw_within_a_bought_unit(self):
         motor = of(b.Compound(label="motor", children=[of(plate(0, 6, [(5.5, 0, 0)]), label="case"),
                                                        of(cap(6, 16), None, "screw")]), None, process="bought")
