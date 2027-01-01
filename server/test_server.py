@@ -917,6 +917,15 @@ result = Box(1, 1, 1)
         self.assertEqual(sorted(found), [("box", "added"), ("gone", "removed")])
         self.assertAlmostEqual(found["box", "added"], 200, places=6)
 
+        # More copies before the first ones in the script: those keep their place, and only the new ones are new.
+        pins = "from build123d import *\npin = lambda x: Pos(x) * Cylinder(1, 5)\nshow({}, names=['pin'] * {})\n"
+        state = self.open("copies.py", pins.format("pin(0), pin(9)", 2))
+        for order, count, added, changed in ("pin(20), pin(0), pin(9)", 3, ["pin"], []), ("pin(21), pin(0), pin(9)", 3, [], ["pin"]):
+            self.write("copies.py", pins.format(order, count))
+            state = self.after(state["build"]["id"])
+            change = state["build"]["change"]
+            self.assertEqual((change["added"], change["changed"], change["removed"]), (added, changed, []))
+
     def test_6d_code_and_warm_rebuild(self):
         self.write("sizes.py", "SIDE = 10\n")
         script = ("from build123d import *\nfrom sizes import SIDE\nassert 'leak' not in globals()\n"

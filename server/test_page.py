@@ -208,6 +208,13 @@ STAGES = """async () => {
   const at = (s, still) => { const [i] = stageAt(tracks, s, still); return [i.mesh, !!i.flat, i.matrix.elements[10]]; };
   return { states: [0.3, 0.95, 1.3, 2, 9].map(s => at(s)), length: lengthOf(tracks), still: at(1.3, true) };
 }"""
+# What is new between two builds when copies of a part change their names: each part is written as name@place.
+CHANGES = """import('/static/timeline.js').then(({ changes }) => {
+  const build = text => ({ parts: text.split(' ').map(p => p.split('@')).map(([ref, x]) => ({ ref, mesh: { hash: 'm' }, base: { elements: [+x] } })) });
+  return [['a@1', 'a@2 a~2@1'], ['a@1', 'a@2'], ['a@1 a~2@2', 'a@2'], ['a@1', 'b@1'], ['a@1 a~2@2', 'a@3 a~2@4 a~3@1 a~4@2']]
+    .map(([from, to]) => { const c = changes(build(from), build(to));
+      return [c.added.join(), c.changed.join(), c.removed.map(p => p.ref).join()].join(' | '); });
+})"""
 BEGINNING = "import('/static/timeline.js').then(m => m.beginning([{ path: 'a' }, { path: 'b' }, { path: 'b' }]))"
 # A model that grows by one box a second, twice in quick succession: how unevenly the camera moves from
 # frame to frame, as a share of its distance, how far it goes in all, how much of the frame the model (or
@@ -2165,6 +2172,7 @@ def basics(page, api, load, picture, model):
     assert answer["done"] == 1 and not answer["error"], answer
     drawn = page.evaluate("[...window.drawn]")
     assert "Post Bracket" in drawn and "BRK-000" in drawn, f"the film does not name the model: {drawn}"
+    assert page.evaluate(CHANGES) == ["a |  | ", " | a | ", " |  | a", " |  | ", "a,a~2 |  | "], page.evaluate(CHANGES)
     assert page.evaluate(BEGINNING) == 1, "a film starts with another model"
     cameras = {how: page.evaluate(CAMERA, how) for how in ("orbit", "follow", "grow", "still")}
     for how, camera in cameras.items():

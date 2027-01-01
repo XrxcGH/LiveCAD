@@ -13,8 +13,9 @@ const ALONE = new Set(); // while steps play, no part of the model shows
 // The new and changed parts of a build that have steps, in the order of the script, a turn for each made shape.
 async function turnsOf(before, now) {
   const diff = before ? changes(before, now) : { added: now.parts.map(p => p.ref), changed: [] };
+  const old = new Map(diff.changed.map(ref => [ref, before.byRef.get(ref)]));
   // a part that only moved needs no making
-  const same = p => before?.byRef.get(p.ref) && sameShape(before.byRef.get(p.ref).mesh, p.mesh);
+  const same = p => old.has(p.ref) && sameShape(old.get(p.ref).mesh, p.mesh);
   const fresh = [...diff.added, ...diff.changed].map(ref => now.byRef.get(ref)).filter(p => made(p) && !same(p));
   if (!fresh.length) return [];
   const steps = await (await api(`steps?b=${now.id}`)).json();
@@ -22,14 +23,17 @@ async function turnsOf(before, now) {
   for (const part of fresh) {
     if (!turns.has(part.mesh.hash)) {
       const [track] = await tracksOf([part], steps);
-      turns.set(part.mesh.hash, { states: track && statesSince(track.states, part, before?.byRef.get(part.ref)), box: track?.box, parts: [], old: [] });
+      turns.set(part.mesh.hash, { states: track && statesSince(track.states, part, old.get(part.ref)), box: track?.box, parts: [], old: [] });
     }
-    const turn = turns.get(part.mesh.hash), was = before?.byRef.get(part.ref);
+    const turn = turns.get(part.mesh.hash), was = old.get(part.ref);
     turn.parts.push(part);
     if (was) turn.old.push(was);
   }
   return [...turns.values()].filter(t => t.states?.length > 1);
 }
+
+// What a part that leaves is called meanwhile: one that stays may have its name by now.
+const gone = (now, part) => now.byRef.has(part.ref) ? `-${part.ref}` : part.ref;
 
 // ahead: how many seconds before a build shows its parts are needed, for a camera that makes room for them.
 // making: parts are made from their steps as their build comes, where the steps are there.
@@ -90,7 +94,7 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
         const k = Math.min(1, Math.max(0, (age - 0.6 * long * wave) / long));
         if (k === 1 && !leaving) continue;
         const offset = new THREE.Vector3(...offsetAt(fit, part.ref, leaving ? k * k : (1 - k) ** 3));
-        effects.set(part.ref, { offset, opacity: leaving ? 1 - k : Math.min(1, k * (way?.legs.length ? 3 : 1)), hidden: leaving ? k === 1 : k === 0 });
+        effects.set(leaving ? gone(now, part) : part.ref, { offset, opacity: leaving ? 1 - k : Math.min(1, k * (way?.legs.length ? 3 : 1)), hidden: leaving ? k === 1 : k === 0 });
       }
     };
     move(moving.get(now).added, false, into);
@@ -121,7 +125,8 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
     const next = (timeline.starts[i + 1] ?? timeline.seconds) - timeline.starts[i];
     const diff = i ? changes(before, now) : { added: now.parts.map(p => p.ref), changed: [], removed: [] };
     const effects = motion(now, before, diff, age, next);
-    const leaving = diff.removed.filter(p => effects.get(p.ref)?.hidden === false);
+    const leaving = diff.removed.filter(p => effects.get(gone(now, p))?.hidden === false)
+      .map(p => now.byRef.has(p.ref) ? Object.create(p, { ref: { value: gone(now, p) } }) : p);
     const parts = leaving.length ? [...now.parts, ...leaving] : now.parts;
 
     const key = `${timeline.builds[i].id} ${parts.length}`;

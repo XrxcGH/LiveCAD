@@ -94,9 +94,12 @@ def facts(part, mesh):
     return [mesh["volume"], mesh["area"], *part["center"], *part["bbox"][0], *part["bbox"][1]]
 
 
+UNMOVED = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+
+
 def placed(part, mesh, table="faces"):
     """The faces or edges where they are, in an order that does not depend on how the shape was made."""
-    m = part["matrix"] or [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    m = part["matrix"] or UNMOVED
 
     def turn(v, move):
         return [m[row] * v[0] + m[row + 4] * v[1] + m[row + 8] * v[2] + move * m[row + 12] for row in range(3)]
@@ -107,7 +110,8 @@ def placed(part, mesh, table="faces"):
 
 
 def compare(old, new, mesh):
-    """added / removed / changed refs between two builds' parts."""
+    """added / removed / changed refs between two builds' parts. The same shape at the same place under another name, as
+    when more copies of it come before it in the script, is none of them."""
     def near(x, y):
         return abs(x - y) <= 1e-6 * max(1.0, abs(x), abs(y))
 
@@ -127,8 +131,18 @@ def compare(old, new, mesh):
                 return True
         return False
 
-    return {"added": [r for r in new if r not in old], "removed": [r for r in old if r not in new],
-            "changed": [r for r in new if r in old and differs(old[r], new[r])]}
+    def spot(part):
+        return part["mesh"], *(round(v, 5) + 0.0 for v in part["matrix"] or UNMOVED)
+
+    moved = {r for r in {**old, **new} if not (r in old and r in new and spot(old[r]) == spot(new[r]))}
+    there = {}
+    for r in old:
+        if r in moved:
+            there.setdefault(spot(old[r]), []).append(r)
+    was = {r: there[spot(new[r])].pop() for r in new if r in moved and there.get(spot(new[r]))}
+    before, now = old.keys() - set(was.values()), new.keys() - was.keys()
+    return {"added": [r for r in new if r in now and r not in before], "removed": [r for r in old if r in before and r not in now],
+            "changed": [r for r in new if r in now and r in before and differs(old[r], new[r])]}
 
 
 def size(folder, counted=None):
