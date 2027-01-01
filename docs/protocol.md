@@ -16,7 +16,7 @@ Units are millimeters, degrees, mm³, and mm². Z is up.
 
 The server listens on `127.0.0.1` only, on `--port` or a free port; when the port given stays taken for 5 s, it takes a free one and makes a new random token, because an open page would still send the old one to the old port. It prints one JSON line on stdout when it is ready: `{"url": "http://127.0.0.1:PORT/?t=TOKEN", "port": PORT, "token": "TOKEN"}`.
 
-- The token comes from the environment variable `LIVE_CAD_TOKEN`, or is random. It is not taken from the command line, which other users of the machine can read.
+- The token comes from the environment variable `LIVE_CAD_TOKEN`, or is random. It is not taken from the command line, which other users of the machine can read. Model scripts get neither it nor any other variable whose name looks like a key, token, or password, except those of `uv`.
 - Every `/api/` request needs it, as an `X-Token` header or a `t` query value. Otherwise: 403.
 - A request whose `Host` is not `127.0.0.1:PORT` or `localhost:PORT` gets 403.
 - `/` and `/static/` need no token. They hold no private data.

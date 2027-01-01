@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -16,6 +17,8 @@ from checks import Bad, need
 HERE = Path(__file__).resolve().parent
 IDLE = 2  # warm workers kept
 MEMORY_LIMIT = 1e9 * float(os.environ.get("LIVE_CAD_MEMORY") or 4)  # of a worker at its job; a file can ask for any amount
+# A model script needs no access keys. uv keeps its own, for a private package index.
+SECRET = re.compile(r"(?!UV_).*(TOKEN|SECRET|PASSW|CREDENTIAL|(^|_)(API)?KEYS?(_|$))", re.I)
 LARGE, LOW = 1e9, 5e8  # a worker over LARGE is stopped when less than LOW is left for everything on the computer
 
 
@@ -36,7 +39,7 @@ class Worker:
         self.process = None
         uv = os.environ.get("UV") or shutil.which("uv") or "uv"
         # Without compiled bytecode every worker would take most of a minute to import the CAD kernel.
-        env = {**os.environ, "PYTHONUTF8": "1", "UV_COMPILE_BYTECODE": "1",
+        env = {**{k: v for k, v in os.environ.items() if not SECRET.match(k)}, "PYTHONUTF8": "1", "UV_COMPILE_BYTECODE": "1",
                "LIVE_CAD_KEEP": str(data / "kept")}  # for keep.py and strength.py in library/
         env.pop("PYTHONDONTWRITEBYTECODE", None)
         try:

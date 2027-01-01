@@ -148,7 +148,7 @@ class Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.folder = Path(tempfile.mkdtemp(prefix="cad-test-"))
-        cls.server = Server(env={**os.environ, "LIVE_CAD_TOKEN": "from-the-environment"})
+        cls.server = Server(env={**os.environ, "LIVE_CAD_TOKEN": "from-the-environment", "SOME_API_KEY": "secret"})
 
     @classmethod
     def tearDownClass(cls):
@@ -965,12 +965,13 @@ result = Box(1, 1, 1)
         print(f"\n  save to ok with a warm worker: {', '.join(f'{t:.2f} s' for t in times)}", file=sys.stderr)
 
         # rebuild runs in a process that has had no job; other builds reuse a warm one
-        self.write("pid.py", "import os\nfrom build123d import *\nprint(os.getpid(), os.environ.get('LIVE_CAD_TOKEN'))\n"
+        self.write("pid.py", "import os\nfrom build123d import *\n"
+                             "print(os.getpid(), os.environ.get('LIVE_CAD_TOKEN'), os.environ.get('SOME_API_KEY'))\n"
                              "result = Box(1, 1, 1)\n")
         first = self.open("pid.py")["build"]["log"]
         again = self.server.ok("/api/rebuild", {"wait": 600})["build"]["log"]
         self.assertNotEqual(first, again)
-        self.assertEqual(again.split()[1], "None")  # no script inherits the server's token
+        self.assertEqual(again.split()[1:3], ["None", "None"])  # no script inherits the server's token or an access key
 
         self.assertEqual(self.server.request("/api/notes", {"text": "x", "by": "a b"})[0], 400)
 

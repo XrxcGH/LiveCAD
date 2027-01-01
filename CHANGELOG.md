@@ -18,6 +18,7 @@ What changed for you in each version.
 - `report` waits for a film that is still being made, and says when it failed or is not done.
 - A shell command that names a watched file and saves it answers with the build, as an edit does.
 - A PDF export lists the titles of its sheets.
+- A model script no longer sees environment variables of your session that are named like keys, tokens, or passwords.
 - Claude knows how to estimate how warm a part gets, and what to ask of a part that is shaken.
 - Claude keeps labels, materials, and studies outside `@kept` functions, so that changing one builds no shape again.
 
