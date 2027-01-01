@@ -13,6 +13,7 @@ What changed for you in each version.
 ### Fixed
 
 - Claude was told to use the forces in a joint for the parts on both sides of it. They are right for the part that the joint moves. The part that holds the joint gets the opposite, turned with the joint. When a strength study in your model has loads that were copied from a simulation, ask Claude to take them from a run with a name instead.
+- Playing back earlier builds while a finding of the checks is lit no longer leaves its colors on the model.
 
 ## 0.5.0
 

@@ -12,7 +12,7 @@ import { buildTree, updateTree, initTree } from './tree.js';
 import { drawDatums } from './datum.js';
 import { buildTabs, updateTabs, initTabs } from './tabs.js';
 import { badge, initDock, showButton, updateDock } from './dock.js';
-import { badge as problems } from './checksui.js';
+import { badge as problems, unlight } from './checksui.js';
 import { showStress, clearStress } from './stress.js';
 import { initPlayback, historyChanged, forgetHistory, heldBuilds } from './playback.js';
 import { filmForClaude } from './filmui.js';
@@ -288,6 +288,7 @@ function loadDiff() {
 
 // Playback: an old build on screen, and back. playback.js drives the drawing.
 app.enterPast = () => {
+  unlight();
   closeDialog(true);
   readout.clearMeasure();
   view.compare = 0;

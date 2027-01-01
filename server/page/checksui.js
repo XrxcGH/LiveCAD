@@ -143,6 +143,9 @@ function release() {
   app.go(before.camera, null);
 }
 
+// Before playback, which shows other builds and sends nothing: later the colors would have no finding.
+export function unlight() { if (lit) release(); }
+
 // What the view shows for it. A ref may name a group: it stands for its parts.
 function lights(entry, hidden) {
   const all = app.viewer.model?.parts.map(p => p.ref) ?? [];

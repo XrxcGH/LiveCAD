@@ -342,6 +342,12 @@ def fixed(page, api, load, picture, folder, errors):
     run_tool(page, "Checks panel")
     page.locator(".check-row.entry", has_text="pin").first.click()
     assert len(settle()["view"]["ghost"]) == 2, "the other parts are not see-through"
+    page.locator("#bPlay").click()
+    page.locator("#bLive").click()
+    view = settle()["view"]
+    assert (view["highlight"], view["ghost"]) == ({}, []), "playback leaves the colors of a finding behind"
+    page.locator(".check-row.entry", has_text="pin").first.click()
+    assert len(settle()["view"]["ghost"]) == 2, "a finding does not light up after playback"
     sound = MACHINE.replace("(0, 20)", "(0, 10)").replace("[Compound(label=\"Gearbox\", children=pins), plate]",
                                                           "[Compound(label=\"Gearbox\", children=pins)]")
     machine.write_text(sound, "utf-8")
