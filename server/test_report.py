@@ -87,7 +87,7 @@ def example(folder):
         "summary_of_model": {"parts": 95, "different": 31, "mass": 5120.2, "size": [200, 120, 90], "missing_mass": 1},
         "checks": {"build": 12, "seconds": 8.1, "error": None,
                    "overlaps": [{"a": "GBX-101", "b": "GBX-102", "count": 1, "volume": 4.2, "depth": 0.3}],
-                   "loose": [["GBX-103 Washer"]],
+                   "loose": [["GBX-103 Washer"]], "unclosed": ["GBX-104 Skin"],
                    "making": [{"name": "GBX-101 Front Plate", "quantity": 2, "process": "Laser cut",
                                "findings": ["A hole is 2.5 mm from the edge."]}], "fits": 14,
                    "strength": [{"name": "GBX-101, motor torque", "ok": True, "safety": 2.4, "needs": 2, "stress": 61.0,
@@ -243,7 +243,8 @@ class Report(unittest.TestCase):
                        "4 min", "1 h 13 min", "10 min", "12,040", "45,120", "1,203,400", "88,000", "3,900", "1,348,560",
                        "81,000", "412,000", "23,000", "7.5 points", "37.5 %", "7.5 %", "1.2 points", "6 %",
                        "0.6 %", "3.2", "120.0", "5,120.2", "8.4", "2026-12-31", "74.4", "56",
-                       "6000 Ball Bearing, 4 of these", "Time (UTC-8)", "2026-12-31 05:00 UTC-8", "5.2", "210.0", "at least 120"]:
+                       "6000 Ball Bearing, 4 of these", "Time (UTC-8)", "2026-12-31 05:00 UTC-8", "5.2", "210.0", "at least 120",
+                       "Not closed solids, so overlaps with them can be missed, as built or in motion: GBX-104 Skin."]:
             self.assertIn(number, flat)
         self.assertEqual(flat.count("Picture missing or damaged"), 2)
         for absent in ["~2", "cost", "Cost", "Requirements not checked: 0"]:

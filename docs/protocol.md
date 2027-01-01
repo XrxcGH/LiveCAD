@@ -170,7 +170,7 @@ After the other checks, each joint goes through its limits while the others stay
 
 A script gives a part or a labeled Compound a mass limit in kg, `elevator.max_mass = 8.6`; everything in it counts, a bought unit whole. It goes on last: a boolean makes a new shape without it. A limit that is not a finite number above 0 fails the build. `model.json` lists them as `"limits": [ { "ref": "crane/elevator", "max": 8600 } ]`, `max` in grams, and each part that counts has `"limits": [0]`, indexes into that list; a part in none has no such key, and a build of an older version has no list.
 
-The state's `mass.limits` has each with its `mass` in grams, weighed with the materials and densities that the window has, and `missing`, the number of its parts without a mass: for want of a density, which `mass.missing` names, or of a volume, as an open surface, which `mass.surfaces` names. A drawn line or point weighs nothing and does not count. A limit is over when `mass` is above `max` (both are rounded to a microgram). One that is not over while parts are missing is not known to be kept: checks with no finding then read "Passed, 1 limit not checked", and not in green. Each one over counts as a thing to look at, as a finding of a check does.
+The state's `mass.limits` has each with its `mass` in grams, weighed with the materials and densities that the window has, and `missing`, the number of its parts without a mass: for want of a density, which `mass.missing` names, or of a volume, as an open surface, which `mass.surfaces` names. A drawn line or point weighs nothing and does not count. A limit is over when `mass` is above `max` (both are rounded to a microgram). One that is not over while parts are missing is not known to be kept: checks with no finding then read "Passed, 1 limit not checked", and not in green, as with `unclosed` of the checks. Each one over counts as a thing to look at, as a finding of a check does.
 
 ### Checks
 
@@ -185,6 +185,9 @@ After every build the server checks it in the background, in slices of about 3 s
                                            // of at most 0.1% of the diameter plus 0.03 mm, or wires in one bundle
   "motion": [ { "joint": "Shoulder", "kind": "hinge", "a": ref, "b": ref, "from": 62, "to": 80, "worst": 80, "volume": 410 } ],
   "loose": [[ref, ref]],           // parts, or groups of parts, that touch nothing else
+  "unclosed": [ref],               // no closed solids, so overlaps with them can be missed: each open surface, and a part that
+                                   // is a solid with one, or whose mesh has a gap, where it was not checked: in motion, or
+                                   // as built when the exact check failed
   "making": [ { "refs": [ref], "process": "laser", "name": "Laser cut",
                 "findings": [ { "rule": "hole-size", "text": "...", "faces": [3, 5] } ] } ],   // only parts with findings
   "strength": [ { "refs": [ref], "ok": true, "safety": 3.1, "needs": 2, "stress": 88, "yield": 276, "deflection": 0.2, "limit": null,

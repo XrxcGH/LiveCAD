@@ -42,9 +42,12 @@ def check(job):
             left += key not in kept
         making[key]["refs"].append(ref)
     found = fit(build, kept, max(0.0, end - time.monotonic()))
-    ways = sweep(build, kept, max(0.0, end - time.monotonic())) if not found["left"] else {"motion": [], "left": bool(build.joints.all)}
+    ways = sweep(build, kept, max(0.0, end - time.monotonic())) if not found["left"] else {"motion": [], "unclosed": set(), "left": bool(build.joints.all)}
+    unclosed = found["unclosed"] | ways["unclosed"]
+    # an open surface always, and no drawn line
+    unclosed = [ref for ref in build.parts if (header := build.header(ref))["area"] and (ref in unclosed or not header["volume"])]
     while len(kept) > KEPT:
         del kept[next(iter(kept))]
     write(file, json.dumps({**kept, "rules": RULES}).encode())
     return {"making": [m for m in making.values() if m["findings"]], "overlaps": found["overlaps"],
-            "loose": found["loose"], "motion": ways["motion"], "left": left + found["left"] + ways["left"]}
+            "loose": found["loose"], "unclosed": unclosed, "motion": ways["motion"], "left": left + found["left"] + ways["left"]}

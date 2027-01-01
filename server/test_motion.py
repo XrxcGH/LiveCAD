@@ -11,6 +11,7 @@ import numpy as np
 
 sys.path.append(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "library"))
 import worker
+from cad_check import check
 from cad_motion import Joints, harmless, pairs_of, period, sweep
 from cad_query import Build, run
 from cad_script import parts_of
@@ -125,6 +126,17 @@ pose({"Turn": 91})"""
                                               part(b.Pos(80) * b.Cylinder(3, 40), "Pin")])
         self.assertEqual(self.swept(root), [])
 
+    def test_a_part_that_is_no_closed_solid_is_named(self):
+        """A bar that swings through a post, alone and with a sheet in the same part."""
+        bar, sheet = b.Box(100, 10, 10, align=LOW), b.Pos(50, 0, 30) * b.Face.make_rect(20, 5)
+        for shape, hits, unclosed in ((bar, 1, []), (b.Compound([bar, sheet]), 0, ["M/Bar"])):
+            build = self.machine(b.Compound(label="M", children=[
+                hinge(part(shape, "Bar"), b.Axis.Z, "Turn", limits=(0, 90)), part(b.Pos(50, 50) * b.Cylinder(3, 40), "Post"),
+                part(b.Edge.make_line((0, 60, 0), (0, 80, 0)), "Line")]))
+            for _ in range(2):  # the second time from the kept answers
+                found = check({"data": build.data, "build": 1, "seconds": 120, "limits": {}})
+                self.assertEqual((found["left"], len(found["motion"]), found["unclosed"]), (0, hits, unclosed), found)
+
     def test_what_a_turn_cannot_change(self):
         """`harmless` may say yes only where no angle makes the two collide."""
         rod, bore = b.Cylinder(10, 60), b.Box(40, 40, 10) - b.Cylinder(10.2, 10)
@@ -177,7 +189,7 @@ pose({"Turn": 91})"""
         posts = [part(b.Rot(0, 0, i * 0.36) * b.Pos(214 + 20 * (i % 3), 0) * b.Cylinder(0.5, 60), f"Post {i}") for i in range(1000)]
         build = self.machine(b.Compound(label="M", children=[arm, *posts]))
         start, kept = time.monotonic(), {}
-        self.assertEqual(sweep(build, kept, 300), {"motion": [], "left": 0})
+        self.assertEqual(sweep(build, kept, 300), {"motion": [], "unclosed": set(), "left": 0})
         first = time.monotonic() - start
         self.assertEqual(sweep(build, kept, 0)["left"], 0)  # all of it is kept
         print(f"\nsweep of 1,200 parts: {first:.1f} s, again {time.monotonic() - start - first:.2f} s", file=sys.stderr)

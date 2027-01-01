@@ -65,12 +65,16 @@ class Solid:
                                        return_index=True, return_inverse=True)
             triangles = weld.reshape(-1)[index].reshape(-1, 3)
             whole = ((triangles != np.roll(triangles, 1, axis=1)).all(axis=1))
-            made = manifold3d.Manifold(manifold3d.Mesh(
+            mesh = manifold3d.Mesh(
                 vert_properties=np.ascontiguousarray(points[first], np.float32),
                 tri_verts=np.ascontiguousarray(triangles[whole], np.uint32),
                 # odd for curved: a boolean's triangles keep the number of the one they came from
-                face_id=np.ascontiguousarray(2 * np.arange(whole.sum()) + curved[whole], np.uint32)))
-            if made.status() == manifold3d.Error.NoError and not made.is_empty():
+                face_id=np.ascontiguousarray(2 * np.arange(whole.sum()) + curved[whole], np.uint32))
+            try:
+                made = manifold3d.Manifold(mesh)
+            except manifold3d.ManifoldError:  # it is not closed: an open surface, or a solid with one or with a gap
+                return
+            if not made.is_empty():
                 self.manifold = made
 
 
@@ -236,7 +240,8 @@ def look(build, x, y, rel, matrix):
         thick = thick_pieces(common, a, b) if sliver else []
         if not thick and not (sliver and crossed(a, b, rel, common)):
             return {"touch": near(build, x, y, a, b, moved, sliver), "hit": None}
-    pieces = exact_common(build.placed(x), build.placed(y))
+    # a surface shares no volume, and this can take long
+    pieces = exact_common(build.placed(x), build.placed(y)) if header["volume"] and build.header(y)["volume"] else []
     back = np.linalg.inv(matrix)
     if pieces:
         volume = sum(v for _, v, _ in pieces)
@@ -251,7 +256,7 @@ def look(build, x, y, rel, matrix):
         volume = sum(v for v, _, _ in thick)
         center = (sum(np.array(c) * v for v, c, _ in thick) / volume).tolist()
         return {"touch": True, "hit": [volume, max(t for _, _, t in thick), center, "overlap"]}
-    return {"touch": near(build, x, y, a, b, moved, sliver), "hit": None}
+    return {"touch": near(build, x, y, a, b, moved, sliver), "hit": None, "unknown": pieces is None and thick is None}
 
 
 def threaded(part):
@@ -332,14 +337,15 @@ def groups(count, links):
 
 
 def fit(build, kept, seconds):
-    """{"overlaps": [...], "loose": [[ref, ...], ...], "left": n}, going on from what `kept` already holds.
+    """{"overlaps": [...], "loose": [[ref, ...], ...], "unclosed": {ref}, "left": n}, going on from what `kept` already holds.
 
     `loose` stays empty until `left` is 0. Each of its entries is a part, or a group of touching parts.
+    `unclosed`: parts whose mesh is not closed, where the exact boolean failed too: nobody knows what they cut into.
     """
     end = time.monotonic() + seconds
     refs = list(build.parts)
     if len(refs) < 2:
-        return {"overlaps": [], "loose": [], "left": 0}
+        return {"overlaps": [], "loose": [], "unclosed": set(), "left": 0}
     parts = [build.parts[r] for r in refs]
     matrices = np.array([np.reshape(p["matrix"] or np.eye(4).ravel(), (4, 4)).T for p in parts], float)
     boxes = np.array([p["bbox"] for p in parts], float)
@@ -372,13 +378,15 @@ def fit(build, kept, seconds):
         done += 1
     left = len(waiting) - done
 
-    overlaps, links = {}, [(i, n - 1) for i, n in enumerate(unit.tolist())]
+    overlaps, unclosed, links = {}, set(), [(i, n - 1) for i, n in enumerate(unit.tolist())]
     for key, x, y, _ in pairs:
         found = results.get(key)
         if not found:
             continue
         if found["touch"]:
             links.append((x, y))
+        if found.get("unknown"):
+            unclosed |= {ref for ref in (refs[x], refs[y]) if solid(build, ref).manifold is None}
         if found["hit"]:
             entry = overlaps.get(key)
             if entry is None:
@@ -403,4 +411,4 @@ def fit(build, kept, seconds):
         found = sorted(groups(len(refs), links), key=len, reverse=True)
         loose = [[refs[i] for i in group] for group in found[1:]]
     return {"overlaps": sorted(overlaps.values(), key=lambda o: (o["kind"] == "fit", -o["volume"])),
-            "loose": loose, "left": left}
+            "loose": loose, "unclosed": unclosed, "left": left}

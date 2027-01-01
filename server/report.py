@@ -727,6 +727,8 @@ def checks_section(data, width):
             for m in items(checks, "motion")]))
     loose = [markup(", ".join(map(str, g)) if isinstance(g, list) else str(g)) for g in items(checks, "loose")]
     fit += [P("Loose parts:" if loose else "No loose parts were reported."), *bullets(loose)]
+    if items(checks, "unclosed"):
+        fit.append(P(f"Not closed solids, so overlaps with them can be missed, as built or in motion: {', '.join(map(str, items(checks, 'unclosed')))}."))
     out += block(heading("Fit", H2), fit, width)
 
     if checks.get("limits"):

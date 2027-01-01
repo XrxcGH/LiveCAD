@@ -45,7 +45,7 @@ class Checker:
                 self.cond.wait_for(lambda: not self.closing and self.checkable())
                 number_ = self.build["shown"]
                 self.checks = {"build": number_, "running": True, "progress": None, "seconds": 0, "error": None,
-                               "overlaps": [], "loose": [], "motion": [], "making": [], "strength": []}
+                               "overlaps": [], "loose": [], "unclosed": [], "motion": [], "making": [], "strength": []}
                 self.touch()
             start = time.monotonic()
             try:
@@ -62,9 +62,11 @@ class Checker:
                 else:
                     self.checks.update(running=False, progress=None, error=error,
                                        seconds=round(time.monotonic() - start, 1))
-                    bad, open_ = self.troubles(), self.open_limits()
+                    bad = self.troubles()
+                    left = " and ".join(f"{n} {what}{'s' * (n != 1)}" for n, what in (
+                        (self.open_limits(), "limit"), (len(self.checks["unclosed"]), "part")) if n)
                     self.say("check", "Checks failed" if error else f"Checks found {bad} thing{'s' * (bad != 1)} to look at"
-                             if bad else f"Passed, {open_} limit{'s' * (open_ != 1)} not checked" if open_
+                             if bad else f"Passed, {left} not checked" if left
                              else "All checks passed", ok=not bad and not error, build=number_, detail=error or "")
                     self.touch()
             self.rest(again=True)
@@ -80,12 +82,13 @@ class Checker:
                 and (not self.checks or self.checks["build"] != number_))
 
     def warmed(self):
-        """Is a warm worker idle? One is started when none is there or coming. Call with the lock held."""
+        """Is a warm worker idle, or one that died? That one makes way for the next, and if that dies too, the check says why.
+        One is started when none is there or coming. Call with the lock held."""
         if not self.idle:
             worker = self.spawn()
             self.idle.append(worker)
             threading.Thread(target=self.announce, args=(worker,), daemon=True).start()
-        return any(w.pid and not w.dead for w in self.idle)
+        return any(w.started.is_set() for w in self.idle)
 
     def after_slice(self, fresh):
         """A build waits for the warm worker that a check holds: its slice ends sooner than a cold one starts."""
@@ -132,7 +135,7 @@ class Checker:
             with self.cond:
                 if not self.current_build(number_):
                     return
-                self.checks.update({k: reply[k] for k in ("making", "overlaps", "loose", "motion")},
+                self.checks.update({k: reply[k] for k in ("making", "overlaps", "loose", "unclosed", "motion")},
                                    seconds=round(time.monotonic() - start, 1),
                                    progress={"done": most - left, "total": most, "label": "Fit and making"} if left else None)
                 self.touch()

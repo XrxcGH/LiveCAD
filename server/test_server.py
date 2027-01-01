@@ -1365,7 +1365,10 @@ class FakeWorker:
         self.started.set()
 
     def ask(self, job, timeout, progress=None):
-        return {"left": 0, "making": [], "overlaps": [], "loose": [], "motion": []}
+        return {"left": 0, "making": [], "overlaps": [], "loose": [], "motion": [], "unclosed": []}
+
+    def crashed(self):
+        return ""
 
     def kill(self, now=False):
         self.dead = True
@@ -1442,19 +1445,24 @@ class Units(unittest.TestCase):
 
     def test_troubles_counts_mass_limits_that_are_over(self):
         app = self.app
-        app.checks = {"overlaps": [], "loose": [], "motion": [], "making": [], "strength": []}
+        app.checks = {"overlaps": [], "loose": [], "motion": [], "making": [], "strength": [], "unclosed": ["M/Skin~2"]}
         self.assertEqual(app.troubles(), 0)  # nothing weighed yet
         app.weighed = {"limits": [{"mass": 5, "max": 4, "missing": 1}, {"mass": 4, "max": 4, "missing": 0}]}
         self.assertEqual(app.troubles(), 1)
         app.build["shown"] = 1
         checks = {**app.checks, "build": 1, "running": False, "seconds": 1, "error": None}
         app.checks = checks
-        self.assertEqual([app.checked()[k] for k in ("limits", "over", "open")], [2, 1, 0])
+        self.assertEqual([app.checked()[k] for k in ("limits", "over", "open", "unclosed")], [2, 1, 0, ["Skin"]])
         app.checks, app.weighed = None, {"limits": [{"mass": 5, "max": 5, "missing": 1}]}
         with mock.patch.object(app, "fit_and_making"), mock.patch.object(app, "studies"):
             self.show(1)
             self.until(self.checked(1))
         self.assertEqual(app.activity[-1]["text"], "Passed, 1 limit not checked")
+        found = {**FakeWorker().ask({}, 1), "unclosed": ["M/Skin", "M/Skin~2"]}
+        with mock.patch.object(FakeWorker, "ask", return_value=found):
+            self.show(2)
+            self.until(self.checked(2))
+        self.assertEqual(app.activity[-1]["text"], "Passed, 1 limit and 2 parts not checked")
 
     def test_a_material_is_checked_again_after_a_rest(self):
         app = self.app
@@ -1468,6 +1476,32 @@ class Units(unittest.TestCase):
             first = app.checks
             app.set_look(["a"], {"material": "steel"})
             self.until(lambda: app.checks is not first and self.checked(1)())
+
+    def test_a_material_is_checked_when_another_model_opens_right_after_it(self):
+        app = self.app
+        app.catalog = {"aliases": {"steel": "steel"}, "density": {"steel": 8}}
+        app.parts = {"a": {"label": "A", "mesh": "a", "center": [0, 0, 0], "density": 1, "study": {"fixed": ["bottom"]}}}
+        mesh = {"volume": 1000, "area": 600, "bbox": [[0] * 3, [1] * 3], "faces": []}
+
+        def leave(material):
+            with app.cond:  # before the checker sees it
+                app.set_look(["a"], {"material": material})
+                app.rest()
+
+        solved = []
+
+        def studies(number_):
+            solved.append(app.part_looks.get("a", {}).get("material"))
+            if len(solved) == 2:
+                leave(None)  # while the check of the other material runs
+
+        with mock.patch.object(app, "mesh", return_value=mesh), mock.patch.object(app, "studies", side_effect=studies):
+            self.show(1)
+            self.until(self.checked(1))
+            leave("steel")
+            self.until(lambda: len(solved) == 3 and self.checked(1)())
+        self.assertEqual(solved, [None, "steel", None])
+        self.until(lambda: not app.workers)
 
     def test_limits_of_units_shortened_refs_and_surfaces(self):
         app, plain = self.app, {"material": None, "density": 1, "mesh": "a", "matrix": None, "center": [0] * 3}
@@ -1561,11 +1595,13 @@ class Units(unittest.TestCase):
             self.show(1)
             self.until(self.checked(1))
         self.assertEqual(app.checks["error"], "odd")
+        idle = list(app.idle)
         app.rest()
-        self.assertEqual(app.idle, [])
+        self.assertTrue(idle and all(worker.dead for worker in idle))
+        self.assertEqual((app.idle, app.workers), ([], set()))
         self.show(2)  # a worker is started for its checks, and then goes too
         self.until(self.checked(2))
-        self.until(lambda: not app.idle)
+        self.until(lambda: not app.workers)
 
         def resting(job, timeout):
             app.rest()
@@ -1574,7 +1610,29 @@ class Units(unittest.TestCase):
         with mock.patch.object(app, "query", resting):
             self.show(3)
             self.until(self.checked(3))
-        self.until(lambda: not app.idle)
+        self.until(lambda: not app.workers)
+
+    def test_a_worker_that_died_while_it_waited_stops_no_check(self):
+        app = self.app
+        self.show(1)
+        self.until(self.checked(1))
+        dead = list(app.idle)
+        for worker in dead:
+            worker.dead = True
+        self.show(2)
+        self.until(self.checked(2))
+        self.assertTrue(dead and app.checks["error"] is None and not app.workers & set(dead), app.checks)
+
+        def stillborn():  # as with too little memory
+            worker = FakeWorker()
+            worker.pid, worker.dead, worker.why = None, True, "no room"
+            return worker
+
+        app.rest()
+        with mock.patch.object(app, "spawn", side_effect=stillborn) as spawn:
+            self.show(3)
+            self.until(self.checked(3))
+            self.assertEqual((app.checks["error"], spawn.call_count), ("no room", 2))
 
     def test_a_check_cut_short_starts_again(self):
         app = self.app
@@ -1698,9 +1756,9 @@ class Units(unittest.TestCase):
         app = self.app
         self.show(1, path)
         with app.cond:
-            app.parts, app.weighed = {"a": {}}, {"total": 1, "missing": [], "limits": []}
+            app.parts, app.weighed = {"a": {}}, {"total": 1, "missing": [], "surfaces": [], "limits": []}
             app.checks = {"build": 1, "running": False, "seconds": 0, "error": None,
-                          "overlaps": [], "loose": [], "motion": [], "making": [], "strength": []}
+                          "overlaps": [], "loose": [], "unclosed": [], "motion": [], "making": [], "strength": []}
             entry = {"id": 1, "time": 0, "seconds": 0, "summary": {"parts": 1}, "change": None, "mass": None}
             app.history[1] = {**entry, "path": path.upper() if os.name == "nt" else path}
             (self.folder / "supplies.json").write_text('[{"name": "Glue", "needed": 1, "vendor": "A"}]', "utf-8")
@@ -1791,8 +1849,10 @@ class Units(unittest.TestCase):
     def test_report_gathers_one_build_and_every_export(self):
         app, path = self.app, str(self.folder / "a.py")
         given, laid_out = self.reporting(path)
+        app.weighed.update(missing=["a"], surfaces=["skin"])
         with laid_out:
             app.report(str(self.folder / "a.pdf"), {}, "claude")
+        self.assertEqual(given["summary_of_model"]["missing_mass"], 2)  # a limit is not known for want of either
         self.assertEqual(([(f["file"], f["what"]) for f in given["files"]], len(given["builds"])),
                          ([("a.step", ""), ("cut", "Stock layout, 3 sheets")], 1))
         self.assertEqual(given["order"]["vendors"][0]["lines"][0]["part"], "Glue")

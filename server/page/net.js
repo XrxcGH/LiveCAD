@@ -89,21 +89,28 @@ export function viewSync(onError) {
       const out = {};
       for (const [key, value] of Object.entries(view)) {
         if (key === 'by') continue;
-        const json = canon(value);
-        if (json === server[key]) continue;
+        const json = canon(value), sent = mine[key];
+        if (json === server[key]) {
+          // Changed and changed back before it was sent: nothing of ours is under way.
+          if (!(key in pending) && json === sent?.at(-1)) delete mine[key];
+          continue;
+        }
         server[key] = json;
-        const sent = mine[key];
         if (sent?.includes(json)) {
           // Caught up with the latest: anything equal from now on is someone else's.
           if (json === sent.at(-1)) delete mine[key];
           continue;
         }
+        // A build took out a part: nobody changed the view, and what still waits to be sent is newer.
+        if (key in pending && view.by === pageId) continue;
         delete mine[key];
         delete pending[key];
         out[key] = value;
       }
       return out;
     },
+    // What was sent and has not come back yet.
+    waiting: () => Object.fromEntries(Object.entries(mine).map(([key, sent]) => [key, JSON.parse(sent.at(-1))])),
     // The server was restarted or the stream reopened: take its view as it is.
     reset() { for (const key in server) delete server[key]; },
   };

@@ -26,8 +26,17 @@ What changed for you in each version.
 ### Fixed
 
 - Claude was told to use the forces in a joint for the parts on both sides of it. They are right for the part that the joint moves. The part that holds the joint gets the opposite, turned with the joint. When a strength study in your model has loads that were copied from a simulation, ask Claude to take them from a run with a name instead.
+- An open surface, such as a face without a thickness, or a part that is no closed solid, stopped all checks when it touched another part. Now the checks go on, and the Checks panel, Claude, and the report name each part whose overlaps can be missed because of this.
+- When a simulation cannot run because the surface of a part has a gap, the message names that part.
 - Playing back earlier builds while a finding of the checks is lit no longer leaves its colors on the model.
 - A model that imports from folders inside folders builds as fast as others. Before, the process that builds it ended after every build, and the next one could wait for a new process to start.
+- Escape right after a click on a finding always puts the view back, also when a build takes out a part at that moment.
+- In a narrow window, a finding that is lit gets its new color when its mass limit is kept or broken, also while the Checks panel is closed.
+- A finding that is lit stays lit while a new build is checked, and goes out only when it is gone.
+- A material that you set in the window is checked also when you open another model right after it.
+- Checks start again when the process that they wait for has stopped, such as for want of memory. If it cannot start, they say why.
+- When a mass limit is not known to be kept because of an open surface, the report counts that surface among the parts without a mass.
+- Claude reads a mass limit in kg with three decimals, such as 12.345, and still sees the numbers when the name of the part is very long.
 - A model that rests while you work on another one is still checked when its build used a lot of memory or left something running, and no longer holds on to memory after a failed build or when its window loads again.
 - While an earlier build plays back, the part list no longer shows parts that the build took out.
 - Keys, retaining rings, sprockets, O-rings, and the rails and motors of `bd_warehouse` count as bought without a word in the script. Before, the checks for making parts ran on them, and the cut list had them as parts to make.
