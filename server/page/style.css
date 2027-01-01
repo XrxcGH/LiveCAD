@@ -131,6 +131,7 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
   background: var(--accent); color: var(--on-accent); font-size: var(--small); font-weight: 600; pointer-events: auto; }
 .pin:hover:not(:disabled) { background: var(--accent); }
 .pin.behind { opacity: .35; }
+.playing .dim { visibility: hidden; }
 .dim { position: absolute; transform: translate(-50%, -130%); padding: 1px 6px; background: var(--raised); border: 1px solid var(--select); border-radius: 2px; white-space: nowrap; pointer-events: none; font-weight: 600; }
 
 #strips { position: absolute; z-index: 12; inset: 0 0 auto; }

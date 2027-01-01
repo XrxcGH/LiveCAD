@@ -70,7 +70,7 @@ export function lineGeometryOf(mesh) {
   return mesh.lineGeometry;
 }
 
-function fetchMesh(hash) {
+export function fetchMesh(hash) {
   if (cache.has(hash)) return cache.get(hash);
   if (!pending.has(hash)) {
     pending.set(hash, api(`mesh/${encodeURIComponent(hash)}`).then(r => r.arrayBuffer())

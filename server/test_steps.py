@@ -18,6 +18,7 @@ import build123d as b
 import numpy as np
 from build123d.topology.shape_core import Shape
 
+import cad_states
 import cad_steps
 import worker
 from cad_mesh import HEADERS, read_header, split
@@ -47,7 +48,12 @@ from keep import kept
 def pocketed():
     return Box(40, 30, 10) - Pos(0, 0, 5) * Cylinder(4, 6)
 
+@kept
+def drilled():
+    return extrude(Rectangle(60, 40) - [Pos(x, y) * Circle(2) for x in (-20, 20) for y in (-12, 12)], 3)
+
 a = pocketed()
+b_ = Pos(0, 60, 0) * drilled()
 """
 
 
@@ -89,7 +95,7 @@ class Case(unittest.TestCase):
             worker.save(parts, [], [], self.data, out, self.number)
             part = self.model(out)["parts"][0]
             held = set(HEADERS)
-            reply = cad_steps.make(self.data, parts, {part["mesh"]}, 120)
+            reply = cad_steps.make(self.data, parts, {"a": part["mesh"]}, 120)
         self.assertFalse(cad_steps.MADE)
         self.assertEqual(set(HEADERS), held)
         self.assertEqual(reply["left"], 0)
@@ -215,6 +221,22 @@ class Plates(Case):
         _, steps = self.save(summed)
         self.assertEqual({round(self.header(s["mesh"])["volume"]) for s in steps}, {3000})
 
+    def test_an_operand_moved_after_its_use(self):
+        there = b.Location((100, 0, 0))
+        for move in (lambda s: setattr(s, "position", (100, 0, 0)), lambda s: s.locate(there), lambda s: s.move(there)):
+            def made():
+                base = b.Box(40, 30, 10) - b.Pos(0, 0, 5) * b.Cylinder(4, 6)
+                result = base - b.Pos(10, 0, 0) * b.Cylinder(3, 20)
+                move(base)
+                return PLACE * result
+
+            part, steps = self.save(made)
+            box = b.Box(40, 30, 10)
+            base = box - b.Pos(0, 0, 5) * b.Cylinder(4, 6)
+            self.volumes(steps, box.volume, box.volume, base.volume)
+            self.standing(part, steps[1], PLACE * box)
+            self.standing(part, steps[2], PLACE * base)
+
     def test_a_sum_is_not_made_from_its_first_piece(self):
         def made():
             posts = b.Part() + [b.Pos(x, y, 10) * b.Cylinder(3, 20) for x in (-40, 40) for y in (-20, 20)]
@@ -267,7 +289,7 @@ class Builds(Case):
 
     def job(self, model, seconds=120):
         return {"job": "steps", "path": os.path.join(self.data, "model.py"), "data": self.data,
-                "meshes": [p["mesh"] for p in json.loads(model)["parts"]], "seconds": seconds}
+                "parts": {p["ref"]: p["mesh"] for p in json.loads(model)["parts"]}, "seconds": seconds}
 
     def steps(self, model, seconds=120):
         clean = worker.Clean()
@@ -324,6 +346,7 @@ class Builds(Case):
                              (json.dumps({"tube": False, "steps": [{"mesh": steps[0][0]["mesh"], "matrix": [10 ** 400] * 16}]}), file),
                              ("\0" * 100, blank)):
             path.write_text(damage, "utf-8")
+            cad_states.READ.clear()  # as a process finds it that has not read them yet
             self.assertIsNone(read_steps(self.meshes, part, False), damage[:40])
             history.collect(age=600)
             self.assertEqual(self.steps(model)["left"], 0)
@@ -351,21 +374,60 @@ class Builds(Case):
         return reply
 
     def test_a_kept_part_is_made_again_and_what_is_kept_is_left_alone(self):
-        path, out = self.script(KEPT), self.out()
-        first = self.start()
-        self.ask(first, {"job": "build", "path": path, "data": self.data, "out": out, "id": 1, "materials": False,
-                         "log": os.path.join(out, "log.txt")})
-        model = Path(out, "model.json").read_bytes()
+        path = self.script(KEPT)
+
+        def build(worker_):
+            out = self.out()
+            self.ask(worker_, {"job": "build", "path": path, "data": self.data, "out": out, "id": 1,
+                               "materials": False, "log": os.path.join(out, "log.txt")})
+            return Path(out, "model.json").read_bytes()
+
+        first, second = self.start(), self.start()
+        new = build(first)
+        model = build(second)  # a new worker: the parts of this build come from the disk
+        self.assertNotEqual(self.job(new)["parts"], self.job(model)["parts"])  # and there their hash is another
         kept = Path(self.data, "kept")
         before = [(f.name, f.stat().st_mtime_ns) for f in kept.iterdir()]
         self.assertTrue(before)
-        # a new worker: the part would come from the disk, without how it was made
-        self.assertEqual(self.ask(self.start(), self.job(model))["made"], 1)
-        self.assertEqual(len(self.found(model)[0]), 2)
+        self.assertEqual(self.ask(second, self.job(model))["made"], 2)  # made again, so how is known
+        self.assertTrue(all(self.found(model)), self.found(model))
         self.assertEqual([(f.name, f.stat().st_mtime_ns) for f in kept.iterdir()], before)
         shutil.rmtree(kept)
         self.assertEqual(self.ask(first, self.job(model))["made"], 0)
         self.assertFalse(kept.exists())
+
+    def test_a_script_that_exits_in_the_job_leaves_the_worker(self):
+        self.script("import sys\nsys.exit(1)\n")
+        found = self.start()
+        for _ in range(2):  # the same worker answers again
+            found.stdin.write(json.dumps(self.job(b'{"parts": []}')) + "\n")
+            found.stdin.flush()
+            reply = found.stdout.readline()
+            self.assertTrue(reply, "the worker ended")
+            self.assertEqual(json.loads(reply)["error"], "SystemExit: 1")
+
+    def test_tidying_and_reading_open_no_step_mesh_again(self):
+        model, out = self.build(TWO)
+        self.steps(model)
+        history = History()
+        history.data, history.cond, history.headers, history.spared = Path(self.data), threading.Condition(), {}, set()
+        history.history = {1: {"meshes": mesh_names(Path(out, "model.json"))}}
+        part = json.loads(model)["parts"][0]["mesh"]
+        steps = read_steps(self.meshes, part, False)
+        self.assertTrue(steps)
+        there = sorted(self.meshes.iterdir())
+        spoiled = self.meshes / steps[0]["mesh"]
+        good = spoiled.read_bytes()
+        spoiled.write_bytes(b"\0" * 100)  # anything that opens it now finds it damaged
+        cad_states.READ.clear()
+        history.collect(age=0)  # by name only, so the other meshes that the steps name stay
+        self.assertEqual(sorted(self.meshes.iterdir()), there)
+        spoiled.write_bytes(good)
+        self.assertEqual(read_steps(self.meshes, part, False), steps)
+        spoiled.write_bytes(b"\0" * 100)
+        self.assertEqual(read_steps(self.meshes, part, False), steps)  # read before: only looked for
+        spoiled.unlink()
+        self.assertIsNone(read_steps(self.meshes, part, False))
 
     def test_a_step_that_raises(self):
         model, _ = self.build(TWO)

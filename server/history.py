@@ -7,7 +7,6 @@ import shutil
 import sys
 import time
 
-from cad_states import read_steps
 from checks import RECORDED, number
 
 DISK_LIMIT = 1_000_000_000
@@ -231,7 +230,10 @@ class History:
         for file in files:  # the meshes that the steps of a used mesh name are used too
             if file.suffix == ".steps" and file.stem in parts:
                 if file.stem not in steps:
-                    steps[file.stem] = {s["mesh"] for s in read_steps(folder, file.stem, None) or ()}
+                    try:  # the names only: to open each mesh would take seconds with thousands of parts
+                        steps[file.stem] = {s["mesh"] for s in json.loads(file.read_bytes())["steps"]}
+                    except (OSError, ValueError, KeyError, TypeError, RecursionError):  # damaged
+                        steps[file.stem] = set()
                 used |= steps[file.stem]
         for file in files:
             try:

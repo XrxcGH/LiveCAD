@@ -113,7 +113,9 @@ def stepped(job):
         with captured(os.devnull), cad_steps.watched():
             sys.pycache_prefix = os.path.join(job["data"], "pycache")  # never load stale bytecode
             parts = parts_of(collect(run_script(job["path"])))[0]
-            return cad_steps.make(job["data"], parts, set(job["meshes"]), job["seconds"])
+            return cad_steps.make(job["data"], parts, job["parts"], job["seconds"])
+    except BaseException as e:  # sys.exit in the script must not end the worker
+        return {"error": f"{type(e).__name__}: {e}"}
     finally:
         del sys.__dict__["_live_cad_again"]
 

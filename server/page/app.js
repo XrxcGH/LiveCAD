@@ -27,6 +27,7 @@ import { hover, click, rightClick, forgetClick } from './select.js';
 import { grab } from './drag.js';
 import { initKeys } from './keys.js';
 import { initStatus, renderStatus } from './status.js';
+import { heldSteps, stopSteps } from './steps.js';
 
 const { view } = app;
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
@@ -47,7 +48,7 @@ const viewer = app.viewer = createViewer($('gl'), () => { cube(viewer.cam); read
 const lookOf = part => resolve(part.info, app.state?.look, app.materials);
 viewer.lookOf = part => ({ ...lookOf(part), faces: faceColors(part.ref, app.state?.look) });
 viewer.cutRange = cutRange;
-Object.assign(app, { update, refresh, go, fit, fitted, setCamera, look: lookOf, contextMenu, statusChanged: () => renderStatus(lost) });
+Object.assign(app, { update, refresh, go, fit, fitted, setCamera, animate, stopAnimation, heading: () => animation?.to ?? viewer.cam, look: lookOf, contextMenu, statusChanged: () => renderStatus(lost) });
 
 initMenu();
 initDialog(() => refresh());
@@ -66,8 +67,9 @@ const nav = app.nav = createNav($('gl'), viewer, {
   camera: () => viewer.cam,
   setCamera,
   hover,
-  click,
-  menu: rightClick,
+  // While steps play, a click or a right click only ends them.
+  click: (point, add) => stopSteps() || click(point, add),
+  menu: point => stopSteps() || rightClick(point),
   grab,
 });
 
@@ -86,6 +88,7 @@ function setCamera(camera) {
   // Orbiting and rolling keep height and target; zoom and pan do not.
   if (camera.height !== viewer.cam.height || camera.target.some((v, i) => v !== viewer.cam.target[i])) follow = null;
   stopAnimation();
+  app.aimed = true; // steps.js leaves the camera there
   view.camera = viewer.cam = camera;
   shareCamera({ camera });
   viewer.request();
@@ -132,6 +135,7 @@ function fit(refs) { if (viewer.model) go(fitted(viewer.cam, refs), refs); }
 
 // The view changed its size: a panel opened, or the window did.
 function resized() {
+  stopSteps();
   const shape = viewer.size[0] / viewer.size[1];
   viewer.resize();
   if (viewer.size[0] / viewer.size[1] !== shape && follow && viewer.model && !goto && !nav.busy()) {
@@ -177,6 +181,8 @@ function onState(next) {
   const first = !app.state, rebuilt = app.state && next.build.shown !== app.state.build.shown;
   app.state = next;
   const changes = sync.external(next.view);
+  // Before the camera is applied: a new build, or a view that someone else changed, ends the steps.
+  if (rebuilt || Object.keys(changes).length) stopSteps();
   if (first) oldRun(next.simulation);
   const { camera, goto: target, ...rest } = changes;
   const moved = camera || target;
@@ -216,7 +222,7 @@ function onState(next) {
 }
 
 // Meshes no longer drawn anywhere are freed; an open timeline keeps what it has fetched.
-app.sweep = () => sweep([liveModel, diff, ...heldBuilds()]);
+app.sweep = () => sweep([liveModel, diff, heldSteps(), ...heldBuilds()]);
 
 function show(model) {
   viewer.setModel(model);
@@ -240,6 +246,7 @@ function loadModel() {
     liveModel = model;
     if (app.past) return;
     leave();
+    stopSteps(); // it hides the parts that the box is of
     const was = viewer.boxOf([]);
     show(model);
     app.sweep();
@@ -376,10 +383,15 @@ async function shot({ id, width, height, scene }) {
   animation?.finish();
   // Claude's picture is of the current model, also while the person looks at an old build.
   const past = app.past && { model: viewer.model, effects: viewer.effects, cam: viewer.cam };
+  // Nor of the steps that play: all parts, as the server has the view.
+  const played = !past && viewer.staged(), cam = viewer.cam;
   if (past) {
-    const current = app.state.view;
     viewer.setModel(liveModel);
     viewer.effects = null;
+  }
+  if (played) viewer.stage(null);
+  if (past || played) {
+    const current = app.state.view;
     viewer.cam = current.camera ?? fitted(look(viewer.cam, ...VIEWS.iso), []);
     viewer.apply({ ...view, ...current });
     readout.buildPins();
@@ -391,6 +403,11 @@ async function shot({ id, width, height, scene }) {
     viewer.cam = past.cam;
     refresh();
     readout.buildPins();
+  }
+  if (played) {
+    viewer.cam = cam;
+    viewer.stage(played.items, played.keep);
+    refresh();
   }
   const png = Uint8Array.from(atob(url.slice(url.indexOf(',') + 1)), c => c.charCodeAt(0));
   await api(`shot/${encodeURIComponent(id)}`, png, 'image/png');
@@ -406,7 +423,10 @@ addEventListener('pointerup', () => setTimeout(runGoto));
 
 new ResizeObserver(resized).observe($('viewport'));
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', app.themeChanged);
-document.addEventListener('visibilitychange', () => viewer.request());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopSteps();
+  viewer.request();
+});
 
 buildTree();
 buildTabs();

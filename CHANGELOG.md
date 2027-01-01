@@ -6,6 +6,7 @@ What changed for you in each version.
 
 ### New
 
+- **See how a part was made.** Right-click a part and choose "Show how it was made": the outline of its sketch, the blank it grows to, and then its features, in a few seconds. A video can end with it. The script runs once more for this, which takes about as long as its first build, and only when you ask. For a plate drawn as a sketch, the order is worked out from its shape and is not the script's.
 - **Drag a part that moves.** A part on a hinge or a slide follows the mouse in the view, stops at its limits, and takes along what hangs on it. Escape puts it back. The right-click menu has "Turn or slide…" for the same by slider and number.
 - **Cut where you point.** The section goes through the face, edge, or part that is selected, and through the center of a hole. While the Section dialog is open, an arrow in the view pulls the cut.
 - **Loads from a simulation.** Claude can give a simulation a name, such as "Lift", and the strength study of a part then takes its loads from that run. They are the forces and moments in the joints of the part, and its own weight and acceleration, at the moment when they are largest. The Checks panel says when the run is out of date, such as after a part got heavier or a joint moved. The loads are in `NAME.loads.json` beside the model.

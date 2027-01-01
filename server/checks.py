@@ -76,7 +76,7 @@ LOOK_CHECKS = {
 
 
 FILM = {"from": None, "to": None, "speed": None, "seconds": None, "gap": 2, "camera": "orbit",
-        "size": [1920, 1080], "fps": 30, "captions": True, "specs": True, "background": "light", "motion": False}
+        "size": [1920, 1080], "fps": 30, "captions": True, "specs": True, "background": "light", "motion": False, "steps": False}
 
 
 FILM_CHECKS = {
@@ -91,6 +91,7 @@ FILM_CHECKS = {
     "fps": lambda v: type(v) is int and 1 <= v <= 60,
     "captions": lambda v: type(v) is bool,
     "specs": lambda v: type(v) is bool,
+    "steps": lambda v: type(v) is bool,
     "background": lambda v: v in ("light", "dark"),
     "motion": lambda v: type(v) is bool or v == "simulation" or type(v) is list and 0 < len(v) <= 200 and all(map(VIEW_CHECKS["pose"], v)),
 }

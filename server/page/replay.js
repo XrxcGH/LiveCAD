@@ -2,6 +2,9 @@
 import * as THREE from 'three';
 import { loadBuild } from './meshes.js';
 import { changes } from './timeline.js';
+import { stageAt } from './steps.js';
+
+const ALONE = new Set(); // while steps play, no part of the model shows
 
 // ahead: how many seconds before a build shows its parts are needed, for a camera that makes room for them.
 export function createReplay(viewer, timeline, ahead = 0) {
@@ -101,6 +104,7 @@ export function createReplay(viewer, timeline, ahead = 0) {
     }
     viewer.effects = effects;
     viewer.apply(view);
+    if (timeline.tracks) viewer.stage(view.stage === undefined ? null : stageAt(timeline.tracks, view.stage), ALONE);
   }
 
   // The boxes of build i's parts, or null before it is loaded. fresh: only of those that are new or changed in it.
@@ -111,5 +115,5 @@ export function createReplay(viewer, timeline, ahead = 0) {
     return (diff ? [...diff.added, ...diff.changed].map(ref => now.byRef.get(ref)) : now.parts).map(p => p.bbox);
   };
 
-  return { timeline, prepare, draw, boxes, held: () => [...got.values()], forget() { shownKey = ''; loads.clear(); got.clear(); } };
+  return { timeline, prepare, draw, boxes, held: () => [...got.values(), ...(timeline.tracks ?? []).map(t => ({ parts: t.states }))], forget() { shownKey = ''; loads.clear(); got.clear(); } };
 }

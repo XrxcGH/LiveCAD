@@ -495,6 +495,7 @@ export const register: Register = on => {
           specs: { type: 'boolean', description: 'Table of size, mass, parts, builds, and time at the top right, on by default' },
           background: { enum: ['light', 'dark'] },
           motion: { type: ['boolean', 'string', 'array'], items: { type: 'object' }, description: 'After the last build the machine runs: true moves each joint through its range, "simulation" plays the last simulation, or poses to go through in turn, like [{"Lift": 300}, {"Lift": 300, "Wrist": 45}]' },
+          steps: { type: 'boolean', description: 'Show how the largest parts were made, from the outline of the sketch to the finished part, after the last build. The script runs once more, which takes about as long as a first build. Off by default' },
           overwrite: { type: 'boolean' },
         },
         required: ['path'],

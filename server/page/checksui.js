@@ -5,6 +5,7 @@ import { num, length, volume, mass, words, inInches } from './units.js';
 import { app } from './store.js';
 import { shownName, nameOf } from './refs.js';
 import { virtualList, rowIndex } from './vlist.js';
+import { playing } from './steps.js';
 
 // A 20 px drawing for icons.js: a clipboard in ink, and its tick for the accent.
 export const checksIcon = 'M7 3.500H4v14h12v-14h-3M7 2h6v3H7z';
@@ -188,7 +189,7 @@ function relight(entry) {
 
 // Before keys.js, so that Escape first puts the view back.
 document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape' || !(lit || app.view.stress) || !$('menu').hidden || !$('dialog').hidden
+  if (e.key !== 'Escape' || playing() || !(lit || app.view.stress) || !$('menu').hidden || !$('dialog').hidden
     || e.target.closest?.('input[type=search], #dockBody input, #finder')) return;
   e.preventDefault();
   e.stopImmediatePropagation();

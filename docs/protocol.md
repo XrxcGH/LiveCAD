@@ -327,6 +327,7 @@ A film is playback saved as an MP4 file (H.264). The page draws every frame at i
   "specs": true,                   // the table at the top right: number, size, mass, parts, builds, and time
   "background": "light",           // light | dark
   "motion": false,                 // after the last build, the machine runs: true, the poses to go through, like [{ "Lift": 300 }, {}], or "simulation"
+  "steps": false,                  // show how parts are made, see Steps
   "wait": 120                      // answer when it is done, or after this many seconds
 }
 ```
@@ -342,6 +343,8 @@ A film is playback saved as an MP4 file (H.264). The page draws every frame at i
 The server sends event `film` with this and an `id` to the newest page. The page sends its progress to `POST /api/film/ID/progress` as `{ "done": 0.4 }` and the finished file to `POST /api/film/ID`, or `{ "error": "..." }` to `POST /api/film/ID/error`. The server writes the file as it arrives, up to 4 GB, to a temporary name beside `path`, and then renames it. Progress shows in `film`. The person's own film from the page is a download and does not pass through the server.
 
 With `motion`, the film is longer than `seconds` by 2 seconds for each pose, 60 at most, and one at the end. `true` moves each joint through its limits in turn, and a hinge without limits half a turn each way. It starts and ends as built. The camera makes room for the whole way, and the caption names the joint that moves and its value. `"simulation"` plays the last simulation of the shown build in real time instead.
+
+With `steps`, the page first has the steps of the last build found. After the last build its 12 largest parts with steps play them alone, and the film is longer than `seconds` by 5 s at most. The machine runs after that.
 
 A new part glides into place with a short fade, a changed part changes with a short glow, and a removed part fades out. In a film faster than that, these get shorter, never longer than the time to the next build.
 
@@ -456,9 +459,11 @@ The `bbox` of a part turned by another angle than a quarter turn comes from the 
 
 ## Steps
 
-A build keeps nothing about how a part was made. `POST /api/steps` runs the script once more in a warm worker, one job at a time, and every `@kept` function is called again without reading or writing what is kept. For each part's mesh of the shown build, the largest first, it writes `mesh/MESH.steps`: at most 5 earlier states of the part, oldest first. After the script has run it stops at 60 s and keeps what it has; `made` counts the files it wrote and `left` the meshes it had no time for. A mesh that the script no longer makes gets nothing, and neither does a part that is bought or a wire.
+A build keeps nothing about how a part was made. `POST /api/steps` runs the script once more in a warm worker, one job at a time, and every `@kept` function is called again without reading or writing what is kept. The job gets `{ref: mesh}` of the shown build. It finds each part again by its ref and takes it only when volume, area, face count, and box are those of the mesh, since a `@kept` part that a build read from the disk has another hash than a new one. For each mesh, the largest first, it writes `mesh/MESH.steps` under the name that the build gave it: at most 5 earlier states of the part, oldest first. An error or `sys.exit` in the script ends the job with `error`. After the script has run it stops at 60 s and keeps what it has; `made` counts the files it wrote and `left` the meshes it had no time for. A part that the script no longer makes so gets nothing, and neither does a part that is bought or a wire.
 
 Each state is a mesh and where it stood in the coordinates of the part's mesh; a matrix that presses the first one flat stands for the outline of its sketch. The states come from build123d's boolean operations, fillets, and chamfers, and for a plate or another prism from its outline, then its round holes, then the rest, an order that is inferred and not the script's. A damaged file means no steps. Tidying keeps the meshes that the steps of a used mesh name.
+
+The window asks for the steps when a person chooses Show how it was made, or when a film has `steps`. Nothing runs by itself.
 
 ## Scripts
 

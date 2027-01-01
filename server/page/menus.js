@@ -13,6 +13,8 @@ import { appearanceDialog, materialDialog } from './lookui.js';
 import { sectionDialog, moveDialog, transparentDialog, noteDialog, exportDialog } from './tools.js';
 import { jointOf } from './drag.js';
 import { focusJoint } from './motionui.js';
+import { canShow, showSteps } from './steps.js';
+import { unlight } from './checksui.js';
 
 const then = run => () => { run(); app.refresh(); };
 export const isLive = () => !app.past || (say('This is an old build. Go back to live to change it.'), false);
@@ -73,6 +75,7 @@ export function contextMenu(target, x, y, from) {
     '-',
     { label: 'Zoom to selection', run: () => app.fit(refs) },
     { label: `Select copies${copies.length > refs.length ? ` (${num(copies.length)})` : ''}`, disabled: copies.length <= refs.length, run: () => app.update({ selection: copies }) },
+    { label: 'Show how it was made', disabled: !canShow(refs), run: () => { unlight(); showSteps(refs); } },
   ], from);
 }
 

@@ -1201,7 +1201,7 @@ result = Compound(label="M", children=[post, bar])
         self.assertEqual(film()[0], 409)  # no page
         for body in ({"path": "film.mp4"}, {"path": str(self.folder / "film.exe")}, {"size": [63, 64]},
                      {"size": [641, 480]}, {"size": [8192, 64]}, {"fps": 61}, {"fps": 0}, {"seconds": 3601},
-                     {"speed": 0}, {"speed": 1, "seconds": 1}, {"gap": 0}, {"camera": "x"}, {"specs": 1}, {"nonsense": 1}, {"from": -1},
+                     {"speed": 0}, {"speed": 1, "seconds": 1}, {"gap": 0}, {"camera": "x"}, {"specs": 1}, {"steps": 1}, {"nonsense": 1}, {"from": -1},
                      {"path": str(self.folder / "no" / "film.mp4")}):
             self.assertEqual(film(**body)[0], 400, body)
 
@@ -1225,7 +1225,7 @@ result = Compound(label="M", children=[post, bar])
         status, state = film(size=[640, 480], fps=24)
         self.assertEqual(status, 200, state)
         job = asked(events)
-        self.assertEqual((job["seconds"], job["size"], job["camera"]), (30, [640, 480], "orbit"))
+        self.assertEqual((job["seconds"], job["size"], job["camera"], job["steps"]), (30, [640, 480], "orbit", False))
         self.assertEqual(film()[0], 409)  # one at a time
         self.server.ok(f"/api/film/{job['id']}/progress", {"done": 0.4})
         self.assertEqual(now()["done"], 0.4)
@@ -1235,8 +1235,9 @@ result = Compound(label="M", children=[post, bar])
         self.assertEqual((now()["done"], now()["error"]), (1, None))
         self.assertEqual(film()[0], 400)  # exists
 
-        film(overwrite=True)
+        film(overwrite=True, steps=True)
         job = asked(events)
+        self.assertIs(job["steps"], True)
         self.assertEqual(self.server.request(f"/api/film/{job['id']}", raw=b"MZ" + bytes(100))[0], 400)
         self.assertIn("MP4", now()["error"])
         self.assertEqual(target.read_bytes(), movie)
