@@ -1,6 +1,7 @@
 """skills/live-cad/library.md says what the library can do. After a change there: python library/test_reference.py --write"""
 import ast
 import importlib
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -14,7 +15,7 @@ SHOWN = {
     "machining": "pocket relieved fit_size bore tapped engagement shaft groove keyway",
     "gears": "spur ring rack pair contact",
     "printing": "clearance teardrop insert_boss gusset bridged_counterbore",
-    "strength": "force pressure torque acceleration carried study solve",
+    "strength": "force pressure torque acceleration carried from_run study solve",
     "lighten": "plate tube search pockets hollow solve",
     "wiring": "wire cable ribbon Harness chain route block pins bend_radius gauge_data",
     "motion": "hinge slide",
@@ -29,7 +30,8 @@ STANDARD = {  # what bd_warehouse has, by the arguments that make it
 }
 OTHERS = """- `bd_warehouse.shaft_key`: `ShaftKey(shaft_diameter, length)`, `Keyway(key, keyway_type="shaft" or "hub", fit="Loose", "Sliding", or "Tight")`.
 - `bd_warehouse.retaining_ring`: `ExternalSnapRing("10")` for a 10 mm shaft and `InternalSnapRing("26")` for a 26 mm bore, `RetainingRingGroove(ring)`. A ring is drawn as it is before it is fitted.
-- `bd_warehouse.sprocket`: `Sprocket(num_teeth, chain_pitch=12.7, roller_diameter=7.9375, thickness=2.1336, bore_diameter=0)`."""
+- `bd_warehouse.sprocket`: `Sprocket(num_teeth, chain_pitch=12.7, roller_diameter=7.9375, thickness=2.1336, bore_diameter=0)`.
+- `bd_warehouse.open_builds`: rails, plates, motors, and whole actuators such as `CBeamAssembly`, which are bought in one piece. A part of your own among the children of one needs a `process`, or it counts as bought with it and is not checked."""
 
 
 def standard():
@@ -74,6 +76,14 @@ def page():
 class Reference(unittest.TestCase):
     def test_page_is_up_to_date(self):
         self.assertEqual(PAGE.read_text("utf-8"), page(), "run: python library/test_reference.py --write")
+
+    def test_what_the_page_calls_bought_is_bought(self):
+        sys.path.insert(0, str(HERE.parent / "server"))
+        from cad_script import CATALOG
+        for module in CATALOG:
+            importlib.import_module(module)
+        named = set(re.findall(r"^- `(bd_warehouse\.\w+)`", PAGE.read_text("utf-8"), re.M))
+        self.assertEqual(named - set(CATALOG), set())
 
 
 if __name__ == "__main__":

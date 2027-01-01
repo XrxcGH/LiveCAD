@@ -21,6 +21,7 @@ export type CadState = {
     shown: number | null
     summary: { parts: number; volume: number; area: number; bbox: [Point, Point]; warnings: string[] } | null
     change: { volume: number; added: string[]; removed: string[]; changed: string[] } | null
+    at_once: number
   }
   view: {
     hidden: string[]
@@ -47,6 +48,7 @@ export type Simulation = {
   done: number
   error: string | null
   output: string
+  name?: string | null  // under which its loads were kept
   summary: {
     joints: Record<string, {
       end: number; speed: number; force: [number[], number]; moment: [number[], number]
@@ -65,8 +67,9 @@ export type Checks = {
   running: boolean
   seconds: number
   error: string | null
-  overlaps: { a: string; b: string; count: number; volume: number; depth: number; center: Point; kind: 'overlap' | 'fit' }[]
+  overlaps: { a: string; b: string; pairs?: [string, string][]; count: number; volume: number; depth: number; center: Point; kind: 'overlap' | 'fit'; hint?: string }[]
   loose: string[][]
+  unclosed?: string[] // no closed solids, so overlaps with them can be missed
   motion: { joint: string; kind: 'hinge' | 'slide'; a: string; b: string; from: number; to: number; worst: number; volume: number }[]
   making: { refs: string[]; process: string; name: string; findings: { rule: string; text: string; faces: number[] }[] }[]
   strength: {
@@ -133,6 +136,7 @@ declare module 'claude-code' {
     'live-cad': {
       models: Shaped<Record<string, Model>>
       current: Shaped<string>
+      last: Shaped<string>
       entries: Shaped<Entry[]>
       limits: Shaped<Limits>
     }

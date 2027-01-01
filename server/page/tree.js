@@ -54,7 +54,7 @@ function flatten() {
 }
 
 export function buildTree(force = false) {
-  const parts = app.viewer.model?.parts ?? [];
+  const { model } = app.viewer, { parts } = model?.of ?? model ?? { parts: [] }; // played back, a model also draws what just left
   const next = `${!!app.state?.model} ${parts.map(p => `${p.ref} ${p.mesh.hash}`).join()}`;
   // The same parts: leave the rows as they are.
   if (next === signature && !force) return updateTree();
@@ -102,6 +102,8 @@ function fillRow(row, i) {
   row.setAttribute('aria-selected', sel);
   row.twist.style.visibility = node.kids.length ? '' : 'hidden';
   if (node.kids.length) row.setAttribute('aria-expanded', isOpen(node)); else row.removeAttribute('aria-expanded');
+  row.twist.title = isOpen(node) ? 'Collapse' : 'Expand';
+  row.twist.setAttribute('aria-label', row.twist.title);
   setIcon(row.mark, node.kind);
   row.name.textContent = node.label;
   row.number.textContent = node.number ?? '';

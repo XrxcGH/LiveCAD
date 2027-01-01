@@ -2,7 +2,7 @@
 import { el, button, iconButton, setIcon } from './ui.js';
 import { num, length, words, lengthField, fromLength } from './units.js';
 import { app } from './store.js';
-import { isPosed, limitsOf, valueOf } from './joints.js';
+import { isPosed, leaderOf, limitsOf, valueOf } from './joints.js';
 import { leave, pause, play as playRun, player, seek } from './simulation.js';
 
 const shown = (joint, value) => joint.kind === 'hinge' ? `${num(value, 1)}°` : words(length(value));
@@ -13,8 +13,24 @@ function rangeOf(joint) {
   const { box } = app.viewer.model;
   return limitsOf(joint, Math.ceil(box.min.distanceTo(box.max)));
 }
+// A hinge without limits goes round and round; its slider shows one turn.
+const isWheel = joint => joint.kind === 'hinge' && !joint.limits;
+export const reachOf = joint => isWheel(joint) ? [-Infinity, Infinity] : rangeOf(joint);
+export const clamp = (value, [low, high]) => Math.min(high, Math.max(low, value));
 
 let playing = null;
+
+// Ends a play or a simulation: every joint goes back to where it was set.
+export function halt() { playing?.stop(); leave(); }
+// By the slider, the number, or a hand in the view. The caller keeps the value within the limits.
+export function moveJoint(name, value) {
+  halt();
+  const { [name]: _, ...others } = app.view.pose;
+  // At 0 it is as built, which a pose does not list: a joint put back leaves the pose as it was.
+  app.update({ pose: value ? { ...others, [name]: value } : others });
+}
+// The keyboard starts at the slider of this joint.
+export const focusJoint = name => [...document.querySelectorAll('.joints input[type=range]')].find(s => s.getAttribute('aria-label') === name)?.focus();
 
 // Through the whole range and back to where it was, on this page only.
 function play(name, joint, changed) {
@@ -69,30 +85,30 @@ function simulation() {
 }
 
 export function motionPanel(host) {
-  const reset = button('Put all back', () => { playing?.stop(); leave(); app.update({ pose: {} }); });
+  const reset = button('Put all back', () => { halt(); app.update({ pose: {} }); });
   const list = el('div', { className: 'joints' }), none = el('p', { className: 'joints-none', textContent: 'Nothing in this model moves. Ask Claude to add a hinge or a slide.' });
   const { section, syncRun } = simulation();
   host.append(section, none, list, el('div', { className: 'buttons' }, reset));
   let built = null, rows = [];
 
   function row(name, joint, followers) {
-    const [low, high] = rangeOf(joint), set = value => {
-      playing?.stop();
-      leave();
-      app.update({ pose: { ...app.view.pose, [name]: Math.min(high, Math.max(low, value)) } });
+    const [low, high] = rangeOf(joint), set = value => moveJoint(name, clamp(value, reachOf(joint)));
+    let turns = 0; // the whole turns of a wheel, in degrees, which its slider leaves out
+    const slider = el('input', { type: 'range', min: low, max: high, step: 'any', 'aria-label': name, oninput: () => set(turns + Number(slider.value)) });
+    const stand = now => {
+      if (isWheel(joint) && Math.abs(now - turns) > 180) turns = 360 * Math.round(now / 360);
+      slider.value = now - turns;
     };
-    const slider = el('input', { type: 'range', min: low, max: high, step: 'any', 'aria-label': name, oninput: () => set(Number(slider.value)) });
     // An arrow key moves it by a hundredth, which `any` leaves to the browser.
     slider.onkeydown = e => {
       const way = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key];
-      if (way) { e.preventDefault(); set(Number(slider.value) + way * (high - low) / 100); }
+      if (way) { e.preventDefault(); set(turns + Number(slider.value) + way * (high - low) / 100); }
     };
     const value = el('input', { type: 'number', step: 'any', 'aria-label': `${name}, ${joint.kind === 'hinge' ? 'degrees' : length(0)[1]}` });
     value.onchange = () => set(joint.kind === 'hinge' ? Number(value.value) || 0 : fromLength(value.value));
     const run = iconButton('play', `Play ${name}`, () => {
       const same = playing?.name === name;
-      playing?.stop();
-      leave();
+      halt();
       if (!same) play(name, joint, () => list.isConnected && (sync(), true));
     });
     const follows = followers.map(([other, j]) => ({ other, joint: j, text: el('span') }));
@@ -100,14 +116,14 @@ export function motionPanel(host) {
       el('b', { textContent: name, title: name }), value, el('span', { className: 'quiet', textContent: joint.kind === 'hinge' ? '°' : length(0)[1] }), run, slider,
       el('div', { className: 'joint-ends' }, ...joint.limits ? [low, high].map(v => el('span', { textContent: shown(joint, v) })) : [el('span', { textContent: 'No limits' })]),
       ...follows.map(f => el('div', { className: 'joint-ends' }, el('span', { textContent: `${f.other} follows` }), f.text))));
-    return { name, joint, slider, value, run, follows };
+    return { name, joint, slider, stand, value, run, follows };
   }
 
   function sync() {
     const { joints } = app.viewer.model, { pose } = app.viewer.placed ?? app.view;
-    for (const { name, joint, slider, value, run, follows } of rows) {
+    for (const { name, joint, slider, stand, value, run, follows } of rows) {
       const now = valueOf(joints, name, pose), on = playing?.name === name;
-      slider.value = now;
+      stand(now);
       slider.setAttribute('aria-valuetext', shown(joint, now));
       if (document.activeElement !== value) value.value = field(joint, now);
       if (run.dataset.on !== String(on)) { run.dataset.on = on; setIcon(run, on ? 'pause' : 'play'); }
@@ -131,8 +147,7 @@ export function motionPanel(host) {
       playing?.stop();
       list.replaceChildren();
       const leads = [...joints].filter(([, j]) => !j.follows);
-      const leaderOf = name => joints.get(name).follows ? leaderOf(joints.get(name).follows[0]) : name;
-      rows = leads.map(([name, joint]) => row(name, joint, [...joints].filter(([other, j]) => j.follows && leaderOf(other) === name)));
+      rows = leads.map(([name, joint]) => row(name, joint, [...joints].filter(([other, j]) => j.follows && leaderOf(joints, other) === name)));
       none.hidden = rows.length > 0;
     }
     all();

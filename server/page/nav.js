@@ -10,7 +10,7 @@ export const PRESETS = {
     drag: (b, e) => b === 1 ? (e.ctrlKey ? 'pan' : e.shiftKey ? 'zoom' : 'orbit') : null },
 };
 
-export function createNav(canvas, viewer, { preset, camera, setCamera, hover, click, menu, onEmpty }) {
+export function createNav(canvas, viewer, { preset, camera, setCamera, hover, click, menu, grab }) {
   const pointers = new Map();
   let drag = null, pinch = null, held = 0;
 
@@ -26,14 +26,15 @@ export function createNav(canvas, viewer, { preset, camera, setCamera, hover, cl
 
   canvas.addEventListener('pointerdown', e => {
     canvas.parentElement.focus({ preventScroll: true });
-    if (viewer.gizmo.dragging || viewer.gizmo.axis) return;
+    // The handles take the left button only.
+    if (viewer.gizmo.dragging || viewer.gizmo.axis && e.button === 0) return;
     canvas.setPointerCapture(e.pointerId);
     const p = at(e);
     pointers.set(e.pointerId, p);
     if (pointers.size === 2) { clearTimeout(held); drag = null; pinch = measure(); return; }
     let action = null;
     if (e.pointerType === 'touch') action = 'orbit';
-    else if (e.button === 0) action = onEmpty(p) ? 'orbit' : null;
+    else if (e.button === 0) action = grab(p);
     else action = PRESETS[preset()].drag(e.button, e);
     drag = { action, start: p, last: p, moved: false, button: e.button };
     // A long press is the touch screen's right click.
@@ -65,6 +66,7 @@ export function createNav(canvas, viewer, { preset, camera, setCamera, hover, cl
     if (drag.action === 'orbit') setCamera(orbit(camera(), -dx * 0.4, dy * 0.4));
     else if (drag.action === 'pan') setCamera(pan(camera(), dx * mm(), dy * mm()));
     else if (drag.action === 'zoom') zoomAt(Math.exp(dy * 0.008), drag.start);
+    else drag.action?.to(p);
   });
 
   const end = e => {
@@ -88,7 +90,16 @@ export function createNav(canvas, viewer, { preset, camera, setCamera, hover, cl
     zoomAt(Math.exp(Math.max(-100, Math.min(100, delta)) * 0.002), at(e));
   }, { passive: false });
 
-  return { busy: () => pointers.size > 0 || viewer.gizmo.dragging };
+  // A part in the hand, also one that has not moved yet, goes back to where it was, and the drag is over. False when none is.
+  function putBack() {
+    if (!drag?.action?.back) return false;
+    drag.action.back();
+    drag.action = null;
+    drag.moved = true; // letting go is not a click
+    return true;
+  }
+
+  return { busy: () => pointers.size > 0 || viewer.gizmo.dragging, putBack };
 }
 
 export function keyCamera(key, shift, cam) {

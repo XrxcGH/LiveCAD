@@ -1,10 +1,11 @@
 // The dialogs of the other tools. Each shows what it does at once; the header keeps or cancels it.
-import { $, el, button, openDialog, closeDialog, say } from './ui.js';
+import { $, el, button, openDialog, closeDialog, dialogId, say } from './ui.js';
 import { num, length, lengthField, fromLength, volume, words } from './units.js';
 import { app } from './store.js';
 import { splitRef, partRefs, shownName, moveOf } from './refs.js';
 import { api, downloadUrl } from './net.js';
-import { measureRows, measureNote, itemRows, itemName } from './readout.js';
+import { info, measureRows, measureNote, itemRows, itemName } from './readout.js';
+import { centerOf } from './meshes.js';
 import { give, named, restore } from './lookui.js';
 
 // Where a dialog opens: at the top left of the view, or in the corner that covers the least of the selection.
@@ -30,23 +31,32 @@ const segments = (label, items) => el('div', { className: 'seg', role: 'group', 
 
 // ---- Section, explode, compare ----
 
-const axisRange = axis => {
-  const i = 'xyz'.indexOf(axis), box = app.viewer.model?.box;
-  return box && !box.isEmpty() ? [box.min.getComponent(i), box.max.getComponent(i)] : [-100, 100];
+// How far a box goes along an axis: that of the parts as they are shown, unless another is given.
+const axisRange = (axis, box = app.viewer.boxOf([])) => {
+  const i = 'xyz'.indexOf(axis);
+  return box.isEmpty() ? [-100, 100] : [box.min.getComponent(i), box.max.getComponent(i)];
 };
-const middle = axis => { const [a, b] = axisRange(axis); return Math.round((a + b) * 50) / 100; };
+// Through what is selected first, where it is shown, or through the middle of the model.
+function middle(axis) {
+  const found = info(app.view.selection[0] ?? ''), { part, kind, item } = found?.part.visible ? found : {}, [a, b] = axisRange(axis, part?.worldBox);
+  const at = item && kind !== 'part' ? centerOf(part.mesh, item).applyMatrix4(part.world)[axis] : a;
+  // Along an outer face, or through the far axis of a gentle curve, the cut would miss the part.
+  return Math.round((at > a + 0.01 && at < b - 0.01 ? at : (a + b) / 2) * 100) / 100;
+}
 // Keep the half that turns its cut face to the camera.
 const facing = axis => app.viewer.cam.position['xyz'.indexOf(axis)] < app.viewer.cam.target['xyz'.indexOf(axis)];
 const fresh = axis => ({ axis, offset: middle(axis), flip: facing(axis) });
+export const setSection = changes => app.update({ section: { ...app.view.section ?? fresh('x'), ...changes } });
+// How far the arrow on the cut goes; it is there while this dialog is open.
+export const cutRange = () => dialogId() === 'section' && app.view.section ? axisRange(app.view.section.axis) : null;
 
 export function sectionDialog(axis) {
   const before = app.view.section;
   if (!before || axis) app.update({ section: fresh(axis ?? 'x') });
-  const set = changes => app.update({ section: { ...app.view.section ?? fresh('x'), ...changes } });
-  const axes = [...'xyz'].map(a => button(a.toUpperCase(), () => set(fresh(a)), { title: `Cut across ${a.toUpperCase()}` }));
-  const flip = button('Flip', () => set({ flip: !app.view.section?.flip }));
-  const slider = el('input', { type: 'range', 'aria-label': 'Section position', oninput: () => set({ offset: Number(slider.value) }) });
-  const field = el('input', { type: 'number', step: 'any', 'aria-label': 'Section position', onchange: () => set({ offset: fromLength(field.value) }) });
+  const axes = [...'xyz'].map(a => button(a.toUpperCase(), () => setSection(fresh(a)), { title: `Cut across ${a.toUpperCase()}` }));
+  const flip = button('Flip', () => setSection({ flip: !app.view.section?.flip }));
+  const slider = el('input', { type: 'range', 'aria-label': 'Section position', oninput: () => setSection({ offset: Number(slider.value) }) });
+  const field = el('input', { type: 'number', step: 'any', 'aria-label': 'Section position', onchange: () => setSection({ offset: fromLength(field.value) }) });
   openDialog({
     id: 'section', title: 'Section view',
     body: [form(['Across', segments('Axis', axes)], ['Position', field, length(0)[1]]), slider, buttons(flip, off({ section: null }))],
@@ -215,7 +225,7 @@ export function exportDialog(refs) {
   // A cut list is one file; a DXF file holds one part, so different parts take a file each, as the server tells them apart.
   const fit = () => {
     const chosen = what.value === 'some' ? partRefs(refs) : [];
-    const shapes = new Set(app.viewer.model.parts.filter(p => !chosen.length || chosen.some(r => p.ref === r || p.ref.startsWith(`${r}/`))).map(p => [p.mesh.hash, p.info.process, p.info.k, app.look(p).material].join()));
+    const shapes = new Set(app.viewer.model.parts.filter(p => !chosen.length || chosen.some(r => p.ref === r || p.ref.startsWith(`${r}/`))).map(p => [p.mesh.hash, p.info.process, p.info.k, app.look(p).material, p.info.label].join()));
     const csv = kind.value === 'csv', forced = kind.value === 'sheets' || kind.value === 'dxf' && shapes.size > 1;
     each.disabled = csv || forced;
     each.checked = !csv && (forced || wanted);

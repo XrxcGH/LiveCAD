@@ -291,12 +291,20 @@ class Parts(Check):
                 self.assertGreater(above, 0.8, item["text"])
         self.assertIn(("Machined, 3 axes", d.H), [(x["text"], x["height"]) for x in canvas.items if x["type"] == "text"])
 
+    def test_title_block_shows_long_materials_whole(self):
+        canvas, long = d.Canvas(), "Alloy Steel 4140, Quenched and Tempered"
+        d._title_block(canvas, 0, 0, {"MATERIAL": long, "PROCESS": "Turned and milled", "MASS": "123.45 kg", "QTY": "9999"}, False)
+        texts = {i["text"] for i in canvas.items if i["type"] == "text"}
+        self.assertLessEqual({long, "Turned and milled", "123.45 kg", "9999"}, texts)
+
     def test_material_takes_the_room_of_short_names(self):
         long = "Alloy Steel 4140, Quenched and Tempered"
         for name, whole in (("Shaft", True), ("A Name That Fills Its Column to the Very End of the Line", False)):
             columns = d._parts_columns([(1, "GBX-401", name, 1, long)])
             self.assertEqual(sum(w for _, w in columns), d.TITLE_W)
             self.assertEqual(d.fit(long, columns[4][1] - 2, d.SMALL)[0] == long, whole)
+        columns = d._parts_columns([(1, "G-1", "Pin", 1, "X" * 60)])  # the headings keep their room
+        self.assertGreaterEqual(columns[2][1] - 2, d.width_of("NAME", d.SMALL))
 
     def test_no_solid(self):
         with self.assertRaises(ValueError):

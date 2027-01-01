@@ -8,7 +8,7 @@ export function splitRef(ref) {
 }
 export const partRefs = refs => [...new Set(refs.map(r => splitRef(r).part))];
 
-// A part may be labelled `constructor`: only the object's own keys are refs.
+// A part may be labeled `constructor`: only the object's own keys are refs.
 export const moveOf = (view, ref) => Object.hasOwn(view.moves, ref) ? view.moves[ref] : undefined;
 
 // What a person reads in a label or a ref: "GBX-101 Front Plate~2" is copy 2 of the Front Plate, number GBX-101.

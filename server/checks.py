@@ -125,3 +125,14 @@ def wrong_pose(joint, value):
 
 def part_of(ref):
     return ref.split("#", 1)[0]
+
+
+def sources(study):
+    """What strength.from_run said of the loads that it took from a simulation, each once."""
+    found = [load["from"] for load in study["loads"] if "from" in load]
+    return [one for i, one in enumerate(found) if one not in found[:i]]
+
+
+def studied_runs(parts):
+    """The names of the runs that the studies of these parts take their loads from."""
+    return {source["run"] for part in parts.values() if part.get("study") for source in sources(part["study"])}

@@ -1241,7 +1241,7 @@ def tube(part, lim):
         t = min((hit[0] for f in rounds if (hit := part.across(f, -1))), default=0)
     if not t:
         raise ValueError("no wall thickness found")
-    # an end has all of the part behind it and is square or mitered, up to 60 degrees
+    # an end has the whole part behind it and is square or mitered, up to 60 degrees
     ends = [f for f, n in normals.items()
             if abs(np.dot(n, axis)) > 0.5 and ((points - f.samples[0][0]) @ n).max() < 1e-4]
     profile = [f for f in part.faces if along(f, axis) and (f.width > 1.05 * t or np.ptp(f.points @ axis) > length / 2)]

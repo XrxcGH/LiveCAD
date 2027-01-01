@@ -113,6 +113,23 @@ class Strength(unittest.TestCase):
         self.assertAlmostEqual(at[1, 0], weight / 100 / 2, delta=0.05 * weight / 200)
         np.testing.assert_allclose(answer["reactions"], [0, 0, weight], atol=1e-6)
 
+    def test_a_part_that_turns(self):
+        """As from_run gives it: the pull at one point, and how fast the part turns about Z at its clamped end."""
+        bar = Box(100, 10, 10, align=(Align.MIN, Align.CENTER, Align.CENTER))
+        wall, tip = ends(bar, Axis.X)
+        own, still = 100 * 100 * RHO * 1e-9, (0, 0, 0)    # tonnes
+        spin = {**acceleration(still), "about": still, "turning": (0, 0, 1000), "speeding": still}
+        study(bar, wall, [spin, carried(tip, 0.1, at=(120, 0, 0))], material=ALU)
+        thrown = 1000**2 * (own * 50 + 1e-4 * 120)
+        np.testing.assert_allclose(solve(bar).reactions, (-thrown, 0, 0), atol=1e-3 * thrown)
+        # speeding up, every piece lags in proportion to how far out it is, which bends the bar more than one even pull
+        start = {**acceleration((0, -1e5 * 50 / 9806.65, 0)), "about": (50, 0, 0), "turning": still, "speeding": (0, 0, 1e5)}
+        answer = solve(study(bar, wall, [start], material=ALU))
+        np.testing.assert_allclose(answer.reactions, (0, 1e5 * own * 50, 0), atol=1e-3 * 1e5 * own * 50)
+        most = 1e5 * own    # N/mm at the tip
+        sag = 11 * most * 100**4 / (120 * E * 10**4 / 12) + most * 100**2 / (3 * 5 / 6 * E / (2 * (1 + NU)) * 100)
+        self.assertAlmostEqual(answer.deflection, sag, delta=0.03 * sag)    # 0.44 mm, 0.30 under an even pull
+
     def test_torque_on_a_shaft(self):
         shaft = Cylinder(10, 80)
         base, top = ends(shaft, Axis.Z)
@@ -210,6 +227,28 @@ class Strength(unittest.TestCase):
         share = 1e-3 * 9806.65 / self.arm(40) + own * 9806.65 / (7.837 * stiff / 200**2)
         self.assertAlmostEqual(answer.buckling, 1 / share, delta=0.02 / share)     # 246, 350 with no arm
         self.assertTrue(any("turns about its own center" in note for note in answer.notes))
+
+    def test_what_a_joint_carries_counts_for_the_frequency_alone(self):
+        """As from_run gives it: a force at a point, and the mass that it is the weight of."""
+        post = Box(10, 10, 200)
+        base, top = ends(post, Axis.Z)
+        own, middle = 10 * 10 * 200 * RHO * 1e-9, (0, 0, 100)
+        push, loads = force(top, (0, 0, -1e-3 * 9806.65), middle), [acceleration((0, 0, -1))]
+        alone, moved, by_hand = (solve(study(post, base, [*loads, one], material=ALU, above=150))
+                                 for one in (push, {**push, "inert": 1}, carried(top, 1, middle)))
+        first = sqrt(3 * E * 10**4 / 12 / 200**3 / (1e-3 + 0.2427 * own)) / (2 * pi)     # 23 Hz, and 203 without it
+        self.assertAlmostEqual(moved.frequency, first, delta=0.02 * first)
+        self.assertAlmostEqual(moved.frequency, by_hand.frequency, delta=1e-3 * first)
+        self.assertEqual((alone.ok, moved.ok), (True, False))
+        np.testing.assert_allclose(moved.reactions, [0, 0, (1e-3 + own) * 9806.65], atol=1e-3)    # once, not twice
+        for key, share in (("buckling", 1e-3), ("stress", 1e-2), ("deflection", 1e-3)):    # as in test_column_buckles
+            self.assertAlmostEqual(getattr(moved, key), getattr(alone, key), delta=share * getattr(alone, key))
+        self.assertTrue(any("carried(faces, kg)" in note for note in alone.notes))
+        self.assertFalse(any("carried(faces, kg)" in note for note in moved.notes))
+        self.assertTrue(any("as carried() says, in a study without from_run." in note for note in moved.notes))
+        self.assertEqual([any("leaves out a loose part" in note for note in one.notes) for one in (alone, moved, by_hand)],
+                         [False, True, False])
+        self.assertTrue(any(note.endswith("as carried() says.") for note in by_hand.notes))
 
     def test_what_stands_on_a_wide_face(self):
         post = Box(10, 10, 40) + Pos(0, 0, 25) * Box(100, 100, 10)

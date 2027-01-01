@@ -24,6 +24,7 @@ KINDS = {"request": ("text",), "question": ("question", "answer"), "opened": ("h
          "tokens": ("model", "category", "input", "output", "cache_read", "cache_write")}
 COUNTS = ("input", "output", "cache_read", "cache_write")
 ASSEMBLIES = 12  # pictures of them at most
+FILM_WAIT = 180  # seconds a report waits for a film that is being made: a request may end after 300 without an answer
 IDENTITY = [float(i % 5 == 0) for i in range(16)]
 WAITING = "Waiting for the person"
 METHOD = [
@@ -140,22 +141,32 @@ class Binder:
                 "tokens": [{"model": m, **{k: c[k] for k in COUNTS}} for m, c in models.items()],
                 "windows": [{"kind": w, "used": round(u, 1)} for w, u in windows.items()]}
 
+    def row_of(self, ref, title):
+        """(what sets a part apart, in a list and as a file, its mass in g, its order), with the title of its material.
+        Call with the lock held."""
+        part = self.parts[ref]
+        volume, density = self.mesh(part["mesh"])["volume"], self.density(ref, part)
+        grams = volume * density / 1000 if density and volume > 0 else None
+        # what its sheet and the order list say counts too; a made part's order is only of its material, and that of a
+        # unit is of all of it
+        order = part.get("order") if part.get("process") == "bought" and not part.get("unit") else None
+        said = json.dumps([part.get("drawing") or {}, part.get("k"), order], sort_keys=True)
+        return (part["mesh"], part["label"], part.get("process"), title, grams, said), grams, order
+
     def parts_list(self, refs=None):
         """(make, buy, wires, assemblies) of these parts of the shown build, or of all. Each part that is made or
         bought has `refs`: for every one of it a list, of one ref or of all in a unit. Call with the lock held."""
         make, wires, groups, units = {}, [], {}, {}
-        titles = {m["name"]: m["title"] for m in self.catalog["list"]} if self.catalog else {}
-        for ref in self.parts if refs is None else refs:
-            part = self.parts[ref]
-            header, look = self.mesh(part["mesh"]), self.part_looks.get(ref, {})
-            density = look.get("density") or (self.catalog["density"][look["material"]] if "material" in look
-                                              else part["density"])
-            grams = header["volume"] * density / 1000 if density and header["volume"] > 0 else None
+        for ref, title in self.titles(self.parts if refs is None else refs).items():
+            part, (key, grams, order) = self.parts[ref], self.row_of(ref, title)
             steps = ref.split("/")
             inside = part["unit"].count("/") + 1 if part.get("unit") else len(steps)
             rows = {"/".join(steps[:n]): None for n in range(1, inside)}
             # a part or a unit has a row only for its limit; by index, as the ref of a part may be shortened
-            rows |= {one["ref"]: one for one in (self.weighed["limits"][i] for i in part.get("limits", ()))}
+            for one in (self.weighed["limits"][i] for i in part.get("limits", ())):
+                if not ref.startswith(one["ref"]):  # shortened: its row stands under the end of the whole path
+                    rows.pop(next((path for path in rows if one["ref"].endswith(f"/{path}")), None), None)
+                rows[one["ref"]] = one
             for path, one in rows.items():
                 group = groups.setdefault(path, {"name": path.split("/")[-1], "level": path.count("/"), "parts": 0, "mass": 0})
                 group["parts"] += 1
@@ -168,20 +179,14 @@ class Binder:
                               "from": str(w["start"]), "to": str(w["end"])})
                 if part.get("process") != "bought":  # a bought one is to be ordered too
                     continue
-            material = look.get("material") or part["material"]
-            title = titles.get(material, material)
             if part.get("unit"):  # bought in one piece
                 unit = units.setdefault(part["unit"], {"refs": [], "mass": 0, "materials": set(), "order": part.get("order")})
                 unit["refs"].append(ref)
                 unit["mass"] += grams or 0
                 unit["materials"].add(title)
                 continue
-            # what its sheet and the order list say counts too; a made part's order is only of its material
-            order = part.get("order") if part.get("process") == "bought" else None
-            said = json.dumps([part.get("drawing") or {}, part.get("k"), order], sort_keys=True)
-            key = part["mesh"], part["label"], part.get("process"), title, grams, said
             row = make.setdefault(key, {"name": part["label"], "quantity": 0, "process": PROCESSES.get(part.get("process")),
-                                        "material": title, "mass": grams, "size": [round(b - a, 2) for a, b in zip(*header["bbox"])],
+                                        "material": title, "mass": grams, "size": [round(b - a, 2) for a, b in zip(*self.mesh(part["mesh"])["bbox"])],
                                         "bought": part.get("process") == "bought", "order": order, "refs": []})
             row["quantity"] += 1
             row["refs"].append([ref])
@@ -261,16 +266,20 @@ class Binder:
         cuts = {}
         for o in c["overlaps"]:
             if o["kind"] == "overlap":  # the same two parts in another place are the same finding
-                row = cuts.setdefault((name(o["a"]), name(o["b"])), {"a": name(o["a"]), "b": name(o["b"]), "count": 0, "volume": 0, "depth": 0})
-                row["count"] += o["count"]
-                row |= {k: max(row[k], o[k]) for k in ("volume", "depth")}
+                pairs = Counter((name(a), name(b)) for a, b in o.get("pairs") or [[o["a"], o["b"]]])
+                pairs[name(o["a"]), name(o["b"])] += o["count"] - pairs.total()  # only the first 50 are listed
+                for (a, b), count in pairs.items():
+                    row = cuts.setdefault((a, b), {"a": a, "b": b, "count": 0, "volume": 0, "depth": 0})
+                    row["count"] += count
+                    row |= {k: max(row[k], o[k]) for k in ("volume", "depth")}
         limits = self.weighed["limits"]
         return {"build": c["build"], "seconds": c["seconds"], "error": c["error"],
-                "limits": len(limits), "over": sum(one["mass"] > one["max"] for one in limits), "open": self.open_limits(),
+                "findings": self.troubles(), "limits": len(limits), "over": sum(one["mass"] > one["max"] for one in limits), "open": self.open_limits(),
                 "fits": sum(o["kind"] == "fit" for o in c["overlaps"]),
                 "overlaps": list(cuts.values()),
                 "motion": [{**m, "a": name(m["a"]), "b": name(m["b"])} for m in c["motion"]],
                 "loose": [[name(r) for r in group] for group in c["loose"]],
+                "unclosed": list(dict.fromkeys(map(name, c["unclosed"]))),
                 "making": [{"name": name(m["refs"][0]), "quantity": len(m["refs"]), "process": m["name"],
                             "findings": [f["text"] for f in m["findings"]]} for m in c["making"]],
                 "strength": [{"name": name(s["refs"][0]), **{k: s.get(k) for k in (
@@ -279,10 +288,15 @@ class Binder:
 
     def report(self, path, body, by):
         """Write the report to `path`; the answer says how long it is."""
+        with self.cond:  # the page draws the pictures, and the report lists the film
+            self.cond.wait_for(lambda: self.closing or not self.filming, FILM_WAIT)
+            film = "still running" if self.filming else self.film and self.film["error"]  # it may have failed before this
+        self.wait(lambda: self.closing or self.settled(), 60)  # a save or a new material during the film starts the build or its checks again
         self.materials()  # for their names
         with self.cond:
             need(self.build["shown"] is not None, "nothing is built yet")
-            need(self.current_build(self.build["shown"]), "the model does not build now: fix it, then make the report")
+            need(self.done >= self.wanted, "the model is still building: ask for the report again")
+            need(self.build["status"] == "ok", "the model does not build now: fix it, then make the report")
             label = next(iter(self.parts)).split("/")[0]
             code, title = parted(label)
             make, buy, wires, assemblies = self.parts_list()
@@ -290,9 +304,9 @@ class Binder:
             facts = {"utc_offset": time.localtime().tm_gmtoff // 60, "title": title, "number": code, "file": os.path.basename(self.shown_path), "date": time.strftime("%Y-%m-%d"),
                      "build": self.build["shown"], "make": make, "buy": buy, "order": listed(self.parts.values(), self.supplies()),
                      "wires": wires, "assemblies": assemblies,
-                     "checks": self.checked(), "method": METHOD,
+                     "checks": self.checked(), "checking": bool(self.checks and self.checks["running"]), "method": METHOD,
                      "summary_of_model": {"parts": len(self.parts), "different": len(make) + len(buy), "mass": self.weighed["total"],
-                                          "size": [b - a for a, b in zip(low, high)], "missing_mass": len(self.weighed["missing"])},
+                                          "size": [b - a for a, b in zip(low, high)], "missing_mass": len(self.weighed["missing"]) + len(self.weighed["surfaces"])},
                      "builds": [{"id": e["id"], "time": e["time"], "seconds": e["seconds"], "parts": e["summary"]["parts"],
                                  "mass": (e.get("mass") or {}).get("total"), "change": built_text(e["summary"], e["change"])[0]}
                                 for e in self.history.values()
@@ -328,7 +342,8 @@ class Binder:
         lost = [what for what, there in (("requirements", notes["requirement"]), ("documents", notes["document"]),
                                          ("decisions", notes["decision"]), ("pictures", facts["pictures"]),
                                          ("checks of this build", facts["checks"]), ("requests", told["requests"])) if not there]
-        return {"path": path, "pages": answer["pages"], "missing": lost, "undrawn": undrawn}
+        return {"path": path, "pages": answer["pages"], "missing": lost, "undrawn": undrawn,
+                "film": film}
 
 
 def check_report(body):

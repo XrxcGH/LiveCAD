@@ -21,7 +21,7 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - run: uv run --no-project --python ">=3.12,<3.15" server/test_server.py
       - run: uv run --no-project --python ">=3.12,<3.15" server/test_checks.py
-      - run: uv run --no-project --python ">=3.12,<3.15" --with "reportlab==5.2.*" --with pypdf python server/test_report.py
+      - run: uv run --no-project --python ">=3.12,<3.15" --with "reportlab==5.2.*" --with "pypdf>=7.2" python server/test_report.py
   shapes:
     strategy:
       fail-fast: false
@@ -50,12 +50,16 @@ jobs:
       - run: claude plugin validate .
       - run: claude plugin test .
   page:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [basics by_hand stressed, fixed, spaced]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv run --no-project --python ">=3.12,<3.15" --with playwright python server/test_page.py
+      - run: uv run --no-project --python ">=3.12,<3.15" --with playwright python server/test_page.py ${{ matrix.part }}
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 20

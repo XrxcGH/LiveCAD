@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -16,6 +17,9 @@ from checks import Bad, need
 HERE = Path(__file__).resolve().parent
 IDLE = 2  # warm workers kept
 MEMORY_LIMIT = 1e9 * float(os.environ.get("LIVE_CAD_MEMORY") or 4)  # of a worker at its job; a file can ask for any amount
+# A model script needs no access keys. uv keeps its own, for a private package index.
+# GIT_CONFIG_KEY_0 is a setting's name, and git fails without it.
+SECRET = re.compile(r"(?!UV_|GIT_CONFIG_KEY_).*(TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|PASS$|_PWD$|KEYS?(_|$)|(^|_)PAT(_|$))", re.I)
 LARGE, LOW = 1e9, 5e8  # a worker over LARGE is stopped when less than LOW is left for everything on the computer
 
 
@@ -27,6 +31,7 @@ class Worker:
     def __init__(self, data, script="worker.py"):
         self.script = script
         self.pid = None
+        self.killed = False
         self.used = False  # has it had a job
         self.most = 0  # memory seen at this job
         self.started = threading.Event()  # set when ready, or when it died before that
@@ -35,7 +40,7 @@ class Worker:
         self.process = None
         uv = os.environ.get("UV") or shutil.which("uv") or "uv"
         # Without compiled bytecode every worker would take most of a minute to import the CAD kernel.
-        env = {**os.environ, "PYTHONUTF8": "1", "UV_COMPILE_BYTECODE": "1",
+        env = {**{k: v for k, v in os.environ.items() if not SECRET.match(k)}, "PYTHONUTF8": "1", "UV_COMPILE_BYTECODE": "1",
                "LIVE_CAD_KEEP": str(data / "kept")}  # for keep.py and strength.py in library/
         env.pop("PYTHONDONTWRITEBYTECODE", None)
         try:
@@ -119,6 +124,7 @@ class Worker:
         return f" at {self.most / 1e9:.1f} GB of memory" if self.most > LARGE else ""
 
     def kill(self, now=False):
+        self.killed = True
         if self.process is None:
             return
         # On Windows killing `uv` leaves its Python running, so kill that by its own pid.
@@ -194,10 +200,14 @@ class Pool:
         for old in extra:
             self.drop(old)
 
-    def rest(self):
-        """Let the idle ones go: the work went on in another model. The next job starts one again."""
+    def rest(self, again=False):
+        """Let the idle ones go: the work went on in another model. The next job starts one again. With `again`, after
+        a job that did not end the rest, and not while a build or its checks still need one."""
         with self.cond:
-            self.resting = True  # a check under way still finishes, and then lets its worker go too
+            if again and (not self.resting or self.wanted > self.done or self.unchecked()
+                          or self.checks and self.checks["running"]):
+                return
+            self.resting = True  # a build under way is still checked, and then lets its worker go too
             idle, self.idle = self.idle + self.idle_solver(), []
         for worker in idle:
             self.drop(worker)
@@ -225,7 +235,7 @@ class Pool:
 
     def query(self, job, timeout):
         """Run one job in a warm worker; a build never waits for it."""
-        if job.get("job") != "check":
+        if job.get("job") not in ("check", "materials"):  # a window asks for the materials by itself
             with self.cond:
                 self.resting = False
         with self.asking:

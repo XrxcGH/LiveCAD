@@ -2,6 +2,62 @@
 
 What changed for you in each version.
 
+## 0.6.0
+
+### New
+
+- **Drag a part that moves.** A part on a hinge or a slide follows the mouse in the view, stops at its limits, and takes along what hangs on it. Escape puts it back. A hinge without limits turns as far as you like. The right-click menu has "Turn or slide…" for the same by slider and number.
+- **Cut where you point.** The section goes through the face, edge, or part that is selected, and through the center of a hole. While the Section dialog is open, an arrow in the view pulls the cut.
+- **Loads from a simulation.** Claude can give a simulation a name, such as "Lift", and the strength study of a part then takes its loads from that run. They are the forces and moments in the joints of the part, and its own weight and acceleration, at the moment when they are largest. The Checks panel says when the run is out of date, such as after a part got heavier or a joint moved. The loads are in `NAME.loads.json` beside the model.
+- **The model opened last.** When you come back to a conversation, the CAD panel offers the model that was opened last. Nothing runs until you click it.
+- **An add-on for student competition robots.** [live-cad-robotics](https://github.com/XrxcGH/LiveCAD-Robotics) has motors, drive math, and season checks. It is a plugin of its own in the same marketplace, so Live CAD does not grow or slow down if you leave it out.
+
+### Changed
+
+- Claude saves after each part that it makes, and a complex part feature by feature, so that you can watch. When several made parts arrive at once, Live CAD tells Claude.
+- The README says how to turn on automatic updates, and how to update by hand.
+- Claude opens a new design without waiting for the first build, and reads only the pages it needs of a long PDF.
+- `film` answers after a few seconds while the film goes on in the window.
+- `report` waits for a film that is still being made, and says when it failed or is not done.
+- A shell command that names a watched file and saves it answers with the build, as an edit does.
+- A PDF export lists the titles of its sheets.
+- A model script no longer sees environment variables of your session that are named like keys, tokens, or passwords, except those of `uv`.
+- Claude knows how to estimate how warm a part gets, and what to ask of a part that is shaken.
+- Claude keeps labels, materials, and studies outside `@kept` functions, so that changing one builds no shape again.
+
+### Fixed
+
+- The activity list says that Claude made a file or a film when Claude did. Before, it named you.
+- A film no longer stops with "the page made no progress for 60 s" when the graphics chip is busy.
+- A film whose video encoder fails says why. Before, it said after a minute that the page made no progress.
+- Claude was told to use the forces in a joint for the parts on both sides of it. They are right for the part that the joint moves. The part that holds the joint gets the opposite, turned with the joint. When a strength study in your model has loads that were copied from a simulation, ask Claude to take them from a run with a name instead.
+- An open surface, such as a face without a thickness, or a part that is no closed solid, stopped all checks when it touched another part. Now the checks go on, and the Checks panel, Claude, and the report name each part whose overlaps can be missed because of this.
+- When a simulation cannot run because the surface of a part has a gap, the message names that part.
+- Playing back earlier builds while a finding of the checks is lit no longer leaves its colors on the model.
+- A model that imports from folders inside folders builds as fast as others. Before, the process that builds it ended after every build, and the next one could wait for a new process to start.
+- Escape right after a click on a finding always puts the view back, also when a build takes out a part at that moment.
+- In a narrow window, a finding that is lit gets its new color when its mass limit is kept or broken, also while the Checks panel is closed.
+- A finding that is lit stays lit while a new build is checked, and goes out only when it is gone.
+- A material that you set in the window is checked also when you open another model right after it.
+- Checks start again when the process that they wait for has stopped, such as for want of memory. If it cannot start, they say why.
+- When a mass limit is not known to be kept because of an open surface, the report counts that surface among the parts without a mass.
+- Claude reads a mass limit in kg with three decimals, such as 12.345, and still sees the numbers when the name of the part is very long.
+- A model that rests while you work on another one is still checked when its build used a lot of memory or left something running, and no longer holds on to memory after a failed build or when its window loads again, except where it has to measure what is selected.
+- While an earlier build plays back, the part list no longer shows parts that the build took out.
+- Bushings, keys, retaining rings, sprockets, O-rings, pipe flanges, and the rails and motors of `bd_warehouse` count as bought without a word in the script. Before, the cut list and the report had them as parts to make, and each got a drawing.
+- A pin, a bushing, or another part without a thread that is too large for its hole, by more than a press fit, is now an overlap. Before, it passed as a screw in its thread when one of the two parts was bought or had a thread somewhere else. A bought screw from a file that is drawn without its thread is then an overlap too, until Claude names the thread on the drawing of the part with the hole. The finding says how.
+- A retaining ring of `bd_warehouse` in the groove of its standard is no longer an overlap.
+- An assembly that is there more than once has the same number, such as "Lift <1>", in the mass limits as in the tree.
+- The report lists an assembly with a mass limit once, also when it is nested very deep.
+- Long material names, such as "Alloy Steel 4140, Quenched and Tempered", are no longer cut in the title block of a drawing.
+- The parts list of an assembly drawing no longer cuts its heading NAME to "N…" when the names are short and a material is long.
+- A density or an infill that you set in the window now counts in the strength study too, at once, and the result says so. Before, the study kept the density of the script without a word, so a part under its own weight could pass that should have failed. For an infill, stiffness and strength are still those of the solid material, and the result says that as well.
+- One file for each part no longer puts parts of the same shape with another number, material, or mass into one file. Before, two such parts gave one drawing with a wrong mass. The Export window gives parts with another number or material a DXF file of their own too.
+- A label, material, mass limit, or anything else that a script sets on a builder, such as `p.label` after `with BuildPart() as p:`, is no longer lost.
+- Words in the heads of the report's tables, such as "Number", no longer break in two.
+- The Checks panel shows the numbers of parts that have the same name and are not copies, such as "TST-101 Bracket" and "TST-102 Bracket". Before, it counted them as "Bracket × 2". An overlap between several pairs now names its parts, up to 50 pairs, in the report too.
+- The window is easier to read and to use with a screen reader: more contrast for the letters of the view cube and the axes, a name for the tabs, and "Collapse" on a row of the tree that is open.
+
 ## 0.5.0
 
 ### New

@@ -12,6 +12,7 @@ import { revert } from './props.js';
 function onKey(e) {
   if (e.key === 'Escape') {
     e.preventDefault();
+    if (app.nav.putBack()) return;
     if (closeMenu()) return;
     // First the field: a search is cleared, and a property goes back to what it was.
     if (e.target.matches('input[type=search]') && e.target.value) { e.target.value = ''; return e.target.dispatchEvent(new Event('input')); }

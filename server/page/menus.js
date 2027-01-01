@@ -11,6 +11,8 @@ import { clearHistory } from './playback.js';
 import { filmDialog } from './filmui.js';
 import { appearanceDialog, materialDialog } from './lookui.js';
 import { sectionDialog, moveDialog, transparentDialog, noteDialog, exportDialog } from './tools.js';
+import { jointOf } from './drag.js';
+import { focusJoint } from './motionui.js';
 
 const then = run => () => { run(); app.refresh(); };
 export const isLive = () => !app.past || (say('This is an old build. Go back to live to change it.'), false);
@@ -49,7 +51,7 @@ export function contextMenu(target, x, y, from) {
   }
   const { refs, face, point } = target, past = !!app.past, hidden = new Set(app.view.hidden), mine = new Set(refs);
   const off = refs.every(r => hidden.has(r)), others = (app.viewer.model?.parts ?? []).map(p => p.ref).filter(r => !mine.has(r));
-  const copies = copiesOf(refs);
+  const copies = copiesOf(refs), moved = refs.map(jointOf).find(Boolean);
   openMenu(x, y, [
     { label: 'Properties…', run: () => openDock('properties') },
     { label: 'Assign material…', hint: 'Shift+M', disabled: past, run: then(() => materialDialog(refs)) },
@@ -65,6 +67,7 @@ export function contextMenu(target, x, y, from) {
     { label: 'Isolate', disabled: !others.length, run: () => { app.update({ hidden: others }); app.fit(refs); } },
     { label: 'Make transparent…', disabled: past, run: then(() => transparentDialog(refs)) },
     { label: 'Move…', hint: 'M', disabled: past, run: then(() => { app.update({ selection: refs }); moveDialog(); }) },
+    ...moved ? [{ label: 'Turn or slide…', disabled: past, run: () => { openDock('motion'); focusJoint(moved.name); } }] : [],
     '-',
     { label: 'Add a note for Claude', icon: 'note', disabled: past, run: then(() => noteDialog(face ? { ref: face, point } : { ref: refs[0] })) },
     '-',
@@ -97,7 +100,7 @@ export const unitItems = () => [['Millimeters and grams', false], ['Inches and p
   ({ label, checked: inInches() === on, run: () => { setInches(on); app.unitsChanged(); } }));
 export const historyItems = () => [
   { label: 'Make a film…', icon: 'film', run: () => filmDialog().then(app.refresh) },
-  { label: 'Clear the history…', disabled: !!app.past, run: clearHistory },
+  { label: 'Clear the history…', disabled: !!app.past, run: then(clearHistory) },
 ];
 
 export function mainItems() {
@@ -111,7 +114,7 @@ export function mainItems() {
     ...Object.entries(PRESETS).map(([name, preset]) => ({ label: preset.title, checked: app.preset === name, run: () => {
       app.preset = name;
       store('cad-mouse', name);
-      say(`${preset.help} Left-drag on empty space orbits.`, 8000);
+      say(`${preset.help} Left-drag orbits on empty space, and turns or slides a part that a joint moves.`, 8000);
     } })),
     '-', ...historyItems(),
   ];

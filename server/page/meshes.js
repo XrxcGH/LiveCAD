@@ -127,6 +127,18 @@ export function faceGeometry(mesh, face) {
   return g;
 }
 
+// The middle of a face or an edge, in mesh coordinates. That of a round face is on its axis, also when it goes only
+// part of the way round.
+export function centerOf(mesh, item) {
+  const center = new THREE.Vector3(...item.center);
+  if (item.type !== 'cylinder' || !item.count) return center;
+  const i = mesh.index[item.start] * 3, axis = new THREE.Vector3(...item.axis);
+  const point = new THREE.Vector3().fromArray(mesh.positions, i), normal = new THREE.Vector3().fromArray(mesh.normals, i);
+  // The whole face is on the side of this point where the axis is.
+  point.addScaledVector(normal, item.radius * Math.sign(center.clone().sub(point).dot(normal)));
+  return point.addScaledVector(axis, center.sub(point).dot(axis));
+}
+
 // Does every mesh edge have a partner? Only a closed part can be capped where it is cut.
 export function isClosed(mesh) {
   if (mesh.closed !== undefined) return mesh.closed;
