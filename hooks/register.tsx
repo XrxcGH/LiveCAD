@@ -9,6 +9,7 @@ const PANE = 'cad'
 // The engine wants each file to name the shared state that it reads: these are the same values everywhere.
 const models = atom({ plugin: 'live-cad', key: 'models' } as const, {}, { shape: 'models-1' })
 const current = atom({ plugin: 'live-cad', key: 'current' } as const, '', { shape: 'current-1' }) // the last one opened or edited
+const last = atom({ plugin: 'live-cad', key: 'last' } as const, '', { shape: 'last-1' }) // the file opened last, kept with the conversation
 
 const ref = { type: 'string', description: 'A part ("bracket/post"), a face ("bracket/post#face12"), or an edge ("bracket/post#edge7")' }
 const refs = { type: 'array', items: { type: 'string' } }
@@ -309,6 +310,7 @@ async function open($: EngineInterface, path: string, wait: number): Promise<str
   if (!(await $.fs.exists(file))) throw new Error(`There is no file ${file}`)
   await patch($, key, { path: file })
   await update($, current, () => key)
+  await update($, last, () => file, { lasts: 'transcript' })
   // shortcut: a server lives until the session ends, close it when dozens of open models take too much memory
   for (const other of running.keys()) if (other !== key) void call($, other, 'rest', {}).catch(() => undefined)
   await call($, key, 'open', { path: file, wait: 0 })
@@ -736,10 +738,12 @@ export const register: Register = on => {
     const fail = (error: unknown) => void $.ui.toast(messageOf(error))
     const set = (change: object) => call($, key, 'view', { ...change, by: 'person' }).then(next => keep($, key, next)).catch(fail)
 
-    if (!state?.model)
+    if (!state?.model) {
+      const before = await read($, last) // from before the session was closed: a script runs only once the person says so
       return (
         <Box flexDirection="column" gap={1}>
           <Text>Open a model, or ask Claude to make one.</Text>
+          {before && <Button key="again" label={`Open ${before.split(/[\\/]/).at(-1)} again`} onPress={() => void open($, before, 0).catch(fail)} />}
           <Input
             key="path"
             label="build123d script or STEP file"
@@ -750,6 +754,7 @@ export const register: Register = on => {
           <Text dimColor>A script runs when you open it and each time it is saved.</Text>
         </Box>
       )
+    }
 
     const { build, view, notes, activity } = state
     const isBusy = build.status === 'building' || build.status === 'setup'

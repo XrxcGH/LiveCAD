@@ -32,11 +32,12 @@ function ofLimit({ mass: grams, max }) {
 // The mass limits, over ones first. A limit counts its parts by index, as model.json lists them.
 function limited({ limits = [], missing = [], surfaces = [] }) {
   const { model } = app.viewer ?? {}, none = new Set([...missing, ...surfaces]);
+  const known = ref => model?.parts.some(p => p.ref === ref || p.ref.startsWith(`${ref}/`));
   return [...limits].sort((a, b) => isOver(b) - isOver(a)).map(one => {
     const over = isOver(one), by = one.mass - one.max, i = model?.limits?.findIndex(l => l.ref === one.ref);
     const refs = (model?.parts ?? []).filter(p => p.info.limits?.includes(i)).map(p => p.ref), without = refs.filter(r => none.has(r));
     const unknown = `${num(one.missing)} ${one.missing === 1 ? 'part has' : 'parts have'} no mass`;
-    return { key: `limit ${one.ref}`, title: shownName(one.ref), value: ofLimit(one), bad: over, open: !over && one.missing > 0, refs,
+    return { key: `limit ${one.ref}`, title: shownName(one.ref, known), value: ofLimit(one), bad: over, open: !over && one.missing > 0, refs,
       text: over ? `Over its limit by ${words(mass(by, digits(n => /[1-9]/.test(mass(by, n)[0]))))}.${one.missing ? ` ${unknown}, not counted.` : ''}`
         : one.missing ? `Not known to be kept: ${unknown}.` : 'Kept.',
       more: without.length ? [`Without a mass: ${names(without)}.`] : [],

@@ -260,7 +260,7 @@ def parts_of(roots):
             trsf = shape.global_location.wrapped.Transformation()
             joints.append((ref, shape.joint, [[trsf.Value(row, column) for column in range(1, 5)] for row in range(1, 4)]))
         if (most := getattr(shape, "max_mass", None)) is not None:
-            if isinstance(most, bool) or not isinstance(most, numbers.Real) or not 0 < most < 1e300:
+            if isinstance(most, bool) or not isinstance(most, numbers.Real) or not 0 < most < 1e30:
                 raise ValueError(f"{ref} has a max_mass of {most!r:.40}. Write its limit in kg, "
                                  "a number above 0, such as part.max_mass = 2.5.")
             counts = (*counts, len(limits))  # by index: a part's ref may be shortened

@@ -383,6 +383,19 @@ def fixed(page, api, load, picture, folder, errors):
     api("look", {"refs": ["machine/Gearbox/pin~2"], "density": None})
     page.locator("#dockClose").click()
 
+    # A build that is played back lists its own parts, without those that it took out.
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    taken = 0
+    for slot in page.locator("#track .slot").all()[:-1]:
+        slot.click()
+        page.wait_for_timeout(2000)
+        own, gone = page.evaluate("[app.viewer.model.of?.parts.length, app.pastBuild?.change?.removed.length]")
+        if own:
+            taken += gone or 0
+            assert page.locator("#partsCount").inner_text() == f"({own})", "the tree lists parts that the build no longer has"
+    assert taken, "no build that took a part out was played"
+    page.locator("#bLive").click()
+
 
 def turned(point, degrees):
     """A point after a turn about the X axis."""

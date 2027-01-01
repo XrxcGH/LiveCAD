@@ -27,6 +27,7 @@ class Worker:
     def __init__(self, data, script="worker.py"):
         self.script = script
         self.pid = None
+        self.killed = False
         self.used = False  # has it had a job
         self.most = 0  # memory seen at this job
         self.started = threading.Event()  # set when ready, or when it died before that
@@ -119,6 +120,7 @@ class Worker:
         return f" at {self.most / 1e9:.1f} GB of memory" if self.most > LARGE else ""
 
     def kill(self, now=False):
+        self.killed = True
         if self.process is None:
             return
         # On Windows killing `uv` leaves its Python running, so kill that by its own pid.
@@ -194,10 +196,14 @@ class Pool:
         for old in extra:
             self.drop(old)
 
-    def rest(self):
-        """Let the idle ones go: the work went on in another model. The next job starts one again."""
+    def rest(self, again=False):
+        """Let the idle ones go: the work went on in another model. The next job starts one again. With `again`, after
+        a job that did not end the rest, and not while a build or its checks still need one."""
         with self.cond:
-            self.resting = True  # a check under way still finishes, and then lets its worker go too
+            if again and (not self.resting or self.wanted > self.done or self.unchecked()
+                          or self.checks and self.checks["running"]):
+                return
+            self.resting = True  # a build under way is still checked, and then lets its worker go too
             idle, self.idle = self.idle + self.idle_solver(), []
         for worker in idle:
             self.drop(worker)
@@ -225,7 +231,7 @@ class Pool:
 
     def query(self, job, timeout):
         """Run one job in a warm worker; a build never waits for it."""
-        if job.get("job") != "check":
+        if job.get("job") not in ("check", "materials"):  # a window asks for the materials by itself
             with self.cond:
                 self.resting = False
         with self.asking:

@@ -1064,7 +1064,7 @@ result = Box(1, 1, 1)
         self.assertEqual([p["limits"] for p in model["parts"]], [[0], [0, 1]])
         status, state = self.look(["arm/box"], density=2)  # no rebuild needed
         self.assertEqual(state["mass"]["limits"][0], {**arm, "mass": 4.7, "missing": 0})
-        for most in ("0", "-1", "True", "'2'", "float('nan')", "float('inf')"):
+        for most in ("0", "-1", "True", "'2'", "float('nan')", "float('inf')", "1e40"):
             build = self.open("limits.py", script.format(most=most))["build"]
             self.assertEqual(build["status"], "error", most)
             self.assertRegex(build["error"]["message"], "arm has a max_mass of .*in kg", most)
@@ -1352,6 +1352,42 @@ class FakeWorker:
         self.dead = True
 
 
+class Rest(unittest.TestCase):
+    """A session that starts again, with real workers: what it does by itself leaves none of them."""
+
+    def test_nothing_waits_after_a_restart(self):
+        import app as module
+        folder = Path(tempfile.mkdtemp(prefix="cad-rest-"))
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        (folder / "data").mkdir()
+        app = module.App(folder / "data")
+        self.addCleanup(app.shutdown)
+
+        def until(ready):
+            with app.cond:
+                self.assertTrue(app.cond.wait_for(ready, 600), (app.build, app.checks, app.idle))
+
+        app.rest()  # the file of its last model is gone
+        until(lambda: app.build["status"] != "setup")
+        self.assertEqual((app.build["status"], app.build["error"]), ("idle", None))
+        self.assertTrue(app.materials()["list"])  # as the window asks for them
+        until(lambda: not app.workers)
+        scripts = {"error": "raise ValueError('odd')", "new": "from build123d import *\nresult = Compound(label='New')",
+                   "ok": "import threading, time\nfrom build123d import *\n"  # a thread left running: the build lets its worker go
+                         "threading.Thread(target=time.sleep, args=(1000,), daemon=True).start()\nresult = Box(1, 1, 1)"}
+        for status, script in scripts.items():
+            with self.subTest(status):
+                path = folder / f"{status}.py"
+                path.write_text(script, "utf-8")
+                generation = app.request(str(path))
+                app.rest()
+                # between a build that let its worker go and its checks there is none for a moment
+                until(lambda: app.done >= generation and not app.workers
+                      and (app.build["status"] != "ok" or app.checks and not app.checks["running"]))
+                self.assertEqual(app.build["status"], status, app.build)
+        self.assertEqual((app.checks["build"], app.checks["running"], app.checks["error"]), (app.build["shown"], False, None))
+
+
 class Units(unittest.TestCase):
     """Parts of the app with stand-ins for the workers: no server, no CAD kernel."""
 
@@ -1504,14 +1540,11 @@ class Units(unittest.TestCase):
             self.show(1)
             self.until(self.checked(1))
         self.assertEqual(app.checks["error"], "odd")
-        app.rest()  # no worker is left, and none is started for a check nobody asked for
-        self.show(2)
-        time.sleep(0.3)
-        self.assertEqual((app.idle, app.checks["build"]), ([], 1))
-        with app.cond:  # asked for: a worker is started for it
-            app.resting = False
-            app.cond.notify_all()
+        app.rest()
+        self.assertEqual(app.idle, [])
+        self.show(2)  # a worker is started for its checks, and then goes too
         self.until(self.checked(2))
+        self.until(lambda: not app.idle)
 
         def resting(job, timeout):
             app.rest()

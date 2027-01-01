@@ -54,7 +54,7 @@ function flatten() {
 }
 
 export function buildTree(force = false) {
-  const parts = app.viewer.model?.parts ?? [];
+  const { model } = app.viewer, { parts } = model?.of ?? model ?? { parts: [] }; // played back, a model also draws what just left
   const next = `${!!app.state?.model} ${parts.map(p => `${p.ref} ${p.mesh.hash}`).join()}`;
   // The same parts: leave the rows as they are.
   if (next === signature && !force) return updateTree();

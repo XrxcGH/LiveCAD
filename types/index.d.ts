@@ -134,6 +134,7 @@ declare module 'claude-code' {
     'live-cad': {
       models: Shaped<Record<string, Model>>
       current: Shaped<string>
+      last: Shaped<string>
       entries: Shaped<Entry[]>
       limits: Shaped<Limits>
     }

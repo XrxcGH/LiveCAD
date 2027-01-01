@@ -67,19 +67,21 @@ class Checker:
                              if bad else f"Passed, {open_} limit{'s' * (open_ != 1)} not checked" if open_
                              else "All checks passed", ok=not bad and not error, build=number_, detail=error or "")
                     self.touch()
-                resting = self.resting
-            if resting:
-                self.rest()
+            self.rest(again=True)
 
     def checkable(self):
         """Is there a build to check, and a warm worker that no build needs? Call with the lock held."""
-        number_ = self.build["shown"]
-        return (number_ is not None and self.current_build(number_) and (not self.checks or self.checks["build"] != number_)
-                and self.warmed(start=not self.resting))
+        return self.unchecked() and self.warmed()
 
-    def warmed(self, start=True):
-        """Is a warm worker idle? With `start`, one is started when none is there or coming. Call with the lock held."""
-        if start and not self.idle:
+    def unchecked(self):
+        """Does the shown build still wait for its checks? Call with the lock held."""
+        number_ = self.build["shown"]
+        return (number_ is not None and self.current_build(number_)
+                and (not self.checks or self.checks["build"] != number_))
+
+    def warmed(self):
+        """Is a warm worker idle? One is started when none is there or coming. Call with the lock held."""
+        if not self.idle:
             worker = self.spawn()
             self.idle.append(worker)
             threading.Thread(target=self.announce, args=(worker,), daemon=True).start()

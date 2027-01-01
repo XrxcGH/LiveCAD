@@ -3129,7 +3129,8 @@ def _balloons(canvas, anchors, box, scale):
 
 def _parts_columns(rows):
     """The material gets the room that the numbers and names leave."""
-    number, name, material = (max(width_of(str(row[i]), SMALL) for row in rows) + 3 for i in (1, 2, 4))
+    number, name, material = (max(width_of(str(row[i]), SMALL) for row in (*rows, ("", "NUMBER", "NAME", "", "MATERIAL"))) + 3
+                              for i in (1, 2, 4))
     number = max(20, min(number, 34))
     rest = TITLE_W - 24 - number
     material = max(46, min(material, rest - name))

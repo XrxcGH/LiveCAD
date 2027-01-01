@@ -172,6 +172,21 @@ test('the panel switches between the open models', async ($, on) => {
   await ui.unmount()
 })
 
+test('a session that is opened again offers its last model and runs nothing by itself', async ($, on) => {
+  const started: any[] = [], kept: any[] = []
+  const LAST = { plugin: 'live-cad', key: 'last' } as const
+  on('state.get', LAST, () => ({ value: { value: { shape: 'last-1', value: '/work/bracket.py' }, version: 1 } })) // as the engine brings it back
+  on('state.set', LAST, (_: unknown, e: any) => (kept.push(e), { value: { isSet: true, version: 2 } }))
+  await begin($, on, { started, state: OK })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(started).toEqual([])
+  await ui.press({ key: 'again' })
+  expect(await ui.find({ type: 'Text', text: 'bracket.py' })).toBeDefined()
+  expect(started.length).toBe(1)
+  expect(kept).toMatchObject([{ value: { value: '/work/bracket.py' }, lasts: 'transcript' }])
+  await ui.unmount()
+})
+
 test('view sends only what was asked, and reset clears the rest', async ($, on) => {
   const sent = await begin($, on)
   await $.tool.call({ tool: 'mcp__live-cad__view', explode: 0.5, nonsense: 1 })

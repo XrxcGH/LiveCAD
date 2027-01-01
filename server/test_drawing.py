@@ -297,6 +297,8 @@ class Parts(Check):
             columns = d._parts_columns([(1, "GBX-401", name, 1, long)])
             self.assertEqual(sum(w for _, w in columns), d.TITLE_W)
             self.assertEqual(d.fit(long, columns[4][1] - 2, d.SMALL)[0] == long, whole)
+        columns = d._parts_columns([(1, "G-1", "Pin", 1, "X" * 60)])  # the headings keep their room
+        self.assertGreaterEqual(columns[2][1] - 2, d.width_of("NAME", d.SMALL))
 
     def test_no_solid(self):
         with self.assertRaises(ValueError):

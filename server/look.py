@@ -297,6 +297,7 @@ class Looks:
     def materials(self):
         if self.catalog is None:
             self.catalog = self.query({"job": "materials"}, 60)["materials"]
+            self.rest(again=True)
         return self.catalog
 
     def set_look(self, refs, values, by="person"):
