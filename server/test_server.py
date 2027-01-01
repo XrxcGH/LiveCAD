@@ -1866,7 +1866,8 @@ class Units(unittest.TestCase):
             with mock.patch.object(app, "materials"), mock.patch.object(app, "shown", return_value={}), \
                     mock.patch.object(app, "query", return_value={"left": ["none"], "files": []}) as laid:
                 self.assertRaisesRegex(Exception, "nothing here", app.nest, "out", ["M/1", "M/2", "M/3", "M/4"], False)
-        self.assertEqual(laid.call_args[0][0]["parts"], [["M/1", "M/3", "M/4"], ["M/2"]])  # equal ones together, for the layout
+        asked = [call[0][0] for call in laid.call_args_list]  # a check in the background may ask too
+        self.assertEqual([job["parts"] for job in asked if "parts" in job][-1], [["M/1", "M/3", "M/4"], ["M/2"]])  # equal ones together, for the layout
 
     def test_sheet_layouts_by_stock(self):
         from checks import Bad
