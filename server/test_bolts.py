@@ -372,6 +372,25 @@ class Behind(Case):
         self.assertEqual(self.screws(self.flange(cap(6, 25, 20, 20)))["findings"], [])
         self.assertIn("Is it a relief hole?", self.only("held", self.flange()))
 
+    def test_a_screw_that_joins_the_base_to_something_else_does_not_make_a_relief_hole(self):
+        """A cover tapped by mistake over a clear base: a screw from the base into a frame says nothing of the cover."""
+        shapes = {"cover": plate(0, 10, [(4.2, 0, 0), (5.5, 20, 20)]), "base": plate(-12, 0, [(5.5, 0, 0), (5.5, 20, 20)]),
+                  "frame": plate(-24, -12, [(4.2, 20, 20)]), "screw": cap(10, 20), "other": cap(0, 20, 20, 20)}
+        self.assertIn("Is it a relief hole?", self.only("held", shapes))
+        # and one through the cover that is half a millimeter into the base does not hold it
+        shapes |= {"base": plate(-12, 0, [(5.5, 0, 0), (4.2, 20, 20)]), "other": cap(10, 10.5, 20, 20)}
+        del shapes["frame"]
+        found = self.screws(shapes)
+        self.assertIn("Is it a relief hole?", str(found["findings"]), found)
+
+    def test_a_level_hole_beside_the_nut_or_thread_in_the_same_part_is_checked(self):
+        nut = HexNut("M5-0.8")
+        high = nut.nut_thickness
+        trap = plate(0, 10, [(5, 0, 0)]) - b.Pos(0, 0, 0) * b.extrude(b.RegularPolygon(4.7, 6), high)
+        self.clean({"top": plate(10, 15, [(5.5, 0, 0)]), "trap": of(trap), "screw": cap(15, 20), "nut": of(nut, None)})
+        stepped = plate(-12, 0) - rod(4.2, -8.5, 0) - rod(5, -12, -8.5)
+        self.clean({"cover": plate(0, 5, [(5.5, 0, 0)]), "base": of(stepped), "screw": cap(5, 16)})
+
     def test_a_set_screw_in_the_spot_of_a_shaft(self):
         hub = rod(16, 0, 9) - rod(8, 0, 9) - b.Pos(8, 0, 4.5) * b.Rot(0, 90, 0) * b.Cylinder(1.65, 8)
         shaft = rod(8, 0, 9) - b.Pos(4, 0, 4.5) * b.Rot(0, 90, 0) * b.Cylinder(2.25, 3)
