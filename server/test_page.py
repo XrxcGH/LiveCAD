@@ -1744,9 +1744,12 @@ def shading(page, api, load, folder):
     comb = folder / "comb.py"
     comb.write_text(COMB, "utf-8")
     assert api("open", {"path": str(comb), "wait": 240})["build"]["status"] == "ok"
+    page.set_viewport_size({"width": 850, "height": 1290})  # `spaced` leaves another one
     load("light")
     page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
     wait_until(page, "window.app?.viewer.model")
+    # Without the edge lines, which a moving frame smooths in another way than a resting one.
+    page.evaluate("app.update({ mode: 'plain' })")
 
     def settled():
         seen = -1
@@ -1770,6 +1773,7 @@ def shading(page, api, load, folder):
         off = max(abs(shade - rest) for shade in seen)
         print(f"{name}: {len(seen)} frames, at most {off:.2f} of 255 from the resting {rest:.2f}", flush=True)
         assert off < 0.25, f"the shading goes off and on during {name}: {[round(s, 2) for s in seen]}"
+    page.evaluate("app.update({ mode: 'shaded' })")
     filmed_shading(page, api, folder)
 
 
