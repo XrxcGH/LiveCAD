@@ -22,7 +22,8 @@ import cad_steps
 import worker
 from cad_mesh import HEADERS, read_header, split
 from cad_script import LIBRARY
-from history import History, mesh_names, read_steps
+from cad_states import read_steps
+from history import History, mesh_names
 
 sys.path.append(LIBRARY)
 import machining  # noqa: E402
@@ -320,6 +321,7 @@ class Builds(Case):
         blank = self.meshes / steps[0][0]["mesh"]
         for damage, path in (("[{", file), ("[]", file), ("null", file), (good.replace("1.0", "NaN", 1), file),
                              (json.dumps({"tube": False, "steps": [{"mesh": "0" * 32, "matrix": [math.nan] * 16}]}), file),
+                             (json.dumps({"tube": False, "steps": [{"mesh": steps[0][0]["mesh"], "matrix": [10 ** 400] * 16}]}), file),
                              ("\0" * 100, blank)):
             path.write_text(damage, "utf-8")
             self.assertIsNone(read_steps(self.meshes, part, False), damage[:40])

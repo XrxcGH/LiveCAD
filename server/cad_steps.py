@@ -22,7 +22,7 @@ from OCP.TopoDS import TopoDS, TopoDS_Iterator
 from OCP.gp import gp_Pnt, gp_Vec
 
 from cad_mesh import HEADERS, ShapeMap, hashed, keys, mesh_of, properties, read_header, split, submap, write, xyz
-from history import read_steps
+from cad_states import read_steps
 
 MOST = 5       # earlier states of a part
 SEEN = ShapeMap()  # every shape that an operation made, without its place

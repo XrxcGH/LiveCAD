@@ -7,7 +7,8 @@ import shutil
 import sys
 import time
 
-from checks import MESH, RECORDED, number, vector
+from cad_states import read_steps
+from checks import RECORDED, number
 
 DISK_LIMIT = 1_000_000_000
 NUMBERED = re.compile(r"^[A-Z][A-Z0-9]{1,5}-\d{2,5}\s+")  # the part number before a name
@@ -70,22 +71,6 @@ def add_line(path, record):
 
 def mesh_names(file):
     return {p["mesh"] for p in json.loads(file.read_bytes())["parts"]}
-
-
-def read_steps(folder, name, tube):
-    """The steps that NAME.steps in the mesh folder holds for a part, or None: none, damaged, or made for a tube when
-    the part is none (or the other way round)."""
-    try:
-        kept = json.loads((folder / f"{name}.steps").read_bytes())
-        for step in kept["steps"]:
-            mesh, matrix = step["mesh"], step["matrix"]
-            if not MESH.fullmatch(mesh) or not (matrix is None or vector(matrix, 16)):  # nor NaN
-                return None
-            with open(folder / mesh, "rb") as f:
-                json.loads(f.read(int.from_bytes(f.read(4), "little")))
-        return kept["steps"] if tube is None or kept["tube"] == tube else None
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return None
 
 
 def read_entry(folder):
