@@ -64,6 +64,7 @@ What changed for you in each version.
 
 ### Fixed
 
+- The edge lines no longer look stronger while the model moves than when it rests.
 - In a video, the floor and its shadow move softly when a part comes under the model or goes, and no longer jump. A part that only got another place in the tree stays where it is instead of leaving and coming again.
 - The shading where parts meet no longer goes off and on in a rhythm while Claude works. A moving picture has it too, and a message that changes nothing in the picture no longer draws it again.
 - The activity list says that Claude made a file or a film when Claude did. Before, it named you.

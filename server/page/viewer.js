@@ -132,7 +132,11 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     shade();
     place(w, h);
     fade(h);
+    // shortcut: the lines of a part that is drawn alone keep their full strength; these are few.
+    const ink = main.lineMaterial, { opacity } = ink;
+    if (ink.transparent) ink.opacity *= ink.blendAlpha; else ink.blending = THREE.CustomBlending;
     refiner.quick(() => scenery(w, h, null), v.triangles <= HEAVY, camera, reach());
+    Object.assign(ink, { blending: THREE.NormalBlending, opacity });
   }
   function sample(n) {
     const [w, h] = pixelsOf();
