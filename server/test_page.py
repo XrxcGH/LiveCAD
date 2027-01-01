@@ -1576,8 +1576,21 @@ SHADES = """() => {
     shades.push(sum / (w * h * 3));
   };
 }"""
-# The most that a video frame may differ from the one before while a part comes, of 255, on average.
-JUMP = 1
+# A picture from above, drawn on its own: how many pixels, left of the model in the middle row, are a little darker
+# than the background. That is the soft shadow on the floor; without one, only the smooth edge of the model is.
+SHADOW = """async () => {
+  const { look, frame, VIEWS } = await import('/static/camera.js'), { viewer } = app;
+  app.setCamera(frame(look(viewer.cam, ...VIEWS.top), viewer.boxOf([]), 4 / 3));
+  const image = new Image();
+  image.src = viewer.shot(800, 600, () => {});
+  await image.decode();
+  const ctx = new OffscreenCanvas(800, 600).getContext('2d');
+  ctx.drawImage(image, 0, 0);
+  const row = ctx.getImageData(0, 300, 800, 1).data, gray = x => (row[x * 4] + row[x * 4 + 1] + row[x * 4 + 2]) / 3;
+  let soft = 0;
+  for (let x = 1; x < 400 && gray(0) - gray(x) < 40; x++) soft += gray(0) - gray(x) > 3;
+  return soft;
+}"""
 # One wall is made anew for nine frames, each of which takes 150 ms.
 SLOW = """async () => {
   const { Matrix4 } = await import('three'), { viewer } = app;
@@ -1614,7 +1627,7 @@ STEPS = """async () => {
   const from = history.builds.find(b => b.path.endsWith('under.py') && b.summary.parts).id;
   const options = { from, seconds: 9, camera: 'still', captions: false, specs: false, background: 'light' };
   const timeline = await layOut(history, options), studio = makeStudio('light');
-  const replay = createReplay(studio.viewer, timeline, 2, true), size = [480, 270], steps = [];
+  const replay = createReplay(studio.viewer, timeline, 2, true), size = [480, 270], steps = [], floor = [];
   const ctx = new OffscreenCanvas(...size).getContext('2d', { willReadFrequently: true });
   let before = null;
   for (let i = 0; i < timeline.seconds * 15; i++) {
@@ -1623,6 +1636,7 @@ STEPS = """async () => {
     let sum = 0;
     for (let k = 0; before && k < now.length; k += 4) sum += Math.abs(now[k] - before[k]);
     steps.push(sum / (now.length / 4));
+    floor.push(studio.viewer.floor());
     before = now;
   }
   // One second and more after the post has come, nothing moves: the frame as the video reaches it, and drawn alone.
@@ -1636,7 +1650,7 @@ STEPS = """async () => {
   for (let k = 0; k < frames[0].length; k += 4) short += Math.abs(frames[0][k] - frames[1][k]);
   replay.forget();
   disposeStudio(studio);
-  return { steps, starts: timeline.starts, short: short / (frames[0].length / 4), after: late - timeline.starts[1] };
+  return { steps, floor, starts: timeline.starts, short: short / (frames[0].length / 4), after: late - timeline.starts[1] };
 }"""
 
 
@@ -1649,15 +1663,20 @@ def filmed_shading(page, api, folder):
         assert api("open", {"path": str(under), "wait": 240})["build"]["status"] == "ok"
         wait_until(page, f"app.viewer.model?.id > {old} && app.viewer.model.id === app.state.build.shown", 120)
     seen = page.evaluate(STEPS)
-    steps, starts = seen["steps"], seen["starts"]
+    steps, floor, starts = seen["steps"], seen["floor"], seen["starts"]
     assert len(starts) >= 3, f"the video lacks builds: {starts}"
     second, third = (round(s * 15) for s in starts[1:3])
-    jump, moved = max(steps[second - 3:third - 3]), max(steps[third - 3:third + 12])
-    print(f"video: largest step as the post comes {jump:.2f}, as it changes its group {moved:.2f} of 255", flush=True)
+    # How far the floor goes as the post comes, and the shares of that way in one frame: the first, and the most.
+    way = floor[second - 3] - floor[third - 3]
+    moves = [(a - b) / way for a, b in zip(floor[second - 3:third - 3], floor[second - 2:third - 2])]
+    first, most = next(m for m in moves if m > 1e-6), max(moves)
+    moved = max(steps[third - 3:third + 12])
+    print(f"video: the floor goes {way:.0f} mm as the post comes, {first:.0%} in its first frame and at most "
+          f"{most:.0%} in one; the frames as the post changes its group differ by {moved:.2f} of 255", flush=True)
     print(f"video: {seen['after']:.1f} s after the post came, {seen['short']:.2f} from where it comes to rest", flush=True)
     assert seen["after"] > 1 and seen["short"] < 0.1, f"the floor stops partway: {seen['short']:.2f}"
     assert moved < 0.1, f"a part that changed its group leaves and comes again: {moved:.2f}"
-    assert jump < JUMP, f"the floor or its shadow jumps: {jump:.2f}"
+    assert way > 60 and first < 0.1 and most < 0.2 and min(moves) > -0.02, f"the floor jumps: {[round(m, 2) for m in moves if m]}"
 
 
 def shading(page, api, load, folder):
@@ -1678,6 +1697,12 @@ def shading(page, api, load, folder):
             page.wait_for_timeout(3000)
         return page.evaluate("shades.splice(0)")
 
+    soft = page.evaluate(SHADOW)
+    print(f"a picture on its own: {soft} pixels of floor shadow beside the model", flush=True)
+    assert soft > 15, "a lone picture has no floor shadow"
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    wait_until(page, "window.app?.viewer.model")
     page.evaluate(SHADES)
     page.evaluate("app.viewer.request()")
     rest = settled()[-1]

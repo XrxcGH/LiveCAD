@@ -123,7 +123,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
       const glide = part.visible && v.effects?.get(part.ref)?.offset;
       if (part.visible) box.union(glide ? part.worldBox.clone().translate(glide.clone().negate()) : part.worldBox);
     }
-    if (!box.isEmpty()) ground.update(box, v.ease);
+    ground.update(box, v.ease);
     grounded = true;
   }
   function quick() {
@@ -217,6 +217,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     still(samples);
     return canvas;
   };
+  v.floor = () => ground.mesh.position.z;
   v.lost = () => renderer.getContext().isContextLost();
   v.dispose = () => {
     stopRefining();

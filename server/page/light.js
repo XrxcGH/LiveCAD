@@ -99,16 +99,22 @@ export function createGround(renderer, scene) {
   const follow = new THREE.MeshBasicMaterial({ map: shadow.texture, toneMapped: false, depthTest: false, depthWrite: false,
     blending: THREE.CustomBlending, blendSrc: THREE.ConstantAlphaFactor, blendDst: THREE.OneMinusConstantAlphaFactor });
   const copy = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), follow);
-  let held = null; // the box that the shadow as shown stands for
+  copy.position.z = -0.5; // in front of `flat`, which looks down -Z from the origin
+  let held = null, mid = null; // the box that the floor as shown stands for, and one that it follows
 
   return {
     mesh,
     // Draws the shadow of what stands in `box`. Call when that changed. `share` below 1 goes only that far from
-    // the last floor and shadow to the new ones, so that neither jumps. An empty box lets the shadow go.
+    // the last floor and shadow to the new ones, so that neither jumps: the floor follows a box that follows the
+    // new one, and so starts and stops gently. An empty box lets the shadow go.
     update(box, share = 1) {
       if (box.isEmpty() && (!held || share >= 1)) return;
-      if (!held || share >= 1) { held = box.clone(); share = 1; }
-      else if (!box.isEmpty()) { held.min.lerp(box.min, share); held.max.lerp(box.max, share); }
+      if (!held || share >= 1) { held = box.clone(); mid = box.clone(); share = 1; }
+      else {
+        if (!box.isEmpty()) { mid.min.lerp(box.min, share); mid.max.lerp(box.max, share); }
+        held.min.lerp(mid.min, share);
+        held.max.lerp(mid.max, share);
+      }
       box = held;
       const size = box.getSize(new THREE.Vector3()), center = box.getCenter(new THREE.Vector3());
       const side = Math.max(size.x, size.y, size.z * 0.5) * 1.6, height = Math.max(size.z, side * 0.1);
