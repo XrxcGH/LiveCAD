@@ -793,11 +793,23 @@ result = Box(1, 1, 1)
     def test_6b_look_mass_and_materials(self):
         script = ("from build123d import *\nbox = Box(20, 20, 10)\n{turn}"
                   "peg = Pos({x}, 0, 0) * Box(10, 10, 10)\npeg.material = 'aluminum'\n")
+        # The build says whether the script chose a color, and which parts are a library's.
+        said = self.parts(self.open("painted.py", "from build123d import *\nfrom bd_warehouse.fastener import SocketHeadCapScrew\n"
+                                    "from bd_materials.finishes import zinc_plate\nfrom bd_materials.materials.metals import mild_steel\n"
+                                    "lid = Box(5, 5, 5)\nlid.material, lid.color = 'aluminum', Color('red')\n"
+                                    "pin = Pos(20) * Box(5, 5, 5)\npin.material = 'aluminum'\n"
+                                    "screw = Pos(40) * SocketHeadCapScrew('M5-0.8', 12, 'iso4762', simple=True)\nscrew.label = 'screw'\n"
+                                    "zinc = Pos(60) * SocketHeadCapScrew('M5-0.8', 12, 'iso4762', simple=True)\n"
+                                    "zinc.label, zinc.material = 'zinc', mild_steel(finish=zinc_plate())\n"))
+        self.assertEqual([(said[n]["painted"], "catalog" in said[n]) for n in ("lid", "pin")], [(True, False), (False, False)])
+        self.assertTrue(said["screw"]["catalog"])
+        self.assertEqual(said["screw"]["color"], "#2c2e33")  # black oxide, as sold; the library says zinc
+        self.assertNotEqual(said["zinc"]["color"], "#2c2e33")  # the script's finish wins
         state = self.open("look.py", script.format(turn="", x=40))
         build = state["build"]
         parts = self.parts(state)
         self.assertEqual((parts["peg"]["material"], parts["peg"]["density"]), ("alu_g6061_t6", 2.7))
-        self.assertEqual(parts["peg"]["color"], "#a9aeb5")  # like aluminum, not the catalog's near white
+        self.assertEqual(parts["peg"]["color"], "#d4d7db")  # like aluminum, not the catalog's near white
         self.assertIsNone(parts["box"]["material"])
         self.assertEqual(state["mass"]["missing"], ["box"])
         self.assertAlmostEqual(state["mass"]["total"], 2.7, places=6)
@@ -810,7 +822,7 @@ result = Box(1, 1, 1)
         colors = {m["name"]: m["color"] for m in catalog}
         self.assertEqual([colors[n] for n in ("mildsteel_g1018_cold_drawn", "gold_pure", "silver_pure", "hardwood_oak",
                                               "engineeredwood_mdf", "hardwood_beech")],
-                         ["#a3a6ab", "#f2cc6c", "#eeeeec", "#b8925f", "#b29370", "#c79e73"])
+                         ["#565a61", "#f2cc6c", "#eeeeec", "#b8925f", "#b29370", "#c79e73"])
         petg = next(m for m in catalog if m["name"] == "petg_generic")
         self.assertEqual((petg["group"], petg["density"]), ("plastics", 1.27))
         for refs, values in ((["box"], {"material": "unobtainium"}), (["box"], {"density": 0}),
@@ -1251,7 +1263,7 @@ result = Compound(label="M", children=[post, bar])
         self.assertEqual(film()[0], 409)  # no page
         for body in ({"path": "film.mp4"}, {"path": str(self.folder / "film.exe")}, {"size": [63, 64]},
                      {"size": [641, 480]}, {"size": [8192, 64]}, {"fps": 61}, {"fps": 0}, {"seconds": 3601},
-                     {"speed": 0}, {"speed": 1, "seconds": 1}, {"gap": 0}, {"camera": "x"}, {"specs": 1}, {"steps": 1}, {"nonsense": 1}, {"from": -1},
+                     {"speed": 0}, {"speed": 1, "seconds": 1}, {"gap": 0}, {"camera": "x"}, {"specs": 1}, {"steps": 1}, {"nonsense": 1}, {"from": -1}, {"colors": "rainbow"},
                      {"path": str(self.folder / "no" / "film.mp4")}):
             self.assertEqual(film(**body)[0], 400, body)
 

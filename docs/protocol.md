@@ -363,6 +363,7 @@ A film is playback saved as an MP4 file (H.264). The page draws every frame at i
   "captions": true,                // one line on what is being done, with the timeline
   "specs": true,                   // the table at the top right: number, size, mass, parts, builds, and time
   "background": "light",           // light | dark
+  "colors": "materials",           // materials | assemblies: one color for each top-level sub-assembly
   "motion": false,                 // after the last build, the machine runs: true, the poses to go through, like [{ "Lift": 300 }, {}], or "simulation"
   "steps": false,                  // show how parts are made, see Steps
   "wait": 120                      // answer when it is done, or after this many seconds

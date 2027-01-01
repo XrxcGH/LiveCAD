@@ -189,7 +189,7 @@ goal("Shoulder", 90, at=0.2); goal("Shoulder", 0, at=2)
 - Place copies with `part.moved(Location(...))`. It keeps the part's own place, which some bought parts have, such as bearings. Copies share one mesh, so hundreds of screws cost as much as one.
 - Put `@kept` (`from keep import kept`) before each function that makes a shape, and set labels, materials, and studies on what it returns: only changed shapes build.
 - Work on a part in its own file, then open the assembly.
-- `film` saves the history as a video, as a timelapse or in real time. Its `camera` can turn around the model, follow the parts being added, zoom out as the model grows, stand still, or turn as the window did. For the ones that keep an angle, set that angle first with `view`. When the model has joints, add `motion`: at the end the machine runs, through each joint or through the poses of its real work. The captions are what you said with `say`, so say what a person would want to read there. Add `steps` when the person wants to see how the parts were made. The script runs once more for it, so leave it out otherwise.
+- `film` saves the history as a video, as a timelapse or in real time. With `colors: "assemblies"` each top-level sub-assembly has its own color. Its `camera` can turn around the model, follow the parts being added, zoom out as the model grows, stand still, or turn as the window did. For the ones that keep an angle, set that angle first with `view`. When the model has joints, add `motion`: at the end the machine runs, through each joint or through the poses of its real work. The captions are what you said with `say`, so say what a person would want to read there. Add `steps` when the person wants to see how the parts were made. The script runs once more for it, so leave it out otherwise.
 
 ## Finish a project
 
@@ -211,7 +211,7 @@ Say plainly in `result` what falls short. Read its answer: it names what was mis
 ## Materials and colors
 
 - `inspect` with `materials: "alu"` lists names and densities. Its mass leaves out parts without a material, so say so when you give a mass.
-- A material brings its real color. Set another color only when the person asks for one, or for a finish such as anodizing: `bd_materials.factory("alu_g6061_t6")(finish=anodize("#1c1e21"))`, with `from bd_materials.finishes import anodize`.
+- A material brings its real color. Set another color only when the person asks for one, or for a finish such as anodizing: `bd_materials.factory("alu_g6061_t6")(finish=anodize("#1c1e21"))`, with `from bd_materials.finishes import anodize`. A bought part gets the finish its maker sells it with, such as a black motor housing.
 - Set materials in a script you wrote. Use `look` for a STEP file, a face, or a density of your own, such as a print with infill. A strength study counts that density, and still the stiffness and strength of the solid material.
 - What the person sets in the window wins over the script. Do not overwrite it unless they ask.
 

@@ -147,7 +147,7 @@ with BuildPart(Plane.XY.offset(5)) as p:
         everything = found("p.part" + told.format("p.part"))
         [(label, color, material, extra)], limits = everything
         self.assertEqual((label, color, material, limits), ("TST-101 Wedge", (1, 0, 0), "petg_generic", [{"ref": label, "max": 2000}]))
-        self.assertEqual(set(extra), {"process", "k", "drawing", "study", "order", "joint", "limits"})
+        self.assertEqual(set(extra), {"process", "k", "drawing", "study", "order", "joint", "limits", "painted"})
         self.assertEqual(found("p" + told.format("p")), everything)
         # also in a list, a dict, and a Compound that has only the shape
         for shown in ("result = [p]", "result = {'other': p}", "show(p)", "result = Compound(children=[p.part])"):
@@ -159,7 +159,7 @@ with BuildPart(Plane.XY.offset(5)) as p:
         # what stands on the shape itself wins, and a color over the one that a material brings
         own = "p.part.label, p.part.process, p.part.color = 'Own', 'mill', 'blue'\np.label, p.process, p.material = 'B', 'print', 'petg'"
         [(label, color, material, extra)], _ = found(own)
-        self.assertEqual((label, color, material, extra), ("Own", (0, 0, 1), "petg_generic", {"process": "mill"}))
+        self.assertEqual((label, color, material, extra), ("Own", (0, 0, 1), "petg_generic", {"process": "mill", "painted": True}))
         self.assertEqual(found("p.part.material, p.color = 'petg', 'red'")[0][0][1:3], ((1, 0, 0), "petg_generic"))
         self.assertRaisesRegex(ValueError, "Write its limit in kg", found, "p.max_mass = 0")
         self.assertRaisesRegex(ValueError, "a wire that lacks", found, "p.wire = {'name': 'W1'}")

@@ -110,7 +110,9 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
     const { states, parts } = all[n];
     // Until its turn a changed part keeps its old shape.
     const waiting = all.slice(n + 1).flatMap(turn => turn.old.map(part => ({ part, mesh: part.mesh, matrix: AS_BUILT, flat: false, box: part.bbox })));
-    return { held: pending.get(now)[1], items: [...parts.flatMap(part => stageAt([{ part, states, box: part.bbox }], (age - from) / scale)), ...waiting] };
+    // stageAt takes a box in the part's own frame and places it; `bbox` is placed already.
+    const built = parts.flatMap(part => stageAt([{ part, states, box: part.bbox }], (age - from) / scale).map(item => ({ ...item, box: part.bbox })));
+    return { held: pending.get(now)[1], items: [...built, ...waiting] };
   }
 
   // view: the camera and look to draw with. Call prepare(t) first.

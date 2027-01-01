@@ -85,7 +85,16 @@ const CALIBRATE = `
     vec3 world = viewMatrix[2].xyz;
     float facing = dot(normal, vec3(0.0, -world.z, world.y)), upward = dot(normal, world);
     float tone = mix(0.81 + 0.06 * facing - 0.11 * normal.x, 1.0, saturate(upward)) - 0.2 * saturate(-upward);
-    outgoingLight += 0.85 * max(diffuseColor.rgb * pow(tone, 2.2) - outgoingLight, 0.0);
+    // A metal is lifted less, so that its reflections stay.
+    outgoingLight += 0.85 * (1.0 - 0.55 * metalnessFactor) * max(diffuseColor.rgb * pow(tone, 2.2) - outgoingLight, 0.0);
+    // A soft gradient over metal, the way that its reflection of the lights already runs, so that a large face is not one flat tone.
+    vec2 across = vViewPosition.xy * (lens > 0.0 ? lens : 1.0 / vViewPosition.z);
+    outgoingLight *= 1.0 + 0.9 * metalnessFactor * (across.y - across.x);
+    // Black anodize and black oxide would be one flat black: they are lifted a little, with a soft broad light from
+    // the upper left and a fainter one from the right, so that a cylinder reads as round.
+    float dark = 1.0 - smoothstep(0.03, 0.1, dot(diffuseColor.rgb, luma));
+    float left = saturate(dot(normal, normalize(vec3(-0.5, -0.2, 0.84)))), right = saturate(dot(normal, normalize(vec3(0.75, -0.25, 0.61))));
+    outgoingLight += dark * (0.004 + 0.012 * left * left + 0.08 * pow(left, 12.0) + 0.04 * pow(right, 20.0));
   }
 `;
 function batchMaterial(settings) {

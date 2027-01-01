@@ -1222,7 +1222,9 @@ def stressed(page, api, load, folder):
     turning = 'hinge(block, Axis((200, 165, 50), (0, 0, 1)), "Swing", limits=(0, 180))\nshow('
     loaded.write_text(LOADED.replace("SIZE", "12").replace("show(", turning), "utf-8")
     page.locator(".check-row.entry", has_text="Collide as Swing").wait_for(timeout=240_000)
-    page.locator("#track .slot").first.click()
+    # The build before the newest. The history holds every model that this server opened, so its first build may be
+    # of another part, with a joint of this name.
+    page.locator("#time").evaluate("t => { t.value = t.max - 1; t.dispatchEvent(new Event('input')); }")
     wait_until(page, "app.past && !app.viewer.model.joints.has('Swing')")
     page.wait_for_timeout(700)
     assert page.locator(".check-row.entry", has_text="Collide as Swing").count() == 1, "a collision of the newest build is left out"
@@ -2060,6 +2062,22 @@ def being_made(page, api, load, base, folder, errors):
     assert not errors, errors
 
 
+# "Sub-assemblies" gives each its own color. A screw or another bought part stays as it is, whatever a made part is
+# called, and a color that the script chose stays. A build of 0.6.0 holds the old grays, which nobody chose.
+COLORED = """async () => {
+  const { resolve, groupsFor } = await import('/static/looks.js');
+  const alu = { material: 'alu_g6061_t6' }, made = { process: 'mill', painted: false };
+  const parts = Object.entries({
+    'drive/shaft': {}, 'frame/plate': {}, 'frame/Socket Head Cap Screw ISO 4762': {}, 'frame/red': { color: '#ff0000' },
+    'frame/saved by 0.6.0': { ...alu, color: '#a9aeb5' }, 'frame/built now': { ...alu, ...made, color: '#123456' },
+    'frame/Bearing Block': made, 'frame/Lead Screw Mount': made, 'frame/Motor': { process: 'bought' }, 'frame/Lead': { catalog: true },
+  }).map(([path, info]) => ({ ref: `m/${path}`, info: { ref: `m/${path}`, label: path.split('/')[1], color: null, ...info } }));
+  const materials = new Map([['alu_g6061_t6', { color: '#d4d7db' }]]);
+  return ['materials', 'assemblies'].map(by => Object.fromEntries(parts.map(p =>
+    [p.info.label, resolve(p.info, {}, materials, groupsFor(by, { parts })).color])));
+}"""
+
+
 def basics(page, api, load, picture, model):
     """The view, a film, pictures, and a report."""
     state = api("open", {"path": str(model), "wait": 240})
@@ -2067,6 +2085,13 @@ def basics(page, api, load, picture, model):
     load("light")
     assert page.locator("#tree .part").count() >= 3, "the tree lacks parts"
     readable(page)
+    plain, grouped = page.evaluate(COLORED)
+    stays = ["Socket Head Cap Screw ISO 4762", "red", "Motor", "Lead"]
+    assert grouped["shaft"] != grouped["plate"] != plain["plate"], ("no color of its own", plain, grouped)
+    assert [grouped[n] for n in stays] == [plain[n] for n in stays], ("a bought part or a chosen color changed", plain, grouped)
+    assert plain["Socket Head Cap Screw ISO 4762"] == "#2c2e33" and plain["red"] == "#ff0000", plain
+    assert plain["saved by 0.6.0"] == plain["built now"] == "#d4d7db", ("an old gray counts as chosen", plain)
+    assert {grouped[n] for n in ("saved by 0.6.0", "built now", "Bearing Block", "Lead Screw Mount")} == {grouped["plate"]}, grouped
 
     run_tool(page, "Properties panel")
     box = page.locator("#gl").bounding_box()
@@ -2439,6 +2464,42 @@ SHADES = """() => {
     shades.push(sum / (w * h * 3));
   };
 }"""
+# A black post under an aluminum plate, seen from the front: how much the brightness changes round the post, and
+# from one end of the plate's face to the other.
+LAMP = """from build123d import *
+plate = Pos(0, 0, 50) * Box(120, 20, 20)
+plate.label, plate.material = "plate", "alu_g6061_t6"
+post = Cylinder(30, 60)
+post.label, post.color = "post", "#25272b"
+show(Compound(label="lamp", children=[plate, post]))
+"""
+LIT = """async () => {
+  const { look, frame, VIEWS } = await import('/static/camera.js'), { viewer } = app;
+  app.setCamera(frame(look(viewer.cam, ...VIEWS.front), viewer.boxOf([]), 4 / 3));
+  const image = new Image();
+  image.src = viewer.shot(800, 600, () => {});
+  await image.decode();
+  const ctx = new OffscreenCanvas(800, 600).getContext('2d');
+  ctx.drawImage(image, 0, 0);
+  const gray = (x, y) => { const p = ctx.getImageData(x, y, 1, 1).data; return (p[0] + p[1] + p[2]) / 3; };
+  const post = Array.from({ length: 45 }, (_, i) => gray(290 + 5 * i, 390));
+  return [Math.max(...post) - Math.min(...post), Math.abs(gray(630, 120) - gray(170, 120))];
+}"""
+
+
+def lit(page, api, load, folder):
+    lamp = folder / "lamp.py"
+    lamp.write_text(LAMP, "utf-8")
+    assert api("open", {"path": str(lamp), "wait": 240})["build"]["status"] == "ok"
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    wait_until(page, "window.app?.viewer.model.parts.length === 2")
+    post, plate = page.evaluate(LIT)
+    print(f"a black post changes by {post:.0f} of 255 round it, an aluminum face by {plate:.0f} along it", flush=True)
+    # Without the highlight on black and the gradient on metal these are 11 and 10.
+    assert post >= 25 and plate >= 14, f"black reads flat, or a large face is one tone: {post:.0f}, {plate:.0f}"
+
+
 # A picture from above, drawn on its own: how many pixels, left of the model in the middle row, are a little darker
 # than the background. That is the soft shadow on the floor; without one, only the smooth edge of the model is.
 SHADOW = """async () => {
@@ -2454,14 +2515,17 @@ SHADOW = """async () => {
   for (let x = 1; x < 400 && gray(0) - gray(x) < 40; x++) soft += gray(0) - gray(x) > 3;
   return soft;
 }"""
-# The view turns a little in nine frames, each of which takes 150 ms.
+# One wall is made anew for nine frames, each of which takes 150 ms.
 SLOW = """async () => {
-  const { orbit } = await import('/static/camera.js');
+  const { Matrix4 } = await import('three'), { viewer } = app;
+  const part = viewer.model.parts.at(-1), keep = new Set([part.ref]);
   for (let i = 0; i < 9; i++) {
     await new Promise(requestAnimationFrame);
-    app.setCamera(orbit(app.viewer.cam, 0.001, 0));
+    viewer.stage([{ part, mesh: part.mesh, matrix: new Matrix4().makeTranslation(0, i / 1000, 0), flat: false, box: part.bbox }], keep, true);
     for (const until = performance.now() + 150; performance.now() < until;);
   }
+  await new Promise(done => setTimeout(done, 500));
+  viewer.stage(null);
 }"""
 TURN = """async () => {
   const { orbit } = await import('/static/camera.js');
@@ -2572,7 +2636,7 @@ def shading(page, api, load, folder):
     drawn = settled()
     print(f"ten messages that change nothing drew {len(drawn)} times", flush=True)
     assert not drawn, "a message that changes nothing in the picture draws it again"
-    for name, moving in ("slow frames", SLOW), ("an orbit", TURN):
+    for name, moving in ("a making with slow frames", SLOW), ("an orbit", TURN):
         page.evaluate(moving)
         seen = settled()
         off = max(abs(shade - rest) for shade in seen)
@@ -2581,6 +2645,7 @@ def shading(page, api, load, folder):
         # moving frame are stronger than at rest.
         assert off < 0.12, f"the shading goes off and on during {name}: {[round(s, 2) for s in seen]}"
     filmed_shading(page, api, folder)
+    lit(page, api, load, folder)
 
 
 def check(ready, model):

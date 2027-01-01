@@ -6,7 +6,7 @@ import { createReplay } from './replay.js';
 import { makeTimeline, beginning, elapsed } from './timeline.js';
 import { between, basis, look } from './camera.js';
 import { SHAPES, kindOf } from './marks.js';
-import { faceColors, resolve } from './looks.js';
+import { faceColors, resolve, groupsFor } from './looks.js';
 import { isPosed, limitsOf, placer, valueOf, within } from './joints.js';
 import { loadRun } from './simulation.js';
 import { loadBuild } from './meshes.js';
@@ -280,13 +280,13 @@ function framed(aims, boxes, [w, h], area) {
 // ---- One frame ----
 
 // A viewer of its own, so that the page stays usable while a film is made.
-export function makeStudio(background) {
+export function makeStudio(background, colors) {
   const canvas = document.createElement('canvas');
   const viewer = createViewer(canvas, () => {}, () => {});
   viewer.manual = true;
   viewer.studio = true;
   const materials = app.materials;
-  viewer.lookOf = part => ({ ...resolve(part.info, app.state?.look, materials), faces: faceColors(part.ref, app.state?.look) });
+  viewer.lookOf = part => ({ ...resolve(part.info, app.state?.look, materials, groupsFor(colors, viewer.model)), faces: faceColors(part.ref, app.state?.look) });
   viewer.background(...STUDIO[background === 'dark' ? 'dark' : 'light']);
   return { canvas, viewer };
 }
@@ -459,7 +459,7 @@ export async function makeFilm(history, options, { progress, signal, stall = 60 
   const timeline = await layOut(history, { ...options, from: options.from ?? history.builds[beginning(history.builds)]?.id },
     options.steps && (id => traced(id, { progress, signal })));
   if (!timeline) throw new Error('There is no build to film yet.');
-  const studio = makeStudio(options.background);
+  const studio = makeStudio(options.background, options.colors);
   const replay = createReplay(studio.viewer, timeline, AHEAD, true);
   // In plain memory: an encoder that has to fetch each picture from a busy graphics chip can take seconds for one.
   const canvas = new OffscreenCanvas(...size), ctx = canvas.getContext('2d', { willReadFrequently: true });

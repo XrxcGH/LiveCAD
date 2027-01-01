@@ -107,9 +107,12 @@ A menu offers millimeters and grams, or inches and pounds. It changes what the w
 
 - **Real materials:** black nylon, brushed aluminum, brass, and steel read as such at a glance, side by side. Physically based shading under soft studio light, brightest from the upper left, gentle enough that faces of one part differ by tone and no face burns out. Neutral tone mapping, so that a color set by a person stays that color.
 - **Color from the material:** a part looks like what it is made of. The server gives each material its real color, and a person can set any other.
+- **Colors** in the menu, the film dialog, and the film tool: "Materials", or "Sub-assemblies", which gives each top-level sub-assembly a muted color of a color-blind-safe set. Screws, bearings, and the like stay metal, and a color that a person or the script set always wins. It changes only what is shown.
 - **Finish from the material:** machined aluminum, steel, stainless, brass, black oxide, anodized, plastic, clear polycarbonate, rubber, carbon fiber, and wood each have their own roughness and metalness.
 - **Without a material:** a light, slightly cool gray in a few close tones, so that neighbors can be told apart. No pastels.
 - **Edges** are what make a mechanical model readable: crisp, dark, and 1 px, in a very dark tone of the part's own color. On black parts they are a little lighter than the part, so that a black machine does not become a blob. Tangent edges are fainter or absent. Edges fade as parts get small on screen.
+- **Bought parts** look as they are sold: the socket head and set screws of the library are black oxide. A material or color from the script or a person wins.
+- **Metal** catches the light: a soft gradient across a large face, a highlight along a shaft, and a fine light line where a surface falls away at a corner. Black anodize and black oxide are lifted a little, so that a black cylinder still reads as round.
 - **Depth:** soft occlusion where parts meet and inside cavities. No floor and no shadow on the ground in the window; the display menu offers "Studio", which adds both.
 - **At rest** the picture refines within about half a second to smooth edges and soft occlusion. While moving it stays quick, also at 2,500 parts.
 - **Hover** gives a thin outline. **Selection** gives an orange outline and a light tint, which leaves the material readable.

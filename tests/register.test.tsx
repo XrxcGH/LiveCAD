@@ -599,6 +599,7 @@ test('a sheet of small parts is not told as one part to make', async ($, on) => 
 test('film asks for a short wait, and says that it goes on and where it will be', async ($, on) => {
   const sent = await begin($, on)
   expect(tools.film.inputSchema.properties.steps.type).toBe('boolean')
+  expect(tools.film.inputSchema.properties.colors.enum).toEqual(['materials', 'assemblies'])
   const answer = await $.tool.call({ tool: 'mcp__live-cad__film', path: 'machine.mp4', seconds: 45, agentId: 'a1' } as any)
   expect(sent.find(one => one.path === 'film')?.body).toEqual({ path: '/work/machine.mp4', seconds: 45, wait: 5, by: 'claude' })
   sent.length = 0
