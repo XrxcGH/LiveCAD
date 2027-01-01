@@ -501,6 +501,17 @@ class Builds(Case):
         self.assertEqual((len(meshed), told, reply, compared.call_count), (1, [], {"made": 0, "left": 0}, 0))
         self.assertEqual(list(self.meshes.glob("*.steps")), [])
 
+    def test_a_prism_that_was_read_from_the_disk_has_steps(self):
+        """What the changelog says of a `@kept` part that was not made again."""
+        path = self.script(KEPT)
+        for found in (self.start(), self.start()):  # the second reads both parts from the disk
+            out = self.out()
+            self.ask(found, {"job": "build", "path": path, "data": self.data, "out": out, "id": 1,
+                             "materials": False, "log": os.path.join(out, "log.txt")})
+        model = Path(out, "model.json").read_bytes()
+        self.ask(found, {**self.job(model, 5), "job": "traced"})
+        self.assertEqual([part is not None for part in self.found(model)], [False, True])  # the pocket, the plate
+
     def test_a_step_that_raises(self):
         model, _ = self.build(TWO)
         with mock.patch.object(cad_steps, "mesh_of", side_effect=RuntimeError("no")):
