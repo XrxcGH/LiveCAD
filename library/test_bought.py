@@ -2,8 +2,8 @@ import unittest
 
 from build123d import *
 
-from bought import (AXIAL, BORES, FLANGES, RADIAL, SHAFTS, bearing, bearing_size, bearings, bore_groove, bore_ring,, nema_mount
-                    dowel_pin, shaft_groove, shaft_ring)
+from bought import (AXIAL, BORES, FLANGES, RADIAL, SHAFTS, bearing, bearing_size, bearings, bore_groove, bore_ring,
+                    dowel_pin, nema_mount, shaft_groove, shaft_ring)
 
 
 def size(shape):
