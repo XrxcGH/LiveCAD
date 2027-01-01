@@ -86,6 +86,16 @@ def short(value):
     return f"{round(value, 2):g}"
 
 
+def nominal(given, text):
+    """The nominal size that a diameter was meant as, when it is not one itself, else None."""
+    half = round(given * 2) / 2
+    inch = round(given / 0.79375) * 0.79375  # 1/32 in
+    if abs(given - half) <= 0.0005 or abs(given - inch) <= 0.0051:
+        return None
+    band = limits(text, half)
+    return half if abs(given - half) <= 0.0301 or band and band[0] - 0.005 <= given <= band[1] + 0.005 else None
+
+
 def thread_gaps(kind, d, long, text, notes):
     """(rule, text) of one bore or shaft under a thread callout."""
     known = read(text)
@@ -109,6 +119,34 @@ def thread_gaps(kind, d, long, text, notes):
         yield "thread", f'"{text}" stands on a hole that goes through {short(long)} mm. {HINT}'
 
 
+def fit_gaps(d, entry):
+    """(rule, text) of one diameter under a class of the designer."""
+    given, text = float(entry["diameter"]), str(entry.get("text"))
+    if not ISO.match(text):
+        return
+    written, meant = f"{given:g} {text}", nominal(given, text)
+    if meant is not None:
+        yield "fit", (f'"{written}": a class counts from the nominal size, so this is not {meant:g} {text}. Give the diameter '
+                      f"as {meant:g} if that is meant.")
+        return
+    band = limits(text, given)
+    if abs(given - d) <= ROUND or holds(band, d):
+        return
+    if band:
+        yield "fit", (f'"{written}" means {round(band[0], 3):g} to {round(band[1], 3):g} mm, but the model has '
+                      f"{round(d, 3):g} mm there.")
+
+
+def unnamed_fit(d, notes):
+    """(rule, text) of a bore that has the size of a fit that no entry names."""
+    for size in (round(d * 2) / 2, round(d / 1.5875) * 1.5875):
+        for name, fit in FITS.items():
+            if 3 <= size <= 120 and abs(sum(rule().fit_size(size, fit)) / 2 - d) <= 0.0002 and not said(notes, name):
+                yield "fit", (f"The {d:.2f} mm bore has the size of {name} on {size:g} mm, but the drawing names no fit. "
+                              "Name it if it is one.")
+                return
+
+
 def part_gaps(item, sheets):
     """(rule, text) of one made part."""
     drawing, printed = item["drawing"], item.get("process") == "print"
@@ -118,8 +156,12 @@ def part_gaps(item, sheets):
     for kind, d, long, thread, fit in first.get("met") or []:
         if thread is not None:
             yield from thread_gaps(kind, d, long, str(drawing["threads"][thread].get("text")), notes)
+        if fit is not None:
+            yield from fit_gaps(d, drawing["fits"][fit])
         if printed or kind == "shaft" or thread is not None:
             continue
+        if fit is None:
+            yield from unnamed_fit(d, notes)
 def gaps(pages):
     """[{"rule", "text", "parts"}] of [(item, sheets)] of all made parts of an export, the worst first. `unseen`: the
     screws were not looked at."""

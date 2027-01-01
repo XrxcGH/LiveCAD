@@ -119,5 +119,35 @@ class Thread(unittest.TestCase):
         self.assertEqual([n for n, _ in thread("M5 - 6H, 8 deep", 4.2, 6, "through")], ["thread"])
 
 
+class Fit(unittest.TestCase):
+    def test_a_bore_with_the_size_of_a_fit_that_nobody_named(self):
+        for d, name in ((22.0105, "H7"), (21.9755, "P7"), (120.063, "F8"), (12.0295, "F8")):
+            [(rule_, text)] = found(item(), met("blind", d, 10))
+            self.assertEqual(rule_, "fit")
+            self.assertIn(f"size of {name} on", text)
+        for d in (22, 22.05, 12.03):
+            self.assertEqual(found(item(), met("blind", d, 10)), [], d)
+        self.assertEqual(found(item({"notes": ["Bearing bore 22 H7"]}), met("blind", 22.0105, 10)), [])
+
+    def test_a_class_counts_from_the_nominal_size(self):
+        for given, name in ((4.99, "P7"), (5.01, "H7"), (22.04, "F8")):
+            self.assertEqual([n for n, _ in fit(given, name, given)], ["fit"], given)
+        for given in (6.35, 8.75, 9.525, 26.9875, 22):
+            self.assertEqual(fit(given, "H7", given), [], given)
+        self.assertEqual(fit(4.99, "±0.005", 4.99), [])
+
+    def test_the_model_against_the_limits(self):
+        [(name, text)] = fit(22, "H7", 22.0365)
+        self.assertEqual(name, "fit")
+        self.assertIn("means 22 to 22.021 mm, but the model has", text)
+
+    def test_a_loose_bore(self):
+        from machining import bore
+
+        sheets, said = drawn(block(bore(22, 7, "loose")), {"fits": [{"diameter": 22.04, "text": "H7"}]})
+        self.assertIn("22.04 H7", texts(sheets))
+        self.assertIn("fit", [name for name, _ in said])
+
+
 if __name__ == "__main__":
     unittest.main()
