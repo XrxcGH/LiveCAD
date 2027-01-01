@@ -55,11 +55,13 @@ build123d.importers.STEPCAFControl_Reader = Reader
 # ---------- build ----------
 
 HELD = []  # the parts of the last build, while what was noted of them is kept for `traced`
+OWED = []  # not empty while a search of them is still to come or to go on: other jobs leave HELD then
 STOP = threading.Event()  # the server wants this worker back
 
 
 def forget():
     HELD.clear()
+    OWED.clear()
     cad_steps.forget()
 
 
@@ -88,6 +90,7 @@ def build(job):
                     reply["summary"]["requirements"] = [*reply["summary"].get("requirements", ()), *gone]
                 if script:
                     HELD[:] = parts
+                    OWED.append(True)  # also when the search has to wait from the start, as on low memory
             if job["materials"]:
                 reply["materials"] = catalog()
         except BaseException as e:
@@ -143,12 +146,18 @@ def stepped(job):
 
 
 def traced(job):
-    """How the wanted parts of the last build were made, told part by part. Then the shapes are forgotten."""
+    """How the wanted parts of the last build were made, told part by part. Then the shapes are forgotten, unless the
+    time or a stop left some of them out."""
+    OWED.clear()
     try:
-        return cad_steps.make(job["data"], HELD, job["parts"], job["seconds"],
-                              lambda mesh: send({"progress": {"mesh": mesh}}), STOP.is_set)
+        reply = cad_steps.make(job["data"], HELD, job["parts"], job["seconds"],
+                               lambda mesh: send({"progress": {"mesh": mesh}}), STOP.is_set)
+        if job["parts"] and (reply["left"] or STOP.is_set()):
+            OWED.append(True)
+        return reply
     finally:
-        forget()
+        if not OWED:
+            forget()
         gc.collect()
 
 
@@ -248,14 +257,14 @@ def main():
     send({"ready": os.getpid()})
     while True:
         job = next_job(jobs)
-        if job["job"] != "traced":
+        if job["job"] in ("build", "steps") or job["job"] != "traced" and not OWED:
             forget()
         try:
             reply = handlers[job["job"]](job)
         except Exception as e:
             reply = {"error": str(e) or type(e).__name__}
         builds += job["job"] in ("build", "steps")
-        retire = builds >= 100 or clean.broken(bool(HELD))
+        retire = builds >= 100 or clean.broken(bool(HELD) and job["job"] in ("build", "traced"))
         send({**reply, "retire": retire, "held": bool(HELD) and not retire})
         if retire:
             os._exit(0)

@@ -482,10 +482,25 @@ class Builds(Case):
         for file in self.meshes.glob("*.steps"):
             file.unlink()
         self.assertEqual(traced(model)[0], [])  # forgotten
-        # any other job in between forgets too
+        # a job before the search, as while that waits for memory, leaves them to it
         model = build()
         self.ask(found, {"job": "materials"})
-        self.assertEqual(traced(model)[0], [])
+        self.assertEqual(traced(model)[0], meshes)
+
+    def test_a_worker_keeps_what_the_time_left_out_and_goes_on_with_it(self):
+        path, found, out = self.script(TWO), self.start(), self.out()
+        self.ask(found, {"job": "build", "path": path, "data": self.data, "out": out, "id": 1,
+                         "materials": False, "log": os.path.join(out, "log.txt")})
+        model = Path(out, "model.json").read_bytes()
+        reply = self.ask(found, {**self.job(model, 0), "job": "traced"})
+        self.assertEqual((reply["made"], reply["left"], reply["held"]), (0, 2, True))
+        self.ask(found, {"job": "materials"})  # a question in between
+        job = {**self.job(model, 60), "job": "traced"}
+        found.stdin.write(json.dumps(job) + "\n")
+        found.stdin.flush()
+        while "progress" in (reply := json.loads(found.stdout.readline())):
+            pass
+        self.assertEqual((reply["made"], reply["left"], reply["held"]), (2, 0, False))
 
     def test_a_stop_ends_the_telling(self):
         model, _ = self.build(TWO)

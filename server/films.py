@@ -80,8 +80,13 @@ class Films:
         """Have the worker that holds what build `number_` noted find how its new parts were made, then give it back.
         It is asked also when there is nothing to find, so that it forgets. Call with the lock held."""
         run, parts = self.tracing, {}
-        if run and run["build"] == number_ and left() >= LOW:
+        if run and run["build"] == number_:
             parts = {r: m for r, m in run["parts"].items() if m not in run["ready"]}
+            if parts and left() < LOW:  # nothing is found while the computer is low on memory: later
+                run.update(running=True, ended="low on memory")
+                print(f"the steps of build {number_} wait: low on memory", file=sys.stderr)
+                self.owing = worker, number_
+                return self.give(worker)
             run["running"] = bool(parts)
         self.tracer, worker.halt = worker, False
         job = {"job": "traced", "data": str(self.data), "parts": parts, "seconds": TRACE_SECONDS}
@@ -94,7 +99,7 @@ class Films:
                 run["ready"] = [*run["ready"], value["mesh"]]
                 self.touch()
 
-        reply = None
+        reply, before = None, len(run["ready"]) if job["parts"] else 0
         try:
             reply = worker.ask(job, BUILD_LIMIT, told if job["parts"] else None)
         except (queue.Empty, Bad) as e:  # too slow or too much memory: the parts show without their steps
@@ -109,10 +114,49 @@ class Films:
                 if self.tracer is worker:
                     self.tracer = None
                 if job["parts"]:
-                    run["running"] = False
-                    self.touch()
+                    self.ended(worker, reply, run, job, before)
                 self.cond.notify_all()
             self.rest(again=True)
+
+    def ended(self, worker, reply, run, job, before):
+        """Say why a search ended, and note what is left of it: the worker keeps the shapes for that. Call with the
+        lock held."""
+        rest = [m for m in job["parts"].values() if m not in run["ready"]]
+        why = ("done" if not rest else "the worker ended" if reply is None else
+               "stopped for another job" if worker.halt else "out of time")
+        held = bool(rest and reply and reply.get("held"))
+        dry = 0
+        if held and why == "out of time" and len(run["ready"]) == before:
+            dry = self.dry + 1
+            if dry > 1:  # this one alone takes all the time, twice: done with, without steps, so that the others go on
+                self.searched.add(rest[0])
+                run["ready"] = [*run["ready"], rest[0]]
+                dry = 0
+        self.dry = dry
+        if held and run is self.tracing:
+            self.owing = worker, run["build"]
+        run.update(running=held and run is self.tracing, ended=why)
+        if rest:
+            print(f"the search for the steps of build {run['build']} ended, {why}: {len(rest)} to go", file=sys.stderr)
+        self.touch()
+
+    def resume(self):
+        """Go back to a worker that still holds what its search did not get to, once nothing else needs it."""
+        with self.cond:
+            if not self.owing:
+                return
+            worker, number_ = self.owing
+            gone = worker.dead or worker not in self.workers
+            if not gone and (self.tracer or worker not in self.idle or self.wanted > self.done or self.unchecked()
+                             or self.checks and self.checks["running"] or left() < LOW):
+                return
+            self.owing = None
+            if not gone:
+                self.idle.remove(worker)
+                self.trace(worker, number_)  # of a build that is no longer shown: it only forgets
+            elif self.tracing and self.tracing["build"] == number_:
+                self.tracing["running"] = False
+            self.touch()
 
     def steps_of_build(self, build):
         """{mesh: steps} for the parts of a build that have them."""
