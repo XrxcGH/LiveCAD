@@ -14,6 +14,7 @@ What changed for you in each version.
 
 ### Changed
 
+- Claude saves after each part that it makes, and a complex part feature by feature, so that you can watch. When several made parts arrive at once, Live CAD tells Claude.
 - The README says how to turn on automatic updates, and how to update by hand.
 - Claude opens a new design without waiting for the first build, and reads only the pages it needs of a long PDF.
 - `film` answers after a few seconds while the film goes on in the window.

@@ -24,7 +24,7 @@ Each model file has its own window and its own history. So give every new design
 3. **Look up the rest** at the same time as you ask. See Requirements.
 4. **Lay it out.** Put each sub-assembly in as a simple block of the right size in the right place, and check reach, clearance, and mass while a change is still cheap. Give each sub-assembly its share of the total that the requirements allow, less a reserve of 10 percent, as `assembly.max_mass` in kg, set last, as a cut drops it: every build then says which one is over. Weigh the fasteners too.
 5. **Write the interfaces down** in one module, `layout.py`, before you draw a part: for every place where two sub-assemblies or two parts of different files meet, the plane, the origin, the bolt pattern, the bore, and the gap, each as a named constant or a `Plane`. Both sides import it, so they cannot disagree.
-6. **Build one sub-assembly at a time**, each in its own file that the main script imports. The person watches every part arrive. With the interfaces fixed, agents can build large ones side by side, one file each: give each agent its rows of `layout.py` and `requirements.md`.
+6. **Build one sub-assembly at a time**, each in its own file that the main script imports. Inside it, one part at a time: see Work in small steps. With the interfaces fixed, agents can build large ones side by side, one file each: give each agent its rows of `layout.py` and `requirements.md`.
 
 With several models open, name the one you mean with `model`.
 
@@ -35,7 +35,13 @@ With several models open, name the one you mean with `model`.
 3. Each `Edit` or `Write` of such a file, or shell command that names and saves it, answers with its build: error and line, or size, volume, and what changed. Read it first. No build in the answer: call `inspect`.
 4. Compare the numbers with what you meant. A volume that did not change means the feature did not happen.
 
-Save after each part, or after each feature of a complex one, so that the person sees each step. Small parts that belong together, such as spacers and screws, come in one save. Tell them what you are doing with a short `say` in `view`, at each new part and each finding.
+The person opened this window to watch each part being made, not to see finished pieces appear. So:
+
+- **One made part, one save.** Never write a whole sub-assembly, or several files, and then save. Write the first part and save it before you think about the second, also in a design you already have in your head.
+- **A part with more than a few features comes in several saves:** the blank, then its bores and pockets, then holes, ribs, and broken edges. Show a change as a change: edit the part that is there.
+- Equal copies come with their part. Bought parts come with the part that holds them: a bearing with its housing, screws with their plate.
+- Before each one, say in `view` what comes now: "Front plate: bearing bores next."
+- The window must not stand still: while you look something up or work out sizes, put in the blocks of the layout.
 
 ## Names and numbers
 
