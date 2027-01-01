@@ -4,13 +4,15 @@ import * as THREE from 'three';
 import { api } from './net.js';
 import { basis, frame, vec } from './camera.js';
 import { keyCamera } from './nav.js';
-import { fitOf, offsetAt } from './fitting.js';
+import { fitOf, offsetAt, unknown } from './fitting.js';
+import { inTurn, inWaves, paced } from './order.js';
 import { made, secondsOf, stateAt, statesSince, tracksOf, newFacesOf, sameShape } from './steps.js';
 import { changes } from './timeline.js';
 import { $, store } from './ui.js';
 import { app } from './store.js';
 
 const BEHIND = 10; // seconds: however much was made, it is all shown this long after its build
+const WAIT = 1; // seconds: the most that parts wait for their ways
 const GLIDE = 0.9, LIT = 1, STILL = 0.3, UNKNOWN = 2.5; // natural lengths of an item, before any rate
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const AS_BUILT = new THREE.Matrix4();
@@ -54,8 +56,8 @@ export function carryMaking() {
   return { parts, camera };
 }
 
-const entry = (part, mesh, matrix, flat = false) =>
-  ({ part, mesh, matrix, flat, box: mesh.box.clone().applyMatrix4(part.world.clone().multiply(matrix)) });
+const entry = (part, mesh, matrix, flat = false, opacity = 1) =>
+  ({ part, mesh, matrix, flat, opacity, box: mesh.box.clone().applyMatrix4(part.world.clone().multiply(matrix)) });
 
 // Until its turn a changed part keeps its old shape.
 const waiting = (me, items) => items.flatMap(i => [...i.old.values()].filter(p => me.held.has(p.ref)).map(p => entry(p, p.mesh, AS_BUILT)));
@@ -110,7 +112,7 @@ export function startMaking(model, before, change, left) {
   }
   items.sort((a, b) => a.deadline - b.deadline);
   queue = { build: model.id, items, at: 0, held: new Set(parts.map(p => p.ref)), saved: left.camera ?? app.heading(), moved: !!left.camera, size: 0,
-    fit: fitOf(model, parts.filter(p => !old.get(p.ref)).map(p => p.ref)) };
+    fit: reduced.matches ? unknown() : fitOf(model, parts.filter(p => !old.get(p.ref)).map(p => p.ref), true) };
   // Whatever goes wrong or stops drawing, nothing stays hidden.
   queue.watchdog = setTimeout(finishMaking, items.at(-1).deadline - at + 2000);
   draw(queue, waiting(queue, items));
@@ -127,10 +129,19 @@ function stepsFor(me, mesh) {
   return me.asking;
 }
 
-// What is to be seen of an item: its states when its steps are there, false while they are being found.
+// Whether an item can be shown: its shapes are there, and the ways, which bring the order too. Nobody waits long for
+// those: without them, parts fade in at their places.
 function prepare(me, item) {
-  // what glides in waits for its way, which takes a few seconds at most
-  if (!me.fit.done && (item.parts.length > 1 || !made(item.lead))) return false;
+  if (!shaped(me, item)) return false;
+  if (me.fit.done) return true;
+  me.stuck ??= performance.now();
+  if (performance.now() - me.stuck < WAIT * 1000) return false;
+  me.fit = unknown();
+  return true;
+}
+
+// What is to be seen of an item: its states when its steps are there, false while they are being found.
+function shaped(me, item) {
   if (item.states !== undefined) return true;
   const part = item.lead, mesh = part.mesh.hash, was = item.old.get(part.ref);
   const none = () => { item.states = null; };
@@ -156,10 +167,11 @@ function natural(item, still) {
   return still ? STILL : item.old.size ? LIT : GLIDE;
 }
 
-// Where a new part glides in from, k of the way there: along the way it is put in, after the waves before its own.
+// Where a new part glides in from, k of the way there: along the way it is put in.
 function gliding(part, fit, k) {
-  const wave = fit.paths[part.ref]?.wave ?? 0, own = Math.max(0, Math.min(1, k * (1 + 0.6 * (fit.waves - 1)) - 0.6 * wave));
-  const matrix = new THREE.Matrix4().makeTranslation(...offsetAt(fit, part.ref, (1 - own) ** 3));
+  // the way is found in the axes of the part as built: it turns with what the part is on
+  const offset = new THREE.Vector3(...offsetAt(fit, part.ref, (1 - k) ** 3)).applyMatrix3(new THREE.Matrix3().setFromMatrix4(part.pose));
+  const matrix = new THREE.Matrix4().makeTranslation(offset);
   return part.inverse.clone().multiply(matrix.multiply(part.world));
 }
 
@@ -190,7 +202,9 @@ function scene(me, item, s, whole, still) {
     } else if (!still && (part.mesh === lead.mesh && item.states ? s > whole - GLIDE : true)) {
       // Copies and bought parts come in as the part that they belong to is finished.
       const long = Math.min(GLIDE, whole);
-      if (!item.states || s > whole - long) add(part, part.mesh, gliding(part, me.fit, Math.max(0, Math.min(1, (s - whole + long) / long))));
+      const k = Math.max(0, Math.min(1, (s - whole + long) / long));
+      // one without a free way only fades in, at its place
+      if (!item.states || s > whole - long) add(part, part.mesh, gliding(part, me.fit, k), false, me.fit.paths[part.ref]?.legs.length ? 1 : k);
     }
   }
   return { shown, phase: was ? '' : phase };
@@ -226,13 +240,22 @@ function begin(me, rest, now, still) {
     sum += Math.max(0, natural(item, still) - (item.from ?? 0));
     need = Math.max(need, sum / Math.max(0.3, (item.deadline - now) / 1000 - 0.5));
   }
-  const many = Math.max(1, Math.ceil(need)), rate = Math.max(1, need * Math.ceil(rest.length / many) / rest.length);
+  const many = Math.max(1, Math.ceil(need));
+  let rate = Math.max(1, need * Math.ceil(rest.length / many) / rest.length);
   let size = 1;
   while (size < many && size < rest.length && prepare(me, rest[size])) size++;
+  let least = 0;
+  if (rest[0].wave !== undefined) { // one wave at a time, and all of it together
+    let end;
+    ({ rate, least, end } = paced(rest, now, (me.until - now) / 1000, item => natural(item, still)));
+    size = inTurn(rest).length;
+    clearTimeout(me.watchdog);
+    me.watchdog = setTimeout(finishMaking, end - now + 2000);
+  }
   const batch = rest.slice(0, size), box = new THREE.Box3();
   for (const item of batch) {
     item.rate = rate;
-    item.whole = natural(item, still);
+    item.whole = Math.max(least, natural(item, still));
     item.began = now - (item.from ?? 0) / rate * 1000;
     box.union(item.lead.worldBox);
   }
@@ -245,6 +268,11 @@ function step(now) {
   try {
     const still = reduced.matches, { viewer } = app;
     if (viewer.model?.id !== me.build) return finishMaking();
+    if (me.fit.done && !me.until) { // before anything of it has begun
+      me.until = now + BEHIND * 1000;
+      me.items = inWaves(me.items, me.fit);
+      if (me.items[0].wave !== undefined) paced(me.items, now, BEHIND, item => natural(item, still));
+    }
     // A safety only: what is past its time shows at once.
     for (; me.items[me.at]?.deadline < now; me.at++, me.size = 0) me.held = without(me.held, me.items[me.at].parts);
     const rest = me.items.slice(me.at);
@@ -252,7 +280,7 @@ function step(now) {
     me.next = requestAnimationFrame(step);
     for (const item of rest) prepare(me, item); // ahead of their turns, so that none waits for its meshes
     if (!me.size) {
-      if (!prepare(me, rest[0])) {
+      if (!inTurn(rest).map(item => prepare(me, item)).every(Boolean)) {
         tell(rest[0]);
         return draw(me, waiting(me, rest));
       }

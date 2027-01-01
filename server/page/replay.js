@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { api } from './net.js';
 import { loadBuild } from './meshes.js';
 import { changes } from './timeline.js';
-import { fitOf, offsetAt } from './fitting.js';
+import { fitOf, kept, offsetAt } from './fitting.js';
 import { made, secondsOf, stageAt, statesSince, tracksOf, sameShape } from './steps.js';
 
 const MAKING = 10; // seconds: the most that making the parts of one build takes
@@ -63,7 +63,8 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
       const now = got.get(n), before = got.get(n - 1);
       if (!now || n && !before) continue;
       const asked = fits(now, before, n ? changes(before, now) : { added: now.parts.map(p => p.ref), removed: [] });
-      if (making) await Promise.all(asked.map(fit => fit?.ready));
+      // Not so long that the server takes the film for dead: what is not known by then fades.
+      if (making) await Promise.all(asked.map(fit => fit && Promise.race([fit.ready, fit.late ??= new Promise(done => setTimeout(done, 15_000))])));
     }
     for (const n of loads.keys()) if (n < first || n > last) { loads.delete(n); got.delete(n); }
     // The step meshes of a build that the film has passed are let go.
@@ -77,12 +78,14 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
   const fits = (now, before, diff) => [fitOf(now, diff.added), before && fitOf(before, diff.removed.map(p => p.ref))];
   function motion(now, before, diff, age, next) {
     const effects = new Map();
-    if (!moving.has(now)) moving.set(now, { added: diff.added.map(ref => now.byRef.get(ref)), removed: [...diff.removed] });
+    if (!moving.has(now)) moving.set(now, { added: diff.added.map(ref => now.byRef.get(ref)), removed: [...diff.removed], shown: new Map() });
     const [into, away] = fits(now, before, diff);
-    const move = (parts, leaving, fit) => {
+    const move = (parts, leaving, asked) => {
       if (!parts.length) return;
-      const long = Math.max(1e-3, Math.min(0.9, Math.min(next, 4) / (1 + 0.6 * (fit.waves - 1))));
       for (const part of parts) {
+        const key = (leaving ? '-' : '') + part.ref, known = moving.get(now).shown.get(key) ?? asked;
+        const long = Math.max(1e-3, Math.min(0.9, Math.min(next, 4) / (1 + 0.6 * (known.waves - 1))));
+        const fit = kept(moving.get(now).shown, key, leaving ? age : age - 0.6 * long * (known.paths[part.ref]?.wave ?? 0), known);
         const way = fit.paths[part.ref], wave = !way ? 0 : leaving ? fit.waves - 1 - way.wave : way.wave;
         const k = Math.min(1, Math.max(0, (age - 0.6 * long * wave) / long));
         if (k === 1 && !leaving) continue;

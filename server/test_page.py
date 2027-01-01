@@ -1511,8 +1511,39 @@ def being_made(page, api, load, base, folder, errors):
     page.unroute("**/api/steps?*")
     errors.clear()
 
+    # A plate gets a hole and what goes into it in one save: the new shape is there before the screw comes.
+    drilled = "plate = Box(60, 40, 6) - Pos(-15, 0, 0) * Cylinder(2, 6)\nplate.label = 'plate'\n"
+    screw = ("screw = Pos(-15, 0, 3) * (Cylinder(3, 3, align=(Align.CENTER, Align.CENTER, Align.MIN))"
+             " + Pos(0, 0, -6) * Cylinder(2, 12))\nscrew.label, screw.process = 'screw', 'bought'\n")
+    begin()
+    save(plate)
+    done()
+    frames()
+    save(drilled, screw)
+    done()
+    seen = frames()
+    first = next(i for i, f in enumerate(seen) if "screw" in f["visible"] or any(n[0] == "screw" for n in f["items"]))
+    assert "plate" in seen[first]["visible"], "a screw comes while the plate still has its old shape"
+
+    # A search that does not answer holds nothing back for long: the part fades in at its place.
+    clip = "clip = Pos(0, -40, 0) * Box(5, 5, 5)\nclip.label, clip.process = 'clip', 'bought'\n"
+    page.route("**/static/paths.js", lambda route: route.fulfill(content_type="text/javascript", body=""))
+    begin()
+    save(post)
+    done()
+    frames()
+    save(post, clip)
+    done()
+    seen = frames()
+    came = next(f["at"] for f in seen if "clip" in f["visible"])
+    assert came - seen[0]["at"] < 6000, f"a part waits {came - seen[0]['at']:.0f} ms for its way"
+    page.unroute("**/static/paths.js")
+
     page.emulate_media(reduced_motion="reduce")
     begin()
+    # a search starts a worker or goes to one: note who asks
+    page.evaluate("""() => { window.searches = []; const Real = Worker; window.Worker = class extends Real {
+      postMessage(job) { window.searches.push(new Error().stack); super.postMessage(job); } }; }""")
     save(post)
     done()
     page.evaluate("window.seen.length = 0")
@@ -1523,6 +1554,8 @@ def being_made(page, api, load, base, folder, errors):
     done()
     grown = page.evaluate("window.grown")
     assert grown and all(d < 1e-6 or abs(d - 1) < 1e-6 for d in grown), "reduced motion still grows"
+    searches = page.evaluate("window.searches")
+    assert not searches, f"reduced motion asks for ways that it does not use: {searches}"
     page.emulate_media(reduced_motion="no-preference")
 
     # Off in the menu, and a page that is opened later shows what is there.

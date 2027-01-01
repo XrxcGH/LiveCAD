@@ -231,6 +231,69 @@ class Paths(unittest.TestCase):
         tray += b.Pos(-452.5, 0, 5) * b.Box(5, 900, 14) + b.Pos(-446, 0, 10.5) * b.Box(18, 900, 3)
         self.arrive({"tray": tray, "cover": b.Pos(0, 0, 2) * b.Box(898, 898, 4)}, ["cover"])
 
+    def test_a_newer_question_ends_the_older_search_and_what_has_shown_stays(self):
+        with tempfile.TemporaryDirectory() as folder:
+            shutil.copy(HERE / "page" / "fitting.js", Path(folder, "fitting.mjs"))
+            Path(folder, "run.mjs").write_text("""
+const workers = [];
+globalThis.Worker = class { constructor() { workers.push(this); this.ended = false; } postMessage() {} terminate() { this.ended = true; } };
+const { fitOf, kept } = await import('./fitting.mjs');
+const build = () => ({ parts: [] });
+const old = fitOf(build(), ['a'], true), film = fitOf(build(), ['a']), next = fitOf(build(), ['a'], true);
+const shown = new Map(), late = { done: false, waves: 1, paths: {} };
+kept(shown, 'a', 0.2, late);
+const after = kept(shown, 'a', 0.5, { done: true, waves: 1, paths: { a: { wave: 0, legs: [[1, 0, 0]] } } });
+console.log(JSON.stringify({ ended: workers.map(w => w.ended), done: [old.done, film.done, next.done],
+  after: Object.keys(after.paths) }));
+process.exit();
+""", "utf-8")
+            done = subprocess.run(["node", str(Path(folder, "run.mjs"))], capture_output=True, encoding="utf-8")
+        assert done.returncode == 0, done.stderr
+        got = json.loads(done.stdout)
+        self.assertEqual(got, {"ended": [True, False, False], "done": [True, False, False], "after": []})
+
+    def test_the_window_plays_the_items_wave_by_wave(self):
+        with tempfile.TemporaryDirectory() as folder:
+            shutil.copy(HERE / "page" / "order.js", Path(folder, "order.mjs"))
+            Path(folder, "run.mjs").write_text("""
+import { inWaves, inTurn, paced } from './order.mjs';
+const part = ref => ({ ref }), plate = part('plate'), lid = part('lid'), pins = [part('a'), part('b')];
+// the lid is made first in the script, but goes on last; the pins are bought and came with it
+const items = [{ lead: lid, parts: [lid, ...pins], old: new Map(), states: 'steps' }, { lead: plate, parts: [plate], old: new Map() }];
+const fit = { waves: 3, paths: { plate: { wave: 0 }, a: { wave: 1 }, b: { wave: 1 }, lid: { wave: 2 } } };
+const got = inWaves(items, fit);
+const all = Array.from({ length: 30 }, (_, n) => ({ wave: n }));
+const { rate, least, end } = paced(all, 0, 10, () => 0.9);
+console.log(JSON.stringify({ order: got.map(i => i.parts.map(p => p.ref)), states: got.map(i => i.states ?? null),
+  turn: inTurn(got.slice(1)).length, seconds: end / 1000, real: least / rate, deadlines: all.map(i => i.deadline) }));
+""", "utf-8")
+            done = subprocess.run(["node", str(Path(folder, "run.mjs"))], capture_output=True, encoding="utf-8")
+        assert done.returncode == 0, done.stderr
+        got = json.loads(done.stdout)
+        self.assertEqual(got["order"], [["plate"], ["a", "b"], ["lid"]])
+        self.assertEqual(got["states"], [None, None, "steps"])
+        self.assertEqual(got["turn"], 1)
+        self.assertAlmostEqual(got["real"], 0.5)  # also when 30 waves take longer than asked
+        self.assertAlmostEqual(got["seconds"], 15)
+        self.assertEqual(got["deadlines"], sorted(got["deadlines"]))
+
+    def test_a_part_has_its_new_shape_before_anything_goes_into_it(self):
+        # a plate gets holes and its screws in one save: nothing to wait for on the screws' side, as far as paths go
+        with tempfile.TemporaryDirectory() as folder:
+            shutil.copy(HERE / "page" / "order.js", Path(folder, "order.mjs"))
+            Path(folder, "run.mjs").write_text("""
+import { inWaves } from './order.mjs';
+const part = ref => ({ ref }), plate = part('plate'), screws = [part('a'), part('b')];
+const items = [{ lead: screws[0], parts: screws, old: new Map(), states: null },
+  { lead: plate, parts: [plate], old: new Map([['plate', plate]]), asked: true }];
+console.log(JSON.stringify([{ waves: 1, paths: {} }, { waves: 1, paths: { a: { wave: 0 }, b: { wave: 0 } } }]
+  .map(fit => inWaves(items, fit).map(i => [i.parts.map(p => p.ref), i.asked ?? null]))));
+""", "utf-8")
+            done = subprocess.run(["node", str(Path(folder, "run.mjs"))], capture_output=True, encoding="utf-8")
+        assert done.returncode == 0, done.stderr
+        for got in json.loads(done.stdout):
+            self.assertEqual(got, [[["plate"], False], [["a", "b"], None]])
+
     def test_many_parts_in_time(self):
         shapes, plate = {}, b.Box(300, 200, 10)
         spots = [(x * 18 - 126, y * 18 - 81) for x in range(15) for y in range(10)]

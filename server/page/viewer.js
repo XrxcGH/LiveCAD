@@ -112,15 +112,15 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
   // The staged meshes, where their parts are now. A section does not cut them.
   function dress() {
     const wire = v.view.mode === 'wireframe', xray = v.view.mode === 'xray', edges = v.view.mode !== 'plain';
-    const items = staged.items.map(({ part, mesh, matrix, flat, box }) => ({ ref: part.ref, mesh, flat, of: part,
+    const items = staged.items.map(({ part, mesh, matrix, flat, box, opacity = 1 }) => ({ ref: part.ref, mesh, flat, opacity, of: part,
       world: part.world.clone().multiply(matrix), center: box.getCenter(new THREE.Vector3()), visible: true }));
     stage.show(items);
     stage.material({ opacity: xray ? 0.3 : 1, fill: !wire, edges: edges || items.some(i => i.flat), clip: [] });
     for (const item of items) {
       // See-through and colored faces too while it is made; the face numbers are those of the finished shape.
       const look = v.lookOf(item.of), faces = item.mesh === item.of.mesh ? look.faces : new Map();
-      const alone = !item.flat && !wire && (look.opacity < 1 || faces.size)
-        ? { opacity: look.opacity * (xray ? 0.3 : 1), edgeOpacity: 1, faces, fill: true, clip: [] } : null;
+      const alone = !item.flat && !wire && (look.opacity < 1 || item.opacity < 1 || faces.size)
+        ? { opacity: look.opacity * item.opacity * (xray ? 0.3 : 1), edgeOpacity: item.opacity, faces, fill: true, clip: [] } : null;
       stage.style(item, look, item.flat ? inkOn() : wire || xray ? css('--ink') : null, edges, alone);
       if (item.flat) stage.faces.mesh.setVisibleAt(stage.slots.get(item.ref).face, false);
     }
@@ -443,7 +443,8 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     const shift = part.offset.clone();
     if (move) shift.add(vec(move.position));
     const glide = v.effects?.get(part.ref)?.offset;
-    if (glide) shift.add(glide);
+    // its way is found in the axes of the part as built: it turns with what the part is on
+    if (glide) shift.add(joint ? glide.clone().applyMatrix3(new THREE.Matrix3().setFromMatrix4(joint)) : glide);
     const q = new THREE.Quaternion();
     if (move) q.setFromEuler(new THREE.Euler(...move.rotation.map(d => d * DEG), 'XYZ'));
     part.pose.compose(middle.clone().sub(middle.applyQuaternion(q)).add(shift), q, new THREE.Vector3(1, 1, 1));
