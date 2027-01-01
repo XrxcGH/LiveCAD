@@ -6,7 +6,7 @@ import { app } from './store.js';
 import { nested } from './tree.js';
 import { nameOf, shownName } from './refs.js';
 
-let tabs = [], current = null, chosen = null, before = [], drawn = '';
+let tabs = [], current = null, chosen = null, hid = [], before = [], drawn = '';  // hid: what the chosen tab last kept hidden
 
 const refsOf = node => node.kids.size ? [...node.kids.values()].flatMap(refsOf) : [node.ref];
 
@@ -19,8 +19,13 @@ export function buildTabs() {
   if (chosen && !app.past) {
     const tab = tabs.find(t => t.key === chosen);
     if (!tab) return pick(null);
-    const missing = outside(tab).filter(r => !app.view.hidden.includes(r));
-    if (missing.length) app.update({ hidden: [...app.view.hidden, ...missing] });
+    const hidden = new Set(app.view.hidden);
+    // Someone showed them while an old build was on screen: the tab is over.
+    if (hid.some(r => app.viewer.model.byRef.has(r) && !hidden.has(r))) chosen = null;
+    else {
+      const missing = outside(tab).filter(r => !hidden.has(r));
+      if (missing.length) app.update({ hidden: [...app.view.hidden, ...missing] });
+    }
   }
   updateTabs();
 }
@@ -45,7 +50,10 @@ function shownTab() {
 
 export function updateTabs() {
   current = shownTab();
-  if (!app.past) chosen = current;
+  if (!app.past) {
+    chosen = current;
+    hid = current ? outside(tabs.find(t => t.key === current)) : [];
+  }
   const key = `${current} ${tabs.map(t => t.key).join()}`;
   if (key === drawn) return;
   drawn = key;

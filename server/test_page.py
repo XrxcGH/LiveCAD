@@ -1013,6 +1013,23 @@ def the_camera_when_a_finding_goes_out(page, api, load, folder, errors):
 
 
 
+def a_tab_shown_all_while_an_older_build_is_looked_at(page, api, load, folder, errors):
+    """Live does not hide again what Claude showed while an older build was on screen."""
+    file = opened(page, api, load, folder, "shown.py", MACHINE)
+    shown = api("state")["build"]["shown"]
+    file.write_text(MACHINE.replace("Box(30, 30, 5)", "Box(30, 30, 7)"), "utf-8")
+    wait_until(page, f"app.viewer.model.id !== {json.dumps(shown)}", 240)
+    page.get_by_role("tab", name="Gearbox").click()
+    assert settled(page, api)["view"]["hidden"] == ["machine/plate"]
+    page.locator("#track .slot").all()[-2].click()
+    wait_until(page, "!!app.past")
+    api("view", {"hidden": [], "by": "claude"})
+    settled(page, api)
+    page.locator("#bLive").click()
+    view = settled(page, api)["view"]
+    assert view["hidden"] == [], f"Live hid what Claude showed: {view['hidden']}"
+
+
 def faults(page, api, load, folder, errors, each):
     for fault in each:
         page.set_viewport_size({"width": 850, "height": 1290})
@@ -1464,7 +1481,8 @@ def check(ready, model):
                 a_joint_played_under_a_finding, the_camera_when_a_finding_goes_out)),
             "others": lambda: faults(page, api, load, model.parent, errors, (
                 live_after_an_older_build, section_of_another_model, said_for_a_build,
-                film_of_an_encoder_that_fails_or_stalls)),
+                film_of_an_encoder_that_fails_or_stalls,
+                a_tab_shown_all_while_an_older_build_is_looked_at)),
             "spaced": lambda: spaced(page, api, load, model),
         }.items():
             if name in (sys.argv[1:] or [name]):
