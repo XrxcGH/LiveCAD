@@ -183,7 +183,8 @@ def material_of(shape):
     return str(name).lower(), density / 1000 if density else None
 
 
-CATALOG = ("bd_warehouse.fastener", "bd_warehouse.bearing", "bd_warehouse.openbuilds")  # modules of parts that are bought
+CATALOG = tuple(f"bd_warehouse.{module}" for module in (  # the modules of parts that are bought
+    "fastener", "bearing", "bushing", "open_builds", "o_rings", "retaining_ring", "shaft_key", "sprocket"))
 
 
 def bought(shape):

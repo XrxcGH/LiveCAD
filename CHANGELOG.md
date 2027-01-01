@@ -17,6 +17,7 @@ What changed for you in each version.
 - Playing back earlier builds while a finding of the checks is lit no longer leaves its colors on the model.
 - A model that rests while you work on another one is still checked when its build used a lot of memory or left something running, and no longer holds on to memory after a failed build or when its window loads again.
 - While an earlier build plays back, the part list no longer shows parts that the build took out.
+- Keys, retaining rings, sprockets, O-rings, and the rails and motors of `bd_warehouse` count as bought without a word in the script. Before, the checks for making parts ran on them, and the cut list had them as parts to make.
 - An assembly that is there more than once has the same number, such as "Lift <1>", in the mass limits as in the tree.
 
 ## 0.5.0

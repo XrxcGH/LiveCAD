@@ -1,6 +1,7 @@
 """skills/live-cad/library.md says what the library can do. After a change there: python library/test_reference.py --write"""
 import ast
 import importlib
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -74,6 +75,14 @@ def page():
 class Reference(unittest.TestCase):
     def test_page_is_up_to_date(self):
         self.assertEqual(PAGE.read_text("utf-8"), page(), "run: python library/test_reference.py --write")
+
+    def test_what_the_page_calls_bought_is_bought(self):
+        sys.path.insert(0, str(HERE.parent / "server"))
+        from cad_script import CATALOG
+        for module in CATALOG:
+            importlib.import_module(module)
+        named = set(re.findall(r"^- `(bd_warehouse\.\w+)`", PAGE.read_text("utf-8"), re.M))
+        self.assertEqual(named - set(CATALOG), set())
 
 
 if __name__ == "__main__":
