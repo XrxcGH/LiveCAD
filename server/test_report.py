@@ -346,7 +346,12 @@ class Report(unittest.TestCase):
 
     def test_what_the_drawings_leave_open(self):
         gaps = [{"rule": "depth", "text": "The depth is not said.", "parts": ["GBX-102 Front Plate"]}]
-        _, text = self.make({**example(self.folder), "gaps": gaps})
+        sheets = self.folder / "sheets.json"
+        sheets.write_text('[{"width": 420, "height": 297, "title": "Front Plate", "items": [], "dims": []}]', "utf-8")
+        source, target = self.folder / "open.json", self.folder / "open.pdf"
+        source.write_text(json.dumps({**example(self.folder), "drawings": str(sheets), "gaps": gaps}), "utf-8")
+        subprocess.run([sys.executable, str(SCRIPT), str(source), str(target)], check=True, capture_output=True)
+        text = "\n".join(page.extract_text() for page in PdfReader(target).pages)
         self.assertIn("Open on these drawings:", text)
         self.assertIn("GBX-102 Front Plate: The depth is not said.", " ".join(text.split()))
 
