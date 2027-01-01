@@ -24,7 +24,7 @@ Light stand-ins for bought parts: ball bearings, retaining rings, and dowel pins
 Bearing sizes follow ISO 15 (radial) and ISO 104 (thrust), with common miniature, inch, and flanged ones; rings
 follow DIN 471 (shafts) and DIN 472 (bores). The numbers were checked against makers' tables. Every part is one
 solid on the Z axis with `label`, `material`, and `process = "bought"`. What is inside a bearing, and the width and
-lugs of a ring, are drawn simply. Parallel keys are in bd_warehouse: `ShaftKey(shaft_diameter, length)`.
+lugs of a ring, are drawn simply. `nema_mount(17)` gives the sizes a motor is mounted by. Parallel keys are in bd_warehouse: `ShaftKey(shaft_diameter, length)`.
 
 - `bearing(name, closed=True)`: A ball bearing centered on the origin. `closed` has shields; open shows the balls, as one faceted ring. Corner radii are drawn as chamfers of that size. "6004", "608", "R8", "F688" (flanged: the flange is flush with the -Z face), "51104" (thrust: two washers, `closed` changes nothing).
 - `bearing_size(name, closed=True)`: (bore, outer diameter, width) of a bearing in mm; a few are narrower when open (`closed=False`).
