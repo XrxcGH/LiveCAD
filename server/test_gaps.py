@@ -7,6 +7,7 @@ from bd_warehouse.fastener import SocketHeadCapScrew
 
 import cad_drawing
 from cad_bolts import bolts, rule
+import cad_gaps
 from cad_gaps import entry_for, gaps
 from test_bolts import Case, cap, plate, rod
 
@@ -138,7 +139,7 @@ class Written(unittest.TestCase):
         sheets, said = drawn(block(bore(22, 7, "slide")), {"fits": [{"diameter": 22, "text": "+0.021/0"}]})
         self.assertIn("22 +0.021/0", texts(sheets))
         self.assertEqual([name for name, _ in said], [])
-        self.assertEqual([n for n, _ in fit(22, "+0.005/0", 22.0105)], ["unread"])
+        self.assertEqual([n for n, _ in fit(22, "+0.005/0", 22.0105)], ["fit"])
 
     def test_inches_and_short_forms_of_a_depth(self):
         for callout, d, long in (("1/4-20 UNC-2B, 0.75 in deep", 5.105, 12.7), ("1/4-20 UNC-2B x 3/4 deep", 5.105, 12.7),
@@ -146,6 +147,31 @@ class Written(unittest.TestCase):
             self.assertEqual([n for n, _ in thread(callout, d, long)], ["thread"], callout)
         self.assertEqual(thread("1/4-20 UNC-2B x 3/8 deep", 5.105, 12.7), [])
         self.assertEqual([n for n, _ in thread("M5, deep enough", 4.2, 9)], ["unread"])
+
+    def test_usual_callouts(self):
+        """The depth in mm that each gives: None for none, "unread" for one that is named and not compared."""
+        inch = 25.4
+        table = {
+            "M5 - 6H x 12": 12, "M5x0.8-6H x 12": 12, "M5x0.8 - 6H x 12 DEEP": 12, "M5 x 0.8 x 12": 12,
+            "M5 - 6H x 12 mm": 12, "M5 - 6H, 12 DP": 12, "M5 - 6H ↧ 12": 12, "M5 - 6H DEPTH: 12": 12,
+            "M5 - 6H, 12 MIN FULL THREAD": "unread", "M5 - 6H x 12 MIN FULL THREAD": 12, "4x M5 - 6H x 12, 4 PLACES": 12,
+            '1/4-20 UNC-2B x 0.75"': 0.75 * inch, "1/4-20 UNC-2B x .75 DP": "unread", "1/4-20 x 3/4": 0.75 * inch,
+            "1/4-20 UNC-2B, 0.75 in. deep": 0.75 * inch, "#10-32 UNF-2B x 0.5 inch": 0.5 * inch,
+            "1/4-20 UNC-2B x 2": "unread", "1/4-20 UNC-2B, 3/0 deep": "unread", "M6 - 6H, C'BORE 11 x 6 DEEP": "unread",
+            "M6x1 x 90° CSK": None, "M6x1 - 6H x 90 deg CSK": None, "M5x0.8 x 12 PLACES": None, "M5 - 6H x 4 HOLES": None,
+            "M5 - 6H x 2 SIDES": None, "M5 - 6H (x 4)": None, "M5 - 6H": None, "M5 - 6H THRU": None,
+            "M5 - 6H THRU x 4": None, "M6 THRU, C'BORE 11 x 6 DEEP": None, "M5 - 6H FULL THREAD": None,
+        }
+        got = {}
+        for callout in table:
+            known = cad_gaps.read(callout)
+            got[callout] = "unread" if known[6] else known[3] and round(known[3], 4)
+        self.assertEqual(got, {callout: round(d, 4) if isinstance(d, (int, float)) else d for callout, d in table.items()})
+        self.assertIn("depth", [n for n, _ in thread("M6x1 x 90° CSK", 5, 9)])
+
+    def test_the_class_of_the_shaft_wins_over_numbers(self):
+        entries = [{"diameter": 20, "text": "+0.021/0"}, {"diameter": 20, "text": "h7"}]
+        self.assertEqual(entry_for(entries, 20, True), 1)
 
     def test_a_class_of_a_hole_is_not_for_a_shaft(self):
         drawing = {"fits": [{"diameter": 20, "text": "H7"}]}

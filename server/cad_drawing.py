@@ -2120,7 +2120,7 @@ def _gear_notes(model, gear):
         rack = "OF THE ISO 53 BASIC RACK: " if said["pressure_angle"] == 20 else "WITH "
         return [*notes, f"{normal}PRESSURE ANGLE {fmt(said['pressure_angle'])}°, PROFILE SHIFT {said['shift']:g}",
                 f"INVOLUTE TEETH {rack}ADDENDUM 1, DEDENDUM 1.25 × MODULE",
-                *([f"TEETH THINNED {said['backlash']:g} mm ON THE PITCH CIRCLE"] if said.get("backlash") else [])]
+                *([f"TEETH THINNED {said['backlash']:g} mm ON THE PITCH CIRCLE" + (", NORMAL SECTION" if normal else "")] if said.get("backlash") else [])]
     return [*notes, "PRESSURE ANGLE, PROFILE SHIFT, TOOTH FORM: SEE CAD MODEL"]
 
 

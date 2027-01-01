@@ -11,10 +11,14 @@ ROUND = 0.0015  # mm
 CALLOUT = re.compile(r"(?:\d+\s*[x×]\s+)?(M\d+(?:\.\d+)?|#\d+|\d+/\d+|\d+(?=-))"
                      r"(?:\s*[x×-]\s*(\d+(?:\.\d+)?)(?![\d.hg]))?(?!\w)", re.I)
 NOT_A_TAP = re.compile(r"(?i)\b(insert|heli|coil|STI|heat|press|nut|clear|free|close|screw|bolt|rivet)")
-LENGTH = r"(\d+[ -]\d+/\d+|\d+/\d+|\d*\.?\d+)\s*(mm|inch|in\b|\")?"
-DEPTH = re.compile(rf"{LENGTH}\s*(?:min(?:imum|\.)?\s*)?deep|(?:depth|↧)\s*(?:min(?:imum|\.)?\s*)?{LENGTH}", re.I)
-TIMES = re.compile(rf"\s*[x×]\s*{LENGTH}", re.I)  # "M5x0.8 x 12"
-ABOUT_DEPTH = re.compile(r"(?i)deep|depth|↧|thru|through|full")
+LENGTH = r"(\d+[ -]\d+/\d+|\d+/\d+|\d*\.?\d+)\s*(mm|inch(?:es)?\b|in\b\.?|\")?"
+DEPTH = re.compile(rf"{LENGTH}\s*(?:min(?:imum|\.)?\s*)?(?:deep|dp\b)|(?:depth|↧)\s*[:=]?\s*(?:min(?:imum|\.)?\s*)?{LENGTH}",
+                   re.I)
+# "M5x0.8 x 12" and "M5 - 6H x 12": not an angle, a count, or the first of two sizes
+TIMES = re.compile(rf"(?<!\()[x×]\s*{LENGTH}(?![\d./])(?!\s*(?:°|º|deg|pl(?:c|cs|aces?)?\b|holes?\b|sides?\b|ends?\b|off\b"
+                   r"|pos\b|ea\b|x\b|×|\)))", re.I)
+OTHER_HOLE = re.compile(r"(?i)bore|sink|csk|cham|spot|[⌴⌵Øø]")  # a depth after one of these is not the thread's
+ABOUT_DEPTH = re.compile(r"(?i)deep|depth|↧|\bdp\b|thru|through|full")
 HINT = "If other holes of this size are deeper, leave the depth out and give each one in a note."
 ORDER = ("thread", "fit", "number", "depth", "tolerance", "material", "sizes", "unread")
 
@@ -64,7 +68,7 @@ def entry_for(entries, d, shaft=None):
             continue
         inside = holds(limits(entry.get("text"), given), d)
         if inside or abs(given - d) < 0.05:
-            rank = not inside, abs(given - d)
+            rank = not inside, shaft is not None and not case, abs(given - d)
             if best is None or rank < best[0]:
                 best = rank, i
     return best and best[1]
@@ -97,13 +101,14 @@ def thread_text(entry):
     text, depth = str(entry.get("text")), entry.get("depth")
     found = CALLOUT.match(text)
     if type(depth) not in (int, float) or not depth > 0 or not found or ABOUT_DEPTH.search(text[found.end():]) \
-            or TIMES.match(text[found.end():]):
+            or TIMES.search(text[found.end():]):
         return text
     return f"{text}, {depth:g} deep"
 
 
 def read(text):
-    """(size, diameter, pitch, depth or None, says through, says something of the depth) of a thread callout, or None."""
+    """(size, diameter, pitch, depth or None, says through, says something of the depth, names a depth that is not read)
+    of a thread callout, or None."""
     found = CALLOUT.match(text)
     if not found or NOT_A_TAP.search(text):
         return None
@@ -115,19 +120,27 @@ def read(text):
     if pitch > 0.3 * diameter:  # "M4 x 10" is a screw
         return None
     rest = text[found.end():]
+    thru = bool(re.search(r"(?i)thru|through", rest))
     depth = DEPTH.search(rest)
-    value, unit = (depth[1] or depth[3], depth[2] or depth[4]) if depth else (None, None)
-    if not depth and (times := TIMES.match(rest)):
-        value, unit = times[1], times[2]
-    if value is not None:
+    match = depth or (None if thru else TIMES.search(rest))
+    value = None
+    other = OTHER_HOLE.search(rest)
+    if match and not (other and other.start() < match.start()):
+        value, unit = (depth[1] or depth[3], depth[2] or depth[4]) if depth else (match[1], match[2])
         inch = unit and unit.lower() != "mm" or not unit and "/" in value
         # a bare small number beside an inch thread can be either: it is not guessed
         if not inch and not unit and not size.startswith("M") and float(value) < 3:
             value = None
         else:
-            value = sum(float(Fraction(part)) for part in re.split(r"[ -]", value)) * (25.4 if inch else 1)
-    return (size, diameter, pitch, value, bool(re.search(r"(?i)thru|through", rest)),
-            bool(ABOUT_DEPTH.search(rest) or re.search(r"[x×]\s*\d", rest)))
+            try:
+                value = sum(float(Fraction(part)) for part in re.split(r"[ -]", value)) * (25.4 if inch else 1)
+            except ZeroDivisionError:
+                value = None
+    full = re.search(r"(?i)full", rest)
+    unread = value is None and not thru and bool(
+        match or (not full and re.search(r"(?i)deep|depth|↧|\bdp\b", rest))
+        or (full and re.search(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])", rest)))
+    return size, diameter, pitch, value, thru, bool(ABOUT_DEPTH.search(rest) or TIMES.search(rest)), unread
 
 
 def said(notes, *words, also=None):
@@ -160,10 +173,9 @@ def thread_gaps(kind, d, long, text, notes):
     if known is None:
         yield "unread", f'"{text}" was not compared with its hole.'
         return
-    size, diameter, pitch, depth, thru, says = known
+    size, diameter, pitch, depth, thru, says, unread = known
     what = "shaft" if kind == "shaft" else "hole"
-    rest = text[CALLOUT.match(text).end():]
-    if depth is None and re.search(r"(?i)deep|depth|↧", rest) and not re.search(r"(?i)full|thr(u|ough)", rest):
+    if unread:
         yield "unread", f'The depth in "{text}" was not read, so it was not compared with its hole.'
     low, high = (diameter - 0.7 * pitch, diameter + 0.05) if kind == "shaft" else (diameter - 1.0825 * pitch, diameter - 0.35 * pitch)
     if not low - 0.05 <= d <= high:
@@ -192,7 +204,13 @@ def fit_gaps(d, entry):
     """(rule, text) of one diameter under a class of the designer."""
     given, text = float(entry["diameter"]), str(entry.get("text"))
     if not ISO.match(text):
-        if abs(given - d) > ROUND and not holds(deviations(given, text), d):
+        band = deviations(given, text)
+        if abs(given - d) <= ROUND or holds(band, d):
+            return
+        if band:
+            yield "fit", (f'"{given:g} {text}" means {round(band[0], 3):g} to {round(band[1], 3):g} mm, but the model has '
+                          f"{round(d, 3):g} mm there.")
+        else:
             yield "unread", f'"{given:g} {text}" was not compared with the {round(d, 3):g} mm of the model.'
         return
     written, meant = f"{given:g} {text}", nominal(given, text)

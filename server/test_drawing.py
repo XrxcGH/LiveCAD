@@ -672,7 +672,7 @@ class Faults(Check):
 
         self.assertIn("60 TEETH, MODULE 0.79375", notes(gears.spur(25.4 / 32, 60, 8)))
         found = notes(gears.spur(2, 24, 12, pressure_angle=25, helix=20, backlash=0.1))
-        self.assertIn("TEETH THINNED 0.1 mm ON THE PITCH CIRCLE", found)
+        self.assertIn("TEETH THINNED 0.1 mm ON THE PITCH CIRCLE, NORMAL SECTION", found)
         self.assertIn("NORMAL PRESSURE ANGLE 25°", found)
         self.assertNotIn("ISO 53", found)
 
