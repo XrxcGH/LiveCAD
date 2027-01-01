@@ -98,7 +98,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `GET /api/state?wait=60` | | The state, after waiting up to `wait` seconds for a running build to end. With a wait above 0, the watched files are looked at first, so that a save just made is built before the answer. |
 | `POST /api/open` | `{ "path": "...", "wait": 60 }` | Opens a `.py`, `.step`, `.stp` or `.brep` file, builds it and watches it. Waits up to `wait` seconds for the build to end, then answers the state. |
 | `POST /api/saved` | `{ "path": "...", "wait": 20 }` | Says that a file was just saved. When it is watched, builds at once instead of waiting for the watcher, then answers the state. Otherwise answers `null`. |
-| `POST /api/rest` | `{}` | Stops the idle workers, because the work went on in another model. A check under way finishes and then lets its worker go too. The next job starts one again. |
+| `POST /api/rest` | `{}` | Stops the idle workers, because the work went on in another model, or a session starts again and nobody may use this one. A check under way finishes and then lets its worker go too. The next job starts one again. |
 | `POST /api/rebuild` | `{ "wait": 60 }` | Builds again in a new process, then answers the state. |
 | `POST /api/check` | `{ "wait": 60 }` | Waits up to `wait` seconds for the checks of the newest build, then answers the state. |
 | `POST /api/run` | `{ "code": "...", "timeout": 30 }` | Runs Python on the shown shapes, see Asking by code. |

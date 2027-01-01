@@ -8,6 +8,10 @@ What changed for you in each version.
 
 - **Mass limits.** A part or an assembly can have a mass limit in kg, such as `elevator.max_mass = 8.6`, and every build says at once whether it is kept. Claude and the Checks panel name each one that is over and by how much, and say when parts without a mass leave it open. A material set in the window counts at once, and the assembly tree of the project report shows the limits.
 
+### Changed
+
+- A session that you open again brings its last model back without keeping CAD processes waiting, which frees about 1.7 GB until you use it.
+
 ### Fixed
 
 - The title block of a drawing has taller rows. Before, letters such as g and y touched the line under them.

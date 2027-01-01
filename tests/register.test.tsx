@@ -105,6 +105,20 @@ test('a build result names copies once and a single part as one', async ($, on) 
   expect(answer).toContain('1 part, ')
 })
 
+test('after a restart the last model is back, with no worker kept waiting', async ($, on) => {
+  let exit = () => {}
+  const clock = {} as any
+  const sent = await begin($, on, { state: OK, clock, stopped: new Promise<void>(done => { exit = done }) })
+  await show($, 'bracket.py')
+  exit()
+  await clock.advance(1)
+  const before = sent.length
+  await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
+  for (let n = 0; n < 20 && sent.at(-1)?.path !== 'rest'; n++) await clock.advance(1) // the start does not wait for it
+  const again = sent.slice(before).filter(one => one.port === 6 && one.body)
+  expect(again.map(one => [one.path, one.body])).toEqual([['open', { path: '/work/bracket.py', wait: 0 }], ['rest', {}]])
+})
+
 test('open resolves a relative path and reports a failed build as failed', async ($, on) => {
   const sent = await begin($, on)
   const answer = await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })

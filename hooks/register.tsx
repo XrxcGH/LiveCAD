@@ -555,9 +555,9 @@ export const register: Register = on => {
       searchHint: 'CAD comment markup',
     })
     $.clock.every(1000, () => running.forEach((_, key) => void poll($, key)))
-    // Only the last one: the others start when they are used again.
+    // Only the last one, for the window that is still open. Nobody may use it today, so it keeps no worker waiting.
     const [key, all] = [await read($, current), await read($, models)]
-    if (all[key]?.server) void connect($, key).catch(() => undefined)
+    if (all[key]?.server) void connect($, key).then(server => call($, key, 'rest', {}, server)).catch(() => undefined)
     return next(e)
   })
 
