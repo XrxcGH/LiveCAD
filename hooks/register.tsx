@@ -219,7 +219,7 @@ function describeChecks({ build, seconds, running, error, overlaps, loose, unclo
     ...list('Strength', strength.map(one => `${parts(one.refs)}: ${one.ok ? 'passes' : 'FAILS'}` +
       (one.safety === null ? '' : `, safety ${round(one.safety)} of ${one.needs}, ${round(one.stress!)} MPa at ${at(one.where!)}, bends ${round(one.deflection!)} mm${one.limit ? ` of ${one.limit}` : ''}`) +
       (one.frequency == null ? '' : `, ${one.buckling == null ? 'no buckling' : `buckles at ${round(one.buckling)} times the loads of ${one.needs} needed`}, ${round(one.frequency)} Hz${one.above ? ` of ${one.above} needed` : ''}`) +
-      one.notes.map(note => `. ${note}`).join(''))),
+      one.notes.map(note => `. ${note.replace(/\.$/, '')}`).join(''))),
   ]
   const solved = before.filter(line => !told.has(line)).length // 0 while the check still runs
   const fits = overlaps.length - cuts.length

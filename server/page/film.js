@@ -417,7 +417,8 @@ export async function makeFilm(history, options, { progress, signal } = {}) {
   if (!timeline) throw new Error('There is no build to film yet.');
   const studio = makeStudio(options.background);
   const replay = createReplay(studio.viewer, timeline, AHEAD);
-  const canvas = new OffscreenCanvas(...size), ctx = canvas.getContext('2d');
+  // In plain memory: an encoder that has to fetch each picture from a busy graphics chip can take seconds for one.
+  const canvas = new OffscreenCanvas(...size), ctx = canvas.getContext('2d', { willReadFrequently: true });
   const current = app.viewer.cam;
   // shortcut: the file is held in memory until it is saved; write it in pieces if films pass a few hundred MB.
   const muxer = new Muxer({ target: new ArrayBufferTarget(), video: { codec: 'avc', width: size[0], height: size[1], frameRate: fps }, fastStart: 'in-memory' });

@@ -28,6 +28,7 @@ What changed for you in each version.
 ### Fixed
 
 - The activity list says that Claude made a file or a film when Claude did. Before, it named you.
+- A film no longer stops with "the page made no progress for 60 s" when the graphics chip is busy.
 - A film whose video encoder fails says why. Before, it said after a minute that the page made no progress.
 - Claude was told to use the forces in a joint for the parts on both sides of it. They are right for the part that the joint moves. The part that holds the joint gets the opposite, turned with the joint. When a strength study in your model has loads that were copied from a simulation, ask Claude to take them from a run with a name instead.
 - An open surface, such as a face without a thickness, or a part that is no closed solid, stopped all checks when it touched another part. Now the checks go on, and the Checks panel, Claude, and the report name each part whose overlaps can be missed because of this.

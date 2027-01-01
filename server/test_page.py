@@ -48,6 +48,17 @@ block = Pos(-50, 0, 0) * Box(30, 30, 20) - Pos(-50, -12, 0) * Cylinder(6, 40)
 block.label = "block"
 show(Compound(label="hand", children=[plate, tip, wheel, rotor, block]))
 """
+LOADED = """from build123d import *
+import strength
+from motion import hinge
+arm = Pos(200, 130, 50) * Box(100, 10, 10)
+arm.label, arm.material, arm.process = "arm", "alu_g6061_t6", "mill"
+ends = arm.faces().sort_by(Axis.X)
+strength.study(arm, ends[0], [strength.force(ends[-1], (0, 0, -3000))])
+block = Pos(230, 200, 50) * Box(SIZE, 10, 10)
+block.label = "block"
+show(Compound(label="loaded", children=[arm, block]))
+"""
 # Where a point is in the window: of a part as it was built, or without a part, of the model as it is seen.
 WHERE = """([ref, point]) => {
   const { viewer } = app, box = document.querySelector('#gl').getBoundingClientRect();
@@ -679,6 +690,58 @@ def turned(point, degrees):
     return [x, y * math.cos(a) - z * math.sin(a), y * math.sin(a) + z * math.cos(a)]
 
 
+def stressed(page, api, load, folder):
+    """A strength finding keeps its picture through a build, with the arrow of a section in the middle of the part."""
+    loaded = folder / "loaded.py"
+    loaded.write_text(LOADED.replace("SIZE", "10"), "utf-8")
+    assert api("open", {"path": str(loaded), "wait": 240})["build"]["status"] == "ok"
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    drawn = "document.querySelector('.stress-legend')?.getClientRects().length"
+
+    def checked():
+        for _ in range(480):
+            state = api("state")
+            if (state["checks"] or {}).get("build") == state["build"]["shown"] and not state["checks"]["running"]:
+                return state
+            page.wait_for_timeout(500)
+        raise AssertionError("the checks do not end")
+
+    checked()
+    run_tool(page, "Checks panel")
+    page.locator(".check-row.entry", has_text="arm").first.click()
+    wait_until(page, drawn)
+    run_tool(page, "Section view")
+    page.locator("#dialog").get_by_role("button", name="Y", exact=True).click()
+    page.wait_for_timeout(700)
+    place = [round(v) for v in page.evaluate("app.viewer.gizmo.object.position.toArray()")]
+    assert (place[0], place[2]) == (200, 50), f"the arrow is not in the middle of the model: {place}"
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(700)
+
+    shown = api("state")["build"]["shown"]
+    loaded.write_text(LOADED.replace("SIZE", "12"), "utf-8")
+    wait_until(page, f"app.state.build.shown !== {json.dumps(shown)}", 240)
+    checked()
+    wait_until(page, f"app.view.stress === 'loaded/arm' && {drawn}", 30)
+    assert page.locator(".check-row.entry.sel", has_text="arm").count() == 1, "the finding goes out at a build"
+    page.locator("#gl").focus()
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(700)
+    assert api("state")["view"]["stress"] is None and not page.evaluate(drawn), "Escape leaves the stress picture"
+
+    # A joint that only the newest build has still counts while an older one is looked at.
+    turning = 'hinge(block, Axis((200, 165, 50), (0, 0, 1)), "Swing", limits=(0, 180))\nshow('
+    loaded.write_text(LOADED.replace("SIZE", "12").replace("show(", turning), "utf-8")
+    page.locator(".check-row.entry", has_text="Collide as Swing").wait_for(timeout=240_000)
+    page.locator("#track .slot").first.click()
+    wait_until(page, "app.past && !app.viewer.model.joints.has('Swing')")
+    page.wait_for_timeout(700)
+    assert page.locator(".check-row.entry", has_text="Collide as Swing").count() == 1, "a collision of the newest build is left out"
+    page.locator("#bLive").click()
+    page.locator("#dockClose").click()
+
+
 def by_hand(page, api, load, folder, errors):
     """A part that a joint moves follows the mouse, and so does the section."""
     hand = folder / "hand.py"
@@ -1031,6 +1094,7 @@ def check(ready, model):
 
         fixed(page, api, load, picture, model.parent, errors)
         by_hand(page, api, load, model.parent, errors)
+        stressed(page, api, load, model.parent)
         assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
 
         spacing, faults = (HERE / "test_spacing.js").read_text("utf-8"), []
