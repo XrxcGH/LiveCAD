@@ -1537,7 +1537,25 @@ def being_made(page, api, load, base, folder, errors):
     first = next(i for i, f in enumerate(seen) if "screw" in f["visible"] or any(n[0] == "screw" for n in f["items"]))
     assert "plate" in seen[first]["visible"], "a screw comes while the plate still has its old shape"
 
-    # A search that does not answer holds nothing back for long: the part fades in at its place.
+    # With several new parts, their order is waited for while the search runs: a late answer still puts them right.
+    base_plate = "base = Pos(0, -60, 0) * (Box(40, 20, 6) - Pos(-12, 0, 0) * Cylinder(2, 6) - Pos(12, 0, 0) * Cylinder(2, 6))\nbase.label = 'base'\n"
+    pins = [(f"{name} = Pos({x}, -60, 3) * (Cylinder(3, 3, align=(Align.CENTER, Align.CENTER, Align.MIN))"
+             f" + Pos(0, 0, -6) * Cylinder(2, 12))\n{name}.label, {name}.process = '{name}', 'bought'\n") for name, x in (("left", -12), ("right", 12))]
+    slow_answers = """() => { const Real = Worker; window.Worker = class extends Real {
+      set onmessage(told) { super.onmessage = event => setTimeout(() => told(event), 6000); } }; }"""
+    begin()
+    save(post)
+    done()
+    frames()
+    page.evaluate(slow_answers)
+    save(post, *pins, base_plate)  # the screws first in the script
+    done()
+    seen = frames()
+    assert any(f["line"] == "Working out the order of assembly" for f in seen), "the line does not say what is waited for"
+    shown = {ref: next(i for i, f in enumerate(seen) if ref in f["visible"]) for ref in ("base", "left", "right")}
+    assert shown["base"] < min(shown["left"], shown["right"]), f"a screw is there before what it goes into: {shown}"
+
+    # A search that never answers: a ghost stands in, and the part fades in at its place in the end.
     clip = "clip = Pos(0, -40, 0) * Box(5, 5, 5)\nclip.label, clip.process = 'clip', 'bought'\n"
     page.route("**/static/paths.js", lambda route: route.fulfill(content_type="text/javascript", body=""))
     begin()
@@ -1547,8 +1565,10 @@ def being_made(page, api, load, base, folder, errors):
     save(post, clip)
     done()
     seen = frames()
+    ghost = next(f["at"] for f in seen if any(item[0] == "clip" for item in f["items"]))
     came = next(f["at"] for f in seen if "clip" in f["visible"])
-    assert came - seen[0]["at"] < 6000, f"a part waits {came - seen[0]['at']:.0f} ms for its way"
+    assert ghost - seen[0]["at"] < 6000, f"nothing stands for a part for {ghost - seen[0]['at']:.0f} ms"
+    assert came - seen[0]["at"] < 32_000, f"a part waits {came - seen[0]['at']:.0f} ms for its way"
     page.unroute("**/static/paths.js")
 
     page.emulate_media(reduced_motion="reduce")

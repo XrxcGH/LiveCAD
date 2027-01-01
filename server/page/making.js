@@ -14,7 +14,7 @@ import { app } from './store.js';
 const BEHIND = 10; // seconds: however much was made, it is all shown this long after its build
 const LATE = 30; // seconds: unless its steps are still being searched, as they are while saves keep coming
 const GHOST = 3; // seconds: a new part that is not made by then stands as a quiet ghost, so that nothing is missing
-const ORDER = 1; // seconds: the most that parts wait for their order
+const ORDER = LATE - BEHIND; // seconds: the most that parts wait for their order, which leaves the time to play them in
 const GLIDE = 0.9, LIT = 1, STILL = 0.3, UNKNOWN = 2.5; // natural lengths of an item, before any rate
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const AS_BUILT = new THREE.Matrix4();
@@ -127,8 +127,9 @@ export function startMaking(model, before, change, left) {
   items.sort((a, b) => (b.from !== undefined) - (a.from !== undefined) || a.deadline - b.deadline);
   const arriving = parts.filter(p => !old.get(p.ref));
   queue = { build: model.id, items, at: 0, held: new Set(parts.map(p => p.ref)), saved: left.camera ?? app.heading(), moved: !!left.camera, size: 0,
-    // The ways that new parts go in also say in which order.
-    fit: reduced.matches ? unknown() : fitOf(model, arriving.map(p => p.ref), true), born: Math.min(...items.map(i => i.born)) };
+    // The ways that new parts go in also say in which order. One or two parts that are made in place need no order.
+    fit: reduced.matches ? unknown() : fitOf(model, arriving.map(p => p.ref), true), born: Math.min(...items.map(i => i.born)),
+    needed: arriving.length > 2 || arriving.some(p => !made(p)) };
   // Whatever goes wrong or stops drawing, nothing stays hidden.
   queue.watchdog = setTimeout(finishMaking, Math.max(at, ...items.map(i => i.last)) - at + 12_000);
   step(at); // at once: what was under way does not go for a frame
@@ -312,15 +313,17 @@ function step(now) {
       else [item.states, item.deadline] = [null, now + 3000];
     }
     if (me.fit.done && me.ordered !== me.fit) order(me, me.fit, now);
-    else if (!me.ordered && now - me.born > ORDER * 1000) order(me, unknown(), now);
+    else if (!me.ordered && (!me.needed || now - me.born > ORDER * 1000)) order(me, unknown(), now);
     const rest = me.items.slice(me.at);
     if (!rest.length) return finishMaking();
     me.next = requestAnimationFrame(step);
     if (!me.size) {
-      // What was under way plays on; all else waits a moment for its order.
+      // What was under way plays on; all else waits for its order, while the search for it runs.
       if (!me.ordered && rest[0].from === undefined) {
         me.waited = true;
-        tell(rest[0]);
+        // not said for an answer that is about to come
+        if (now - me.born < 1000) tell(rest[0]);
+        else say('Working out the order of assembly');
         return draw(me, waiting(me, rest));
       }
       // none of a later wave goes before this one
