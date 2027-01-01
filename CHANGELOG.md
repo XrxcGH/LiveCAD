@@ -18,6 +18,8 @@ What changed for you in each version.
 
 ### Fixed
 
+- A flat plate with a bore that steps down more than once now gives a DXF.
+
 - The `seconds` of a film are its whole length, with the motion at its end.
 - A fit stays off a plain hole of the same size where `bore()` cut the seat.
 - A flat export that a chamfer stops names the face, and measuring between toothed parts takes about half the time.
