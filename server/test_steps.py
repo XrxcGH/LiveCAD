@@ -482,10 +482,10 @@ class Builds(Case):
         for file in self.meshes.glob("*.steps"):
             file.unlink()
         self.assertEqual(traced(model)[0], [])  # forgotten
-        # any other job in between forgets too
+        # a job before the search, as while that waits for memory, leaves them to it
         model = build()
         self.ask(found, {"job": "materials"})
-        self.assertEqual(traced(model)[0], [])
+        self.assertEqual(traced(model)[0], meshes)
 
     def test_a_worker_keeps_what_the_time_left_out_and_goes_on_with_it(self):
         path, found, out = self.script(TWO), self.start(), self.out()

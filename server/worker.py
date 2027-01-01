@@ -54,7 +54,7 @@ build123d.importers.STEPCAFControl_Reader = Reader
 # ---------- build ----------
 
 HELD = []  # the parts of the last build, while what was noted of them is kept for `traced`
-OWED = []  # not empty while a search that did not get to all of them is to go on: other jobs leave HELD then
+OWED = []  # not empty while a search of them is still to come or to go on: other jobs leave HELD then
 STOP = threading.Event()  # the server wants this worker back
 
 
@@ -86,6 +86,7 @@ def build(job):
                 reply["summary"] = save(*made, data, out, job["id"])
                 if script:
                     HELD[:] = made[0]
+                    OWED.append(True)  # also when the search has to wait from the start, as on low memory
             if job["materials"]:
                 reply["materials"] = catalog()
         except BaseException as e:
