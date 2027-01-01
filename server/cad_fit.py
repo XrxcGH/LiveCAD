@@ -331,10 +331,21 @@ def groups(count, links):
     return list(found.values())
 
 
-def fit(build, kept, seconds):
+def in_the_shank(build, screw, other, rel):
+    """Does all that a screw and a part share lie within the screw's thread diameter? rel places the part on the screw."""
+    a, b = solid(build, screw), solid(build, other)
+    if a.manifold is None or b.manifold is None:
+        return True
+    points = np.asarray((a.manifold ^ b.manifold.transform(rel[:3])).to_mesh().vert_properties)[:, :3]
+    return not len(points) or np.hypot(points[:, 0], points[:, 1]).max() <= build.part(screw)["fastener"]["d"] / 2 + 0.05
+
+
+def fit(build, kept, seconds, told=()):
     """{"overlaps": [...], "loose": [[ref, ...], ...], "left": n}, going on from what `kept` already holds.
 
     `loose` stays empty until `left` is 0. Each of its entries is a part, or a group of touching parts.
+    A pair in `told`, as (screw, part), is no overlap here when all of it is in the screw's shank: the screw check
+    (cad_bolts) tells what is wrong there, such as a hole that the screw does not pass. A head in a wall still shows.
     """
     end = time.monotonic() + seconds
     refs = list(build.parts)
@@ -373,13 +384,20 @@ def fit(build, kept, seconds):
     left = len(waiting) - done
 
     overlaps, links = {}, [(i, n - 1) for i, n in enumerate(unit.tolist())]
-    for key, x, y, _ in pairs:
+    quiet = {}  # of equal joints, by key
+    for key, x, y, rel in pairs:
         found = results.get(key)
         if not found:
             continue
         if found["touch"]:
             links.append((x, y))
         if found["hit"]:
+            if (refs[x], refs[y]) in told or (refs[y], refs[x]) in told:
+                if key not in quiet:
+                    screw, other, place = ((x, y, rel) if (refs[x], refs[y]) in told else (y, x, np.linalg.inv(rel)))
+                    quiet[key] = in_the_shank(build, refs[screw], refs[other], place)
+                if quiet[key]:
+                    continue
             entry = overlaps.get(key)
             if entry is None:
                 volume, depth, center, kind = found["hit"]

@@ -28,6 +28,17 @@ plate.label = "plate"
 hinge(plate, Axis.X, "Swing", limits=(0, 90))
 show(Compound(label="machine", children=[Compound(label="Gearbox", children=pins), plate]))
 """
+# A screw with a nut that holds, beside a loose part.
+BOLTED = """from build123d import *
+from bd_warehouse.fastener import HexNut, SocketHeadCapScrew
+plate = Box(20, 20, 10, align=(Align.CENTER, Align.CENTER, Align.MIN)) - Cylinder(2.75, 30)
+screw = Pos(0, 0, 10) * SocketHeadCapScrew("M5-0.8", 16)
+nut = HexNut("M5-0.8")
+nut = Pos(0, 0, -nut.nut_thickness) * nut
+block = Pos(50, 0, 0) * Box(5, 5, 5)
+plate.label, block.label = "plate", "block"
+show(Compound(label="bolted", children=[plate, screw, nut, block]))
+"""
 # A plate on a hinge, a tip that slides on it, a wheel that follows it the other way round, a rotor without limits, and
 # a block whose hole is open at the front.
 HAND = """from build123d import *
@@ -395,6 +406,17 @@ def fixed(page, api, load, picture, folder, errors):
             assert page.locator("#partsCount").inner_text() == f"({own})", "the tree lists parts that the build no longer has"
     assert taken, "no build that took a part out was played"
     page.locator("#bLive").click()
+
+
+    # A group with only its heading, as when every screw holds: the keys step over it, and the page goes on.
+    machine.write_text(BOLTED, "utf-8")
+    run_tool(page, "Checks panel")
+    loose = page.locator(".check-row.entry", has_text="Touches nothing else.")
+    loose.wait_for(timeout=240_000)
+    for key in ("Home", "ArrowUp"):
+        page.get_by_role("listbox", name="Findings").press(key)
+        assert "Touches nothing else." in page.locator(".check-row.active").inner_text(timeout=10_000), key
+    page.locator("#dockClose").click()
 
 
 def turned(point, degrees):

@@ -185,6 +185,8 @@ After every build the server checks it in the background, in slices of about 3 s
                                            // of at most 0.1% of the diameter plus 0.03 mm, or wires in one bundle
   "motion": [ { "joint": "Shoulder", "kind": "hinge", "a": ref, "b": ref, "from": 62, "to": 80, "worst": 80, "volume": 410 } ],
   "loose": [[ref, ref]],           // parts, or groups of parts, that touch nothing else
+  "screws": { "findings": [ { "rule": "short", "text": "...", "count": 4, "screws": [ref], "parts": [ref] } ],   // or "pass", "off", "held"
+              "checked": 12, "skipped": [ { "why": "a slot, or a hole that is open to one side", "count": 2, "screws": [ref] } ] },
   "making": [ { "refs": [ref], "process": "laser", "name": "Laser cut",
                 "findings": [ { "rule": "hole-size", "text": "...", "faces": [3, 5] } ] } ],   // only parts with findings
   "strength": [ { "refs": [ref], "ok": true, "safety": 3.1, "needs": 2, "stress": 88, "yield": 276, "deflection": 0.2, "limit": null,
@@ -192,6 +194,8 @@ After every build the server checks it in the background, in slices of about 3 s
                   "where": [x,y,z], "field": KEY, "notes": ["..."] } ]   // the numbers are null when it could not be solved
 }
 ```
+
+`screws` is about the screws, nuts, and heat-set inserts of `bd_warehouse` and round holes: a screw that does not pass its hole (`pass`), sits beside its thread (`off`), has no thread, nut, or insert (`held`), or too little thread in it (`short`, by the rule of `machining.engagement`). What they explain is not an overlap as well. In `model.json` such a part has `"fastener": { "kind": "screw", "d": 5, "pitch": 0.8, "length": 40, "thread": [18, 40] }`, `thread` from the head down, with `set` or `shoulder` true for a set or shoulder screw; a nut or insert has `length` and no `thread`.
 
 In a strength result, `buckling` is the factor on the loads at which the part buckles, and it must reach `needs`. It is also `null` when the loads do not make the part buckle below 1000 times. `frequency` is the lowest natural frequency in Hz of the part as it is held, with the masses that the study says it carries (one at a point turns about its own center as if it were spread like its faces), and lowered for loads that press it: by a factor of at most the root of 1 - 1 / `buckling`. `above` is the least frequency the study asks for.
 

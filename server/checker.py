@@ -45,7 +45,8 @@ class Checker:
                 self.cond.wait_for(lambda: not self.closing and self.checkable())
                 number_ = self.build["shown"]
                 self.checks = {"build": number_, "running": True, "progress": None, "seconds": 0, "error": None,
-                               "overlaps": [], "loose": [], "motion": [], "making": [], "strength": []}
+                               "overlaps": [], "loose": [], "motion": [], "making": [], "strength": [],
+                               "screws": {"findings": [], "checked": 0, "skipped": []}}
                 self.touch()
             start = time.monotonic()
             try:
@@ -103,6 +104,7 @@ class Checker:
     def troubles(self):
         c = self.checks
         return (sum(o["kind"] == "overlap" for o in c["overlaps"]) + len(c["loose"]) + len(c["motion"])
+                + len(c["screws"]["findings"])
                 + sum(len(m["findings"]) for m in c["making"])
                 + sum(not s["ok"] for s in c["strength"])
                 + sum(one["mass"] > one["max"] for one in (self.weighed or {}).get("limits", [])))
@@ -116,8 +118,9 @@ class Checker:
                     return
                 self.slicing = True
             try:
+                materials = {ref: look["material"] for ref, look in self.part_looks.copy().items() if "material" in look}
                 reply = self.query({"job": "check", "data": str(self.data), "build": number_, "limits": limits,
-                                    "seconds": SLICE}, 300)
+                                    "materials": materials, "seconds": SLICE}, 300)
             finally:
                 with self.cond:
                     self.slicing = False
@@ -127,7 +130,7 @@ class Checker:
             with self.cond:
                 if not self.current_build(number_):
                     return
-                self.checks.update({k: reply[k] for k in ("making", "overlaps", "loose", "motion")},
+                self.checks.update({k: reply[k] for k in ("making", "overlaps", "loose", "motion", "screws")},
                                    seconds=round(time.monotonic() - start, 1),
                                    progress={"done": most - left, "total": most, "label": "Fit and making"} if left else None)
                 self.touch()

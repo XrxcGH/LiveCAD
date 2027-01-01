@@ -12,7 +12,7 @@ SHOWN = {
     "sheet_metal": "Sheet Panel",
     "bought": "bearing bearing_size bearings shaft_ring bore_ring shaft_groove bore_groove dowel_pin",
     "stock": "rounded truss isogrid plate gusset box_tube round_tube angle channel holes_along miter cope",
-    "machining": "pocket relieved fit_size bore tapped engagement shaft groove keyway",
+    "machining": "pocket relieved fit_size bore tapped engagement screw_length shaft groove keyway",
     "gears": "spur ring rack pair contact",
     "printing": "clearance teardrop insert_boss gusset bridged_counterbore",
     "strength": "force pressure torque acceleration carried from_run study solve",

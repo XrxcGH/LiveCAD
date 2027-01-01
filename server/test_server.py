@@ -1346,7 +1346,8 @@ class FakeWorker:
         self.started.set()
 
     def ask(self, job, timeout, progress=None):
-        return {"left": 0, "making": [], "overlaps": [], "loose": [], "motion": []}
+        return {"left": 0, "making": [], "overlaps": [], "loose": [], "motion": [],
+                "screws": {"findings": [], "checked": 0, "skipped": []}}
 
     def kill(self, now=False):
         self.dead = True
@@ -1423,14 +1424,20 @@ class Units(unittest.TestCase):
 
     def test_troubles_counts_mass_limits_that_are_over(self):
         app = self.app
-        app.checks = {"overlaps": [], "loose": [], "motion": [], "making": [], "strength": []}
-        self.assertEqual(app.troubles(), 0)  # nothing weighed yet
+        app.checks = {"overlaps": [], "loose": [], "motion": [], "making": [], "strength": [],
+                      "screws": {"findings": [{"rule": "held"}], "checked": 1, "skipped": []}}
+        self.assertEqual(app.troubles(), 1)  # a screwed joint, and nothing weighed yet
+        app.checks["screws"]["findings"] = []
+        self.assertEqual(app.troubles(), 0)
         app.weighed = {"limits": [{"mass": 5, "max": 4, "missing": 1}, {"mass": 4, "max": 4, "missing": 0}]}
         self.assertEqual(app.troubles(), 1)
         app.build["shown"] = 1
         checks = {**app.checks, "build": 1, "running": False, "seconds": 1, "error": None}
         app.checks = checks
         self.assertEqual([app.checked()[k] for k in ("limits", "over", "open")], [2, 1, 0])
+        checks["screws"]["findings"] = [{"screws": ["a/screw"], "parts": [], "count": 1, "text": "Nothing holds it."}]
+        self.assertEqual(app.checked()["screws"], {"checked": 1, "skipped": [], "findings": [
+            {"name": "screw", "in": None, "count": 1, "text": "Nothing holds it."}]})
         app.checks, app.weighed = None, {"limits": [{"mass": 5, "max": 5, "missing": 1}]}
         with mock.patch.object(app, "fit_and_making"), mock.patch.object(app, "studies"):
             self.show(1)

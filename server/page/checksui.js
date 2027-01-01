@@ -47,7 +47,7 @@ function limited({ limits = [], missing = [], surfaces = [] }) {
 
 // What there is to show, as groups of entries, the most serious first.
 function found(checks, weighed) {
-  const { overlaps = [], loose = [], motion = [], making = [], strength = [] } = checks ?? {};
+  const { overlaps = [], loose = [], motion = [], making = [], strength = [], screws = {} } = checks ?? {};
   const name = ref => shownName(ref);
   const paint = (refs, color) => Object.fromEntries(refs.map(r => [r, color]));
   const overlap = o => {
@@ -61,6 +61,15 @@ function found(checks, weighed) {
   };
   const byVolume = [...overlaps].sort((a, b) => b.volume - a.volume);
   const clashes = byVolume.filter(o => o.kind !== 'fit').map(overlap), fits = byVolume.filter(o => o.kind === 'fit').map(overlap);
+  // The lists of refs are cut short: the count is the real one.
+  const screwed = (refs, count) => `${name(refs[0])}${count > 1 ? ` × ${num(count)}` : ''}`;
+  const joints = (screws.findings ?? []).map((f, i) => ({ key: `screw ${f.rule} ${f.screws[0]} ${i}`,
+    title: `${screwed(f.screws, f.count)}${f.parts.length ? ` in ${names(f.parts)}` : ''}`, value: '', text: f.text,
+    more: [`Red: the screws.${f.parts.length ? ' Blue: what they are in.' : ''}`], refs: [...f.screws, ...f.parts],
+    highlight: { ...paint(f.screws, FIRST), ...paint(f.parts, SECOND) } }));
+  const unchecked = (screws.skipped ?? []).map(s => ({ key: `unchecked ${s.why}`, title: screwed(s.screws, s.count), value: '',
+    text: `Not checked: ${s.why}.`, refs: s.screws, highlight: paint(s.screws, SECOND) }));
+  const not = (screws.skipped ?? []).reduce((sum, s) => sum + s.count, 0);
   // Whose joint is gone by now is of a build that is being replaced.
   const moving = motion.filter(m => app.viewer?.model?.joints.has(m.joint)).map(m => {
     const at = v => m.kind === 'hinge' ? `${num(v, 1)}°` : words(length(v));
@@ -93,16 +102,17 @@ function found(checks, weighed) {
   const weak = strong.filter(s => s.bad).length;
   const heavy = limited(weighed ?? {}), over = heavy.filter(s => s.bad).length;
   return {
-    things: clashes.length + moving.length + lone.length + made.length + weak + over,
+    things: clashes.length + joints.length + moving.length + lone.length + made.length + weak + over,
     open: heavy.filter(s => s.open).length,
     groups: [
       { title: 'Mass limits', count: over ? `${num(over)} of ${num(heavy.length)} over` : num(heavy.length), entries: heavy },
       { title: 'Overlaps', count: num(clashes.length), entries: clashes, fits },
+      { title: 'Screwed joints', count: `${num(screws.checked ?? 0)} checked${not ? `, ${num(not)} not` : ''}`, entries: [...joints, ...unchecked], always: screws.checked },
       { title: 'In motion', count: num(moving.length), entries: moving },
       { title: 'Loose parts', count: num(lone.length), entries: lone },
       { title: 'Making', count: num(made.length), entries: made },
       { title: 'Strength', count: weak ? `${num(weak)} of ${num(strong.length)} failed` : `${num(strong.length)} passed`, entries: strong },
-    ].filter(g => g.entries.length || g.fits?.length),
+    ].filter(g => g.entries.length || g.fits?.length || g.always),
   };
 }
 
@@ -240,6 +250,12 @@ export function checksPanel(host) {
     about();
   };
 
+  // The first row from i on, that way, that is not a heading, or -1: a group may have a heading and no rows.
+  const entryFrom = (i, way) => {
+    while (rows[i]?.kind === 'group') i += way;
+    return rows[i] ? i : -1;
+  };
+
   function activate(i) {
     const item = rows[i];
     if (!item || item.kind === 'group') return;
@@ -258,10 +274,10 @@ export function checksPanel(host) {
     if (e.key === 'Enter' || e.key === ' ') activate(cursor);
     else if (step) {
       const way = Math.sign(step);
-      let i = Math.max(0, Math.min(rows.length - 1, cursor + step));
+      const i = Math.max(0, Math.min(rows.length - 1, cursor + step));
       // Headings are passed over.
-      while (rows[i]?.kind === 'group') i += i + way < 0 || i + way >= rows.length ? -way : way;
-      cursor = i;
+      const on = entryFrom(i, way), to = on < 0 ? entryFrom(i, -way) : on;
+      if (to >= 0) cursor = to;
       list.reveal(cursor);
       paint();
     } else return;
@@ -287,7 +303,7 @@ export function checksPanel(host) {
       ...g.fits?.length ? [{ kind: 'fold', count: g.fits.length }, ...unfolded ? g.fits.map(entry => ({ kind: 'entry', entry })) : []] : []]);
     const same = at ? rows.findIndex(r => r.entry?.key === at) : -1;
     cursor = same >= 0 ? same : Math.min(cursor, Math.max(0, rows.length - 1));
-    if (rows[cursor]?.kind === 'group') cursor++;
+    if (rows[cursor]?.kind === 'group' && entryFrom(cursor, 1) >= 0) cursor = entryFrom(cursor, 1);
 
     const progress = checks?.progress;
     outcome.textContent = !checks ? 'No checks yet'
@@ -304,7 +320,7 @@ export function checksPanel(host) {
     scroller.hidden = !rows.length;
     let none = root.querySelector('.none');
     if (!checks) {
-      none ??= el('p', { className: 'none', textContent: 'Checks run after a build. Overlaps, loose parts, and problems with making or strength show here.' });
+      none ??= el('p', { className: 'none', textContent: 'Checks run after a build. Overlaps, screwed joints, loose parts, and problems with making or strength show here.' });
       head.after(none);
     } else none?.remove();
     paint();

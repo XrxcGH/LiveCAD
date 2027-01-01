@@ -5,7 +5,8 @@ import warnings
 
 from build123d import Box, Circle, GeomType, Pos, Rectangle
 
-from machining import (bore, engagement, fit_size, groove, keyway, pocket, relieved, shaft, tapped)
+from machining import (bore, engagement, fit_size, groove, keyway, pocket, relieved, screw_length,
+                       shaft, tapped)
 from printing import bridged_counterbore, clearance, gusset, insert_boss, teardrop
 
 PI = math.pi
@@ -84,10 +85,29 @@ class Machining(unittest.TestCase):
         self.raises("no thread size M7.7", tapped, "M7.7", 5)
         self.raises("no tap drill", tapped, "M3-9", 5)
         self.raises('no material "oak"', engagement, "M3", "oak")
-        for size in ("1/4-20", "#10-32"):
-            self.raises("not a metric thread", tapped, size, 10)
-            self.raises("not a metric thread", engagement, size, "steel")
+        for size in ("1/4", "7/9-11"):
+            self.raises("not a thread size", tapped, size, 10)
+            self.raises("not a thread size", engagement, size, "steel")
         self.assertEqual(radii(tapped("M22-2.5", 20)), [9.75])
+
+    def test_inch_tap_drills(self):
+        """Against the 75% thread drills of https://en.wikipedia.org/wiki/Drill_and_tap_size_chart, by number or fraction."""
+        for size, inch in (("#6-32", 0.1065), ("#8-32", 0.136), ("#10-24", 0.1495), ("#10-32", 0.159), ("1/4-20", 0.201),
+                           ("1/4-28", 0.213), ("3/8-16", 5 / 16), ("1/2-13", 27 / 64), ("9/16-18", 33 / 64)):
+            self.assertAlmostEqual(radii(tapped(size, 8))[0] * 2, inch * 25.4, delta=0.02, msg=size)
+        self.assertEqual(engagement("1/4-20", "aluminum"), 6.35 * 1.5)
+
+    def test_screw_length(self):
+        self.assertEqual(screw_length("M5", 8.5, 7.5), 16)
+        self.assertEqual(screw_length("M5", 9, 7.5), 20)
+        self.assertEqual(screw_length("M5-0.8", 30, 7.5), 40)
+        self.assertAlmostEqual(screw_length("1/4-20", 9, 9.5), 19.05)
+        self.assertEqual(screw_length("M5", 5, 7.5, "iso10642"), 16)
+        self.assertEqual(screw_length("M10", 3, 5), 16)  # the shortest M10 that is listed
+        self.raises("No standard M3", screw_length, "M3", 45, 4.5)  # M3 ends at 30
+        self.raises("No standard M5", screw_length, "M5", 400, 8)
+        self.raises("plain shank", screw_length, "M10", 5, 60)
+        self.raises("has no M5", screw_length, "M5", 5, 5, "asme_b18.3")
 
     def test_shaft(self):
         steps = [(10, 20), (16, 30), (12, 10)]

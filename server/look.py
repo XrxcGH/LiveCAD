@@ -344,8 +344,10 @@ class Looks:
                 raise Bad(f"could not save the look file: {e}")
             self.part_looks, self.face_looks = parts, records
             self.weigh()
-            # check again: strength is for the material of the script, and loads from a run for the masses of then
-            if self.checks and ("material" in values and any(self.parts.get(ref, {}).get("study") for ref in refs)
+            # check again: strength is for the material of the script, loads from a run for the masses of then, and the
+            # thread that a screw needs for the material that it is in
+            if self.checks and ("material" in values and (any(self.parts.get(ref, {}).get("study") for ref in refs)
+                                                          or any("fastener" in p for p in self.parts.values()))
                                 or {"material", "density"} & set(values) and studied_runs(self.parts)):
                 self.checks["build"] = None
                 self.resting = False
