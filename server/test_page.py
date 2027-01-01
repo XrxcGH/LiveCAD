@@ -1767,6 +1767,22 @@ def rhythm(page, api, load, base, folder, errors):
     lines = page.evaluate("[...lines]")
     assert lines and not any(line.startswith("Changing bracket") for line in lines), f"a new part is called changed: {lines}"
 
+    # A helical gear shows its outline and then stands there: no flatter gear grows into it, which would be another one.
+    save(head + "show(plate)\n")
+    done()
+    page.evaluate("""() => { window.squashed = window.outlined = false; const look = () => {
+        for (const i of app.viewer.staged()?.items ?? []) if (i.part.ref === 'helix') {
+          if (i.flat) outlined = true;
+          else if (i.matrix.determinant() < 0.99) squashed = true;
+        }
+        requestAnimationFrame(look); };
+      look(); }""")
+    save("from build123d import *\nimport gears\n" + base_part
+         + "helix = Pos(90, 0, 0) * gears.spur(2, 30, 12, helix=20)\nhelix.label = 'helix'\nshow(plate, helix)\n")
+    done()
+    assert page.evaluate("outlined"), "a helical gear comes in without its outline"
+    assert not page.evaluate("squashed"), "a helical gear grows out of its outline as another gear"
+
 
 # Each frame: which of these parts are nowhere, ghosts, being made or moved, and flat.
 WATCH = """() => { window.frames = []; const look = () => {
