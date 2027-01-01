@@ -28,6 +28,7 @@ What changed for you in each version.
 
 ### Fixed
 
+- The shading where parts meet no longer goes off and on in a rhythm while Claude works. A moving picture has it too, and a message that changes nothing in the picture no longer draws it again.
 - The activity list says that Claude made a file or a film when Claude did. Before, it named you.
 - A film no longer stops with "the page made no progress for 60 s" when the graphics chip is busy.
 - A film whose video encoder fails says why. Before, it said after a minute that the page made no progress.

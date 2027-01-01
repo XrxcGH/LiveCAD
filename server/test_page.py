@@ -1643,6 +1643,83 @@ def spaced(page, api, load, model):
     assert not faults, "\n".join(faults)
 
 
+# Thin walls close together on a base: much of what is seen is where parts meet.
+COMB = """from build123d import *
+base = Box(80, 60, 4)
+base.label = "base"
+walls = [Pos(x, 0, 12) * Box(3, 50, 20) for x in range(-35, 36, 7)]
+for wall in walls:
+    wall.label = "wall"
+show(Compound(label="comb", children=[base, *walls]))
+"""
+# The mean brightness of the canvas, each time something is put on it.
+SHADES = """() => {
+  const gl = document.querySelector('#gl').getContext('webgl2'), draw = gl.drawElements.bind(gl);
+  window.shades = [];
+  gl.drawElements = (...args) => {
+    draw(...args);
+    if (gl.getParameter(gl.FRAMEBUFFER_BINDING)) return;
+    const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight, pixels = new Uint8Array(w * h * 4);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    let sum = 0;
+    for (let i = 0; i < pixels.length; i += 4) sum += pixels[i] + pixels[i + 1] + pixels[i + 2];
+    shades.push(sum / (w * h * 3));
+  };
+}"""
+# One wall is made anew for nine frames, each of which takes 150 ms.
+SLOW = """async () => {
+  const { Matrix4 } = await import('three'), { viewer } = app;
+  const part = viewer.model.parts.at(-1), keep = new Set([part.ref]);
+  for (let i = 0; i < 9; i++) {
+    await new Promise(requestAnimationFrame);
+    viewer.stage([{ part, mesh: part.mesh, matrix: new Matrix4().makeTranslation(0, i / 1000, 0), flat: false, box: part.bbox }], keep, true);
+    for (const until = performance.now() + 150; performance.now() < until;);
+  }
+  await new Promise(done => setTimeout(done, 500));
+  viewer.stage(null);
+}"""
+TURN = """async () => {
+  const { orbit } = await import('/static/camera.js');
+  for (let i = 0; i < 6; i++) {
+    app.setCamera(orbit(app.viewer.cam, 0.05, 0));
+    await new Promise(done => setTimeout(done, 400));
+  }
+}"""
+
+
+def shading(page, api, load, folder):
+    """The darkening where parts meet neither goes off and on, nor is drawn again for nothing."""
+    comb = folder / "comb.py"
+    comb.write_text(COMB, "utf-8")
+    assert api("open", {"path": str(comb), "wait": 240})["build"]["status"] == "ok"
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    wait_until(page, "window.app?.viewer.model")
+
+    def settled():
+        seen = -1
+        while seen != (seen := page.evaluate("shades.length")):
+            page.wait_for_timeout(3000)
+        return page.evaluate("shades.splice(0)")
+
+    page.evaluate(SHADES)
+    page.evaluate("app.viewer.request()")
+    rest = settled()[-1]
+    for i in range(10):
+        api("activity", {"text": f"still at work, {i}"})
+        page.wait_for_timeout(200)
+    wait_until(page, "app.state.activity.at(-1).text === 'still at work, 9'")
+    drawn = settled()
+    print(f"ten messages that change nothing drew {len(drawn)} times", flush=True)
+    assert not drawn, "a message that changes nothing in the picture draws it again"
+    for name, moving in ("a making with slow frames", SLOW), ("an orbit", TURN):
+        page.evaluate(moving)
+        seen = settled()
+        off = max(abs(shade - rest) for shade in seen)
+        print(f"{name}: {len(seen)} frames, at most {off:.2f} of 255 from the resting {rest:.2f}", flush=True)
+        assert off < 0.25, f"the shading goes off and on during {name}: {[round(s, 2) for s in seen]}"
+
+
 def check(ready, model):
     base = f"http://127.0.0.1:{ready['port']}/"
 
@@ -1681,6 +1758,7 @@ def check(ready, model):
             "being_made": lambda: being_made(page, api, load, base, model.parent, errors),
             "stressed": lambda: stressed(page, api, load, model.parent),
             "spaced": lambda: spaced(page, api, load, model),
+            "shading": lambda: shading(page, api, load, model.parent),
         }.items():
             if name in (sys.argv[1:] or [name]):
                 began = time.monotonic()
