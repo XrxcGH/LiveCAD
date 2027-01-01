@@ -434,7 +434,10 @@ export async function makeFilm(history, options, { progress, signal } = {}) {
       const picture = new VideoFrame(canvas, { timestamp: Math.round(i * 1e6 / fps), duration: Math.round(1e6 / fps) });
       encoder.encode(picture, { keyFrame: i % (fps * 2) === 0 });
       picture.close();
-      while (encoder.encodeQueueSize > 8) await new Promise(done => encoder.addEventListener('dequeue', done, { once: true }));
+      // An encoder that fails takes nothing off its queue: look again each second, so that its error is told.
+      while (!failed && encoder.encodeQueueSize > 8) {
+        await new Promise(done => { encoder.addEventListener('dequeue', done, { once: true }); setTimeout(done, 1000); });
+      }
       if (i % 15 === 0) await progress?.((i + 1) / frames);
       await breathe();
     }
