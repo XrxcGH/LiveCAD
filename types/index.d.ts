@@ -141,6 +141,9 @@ export type Entry =
   | { kind: 'tokens'; model: string; category: string; input: number; output: number; cache_read: number; cache_write: number }
   | { kind: 'plan'; window: string; used: number } // percent of the plan's limit
 
+// A newer release than the one running, and how far the update to it is.
+export type Notice = { version: string; canRun: boolean; phase: 'offered' | 'running' | 'done' | 'failed'; why?: string }
+
 export type Limits = Record<string, { percentUsed: number; resetsAt: string }>
 
 declare module 'claude-code' {
@@ -151,6 +154,7 @@ declare module 'claude-code' {
       last: Shaped<string>
       entries: Shaped<Entry[]>
       limits: Shaped<Limits>
+      notice: Shaped<Notice | null>
     }
   }
 }

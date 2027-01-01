@@ -60,6 +60,8 @@ claude plugin marketplace update livecad
 claude plugin update live-cad@livecad
 ```
 
+The CAD panel says when a newer version is out. For this it asks GitHub for the latest release of `XrxcGH/LiveCAD`, at most once a day over all sessions. The request names only Live CAD: nothing about you, your work, or the model is sent, though GitHub sees your network address as with any visit. Where the installed copy can run the two commands itself, the line has an **Update** button. To turn the notice off and make no request, turn off **Say when a newer version is out** in the plugin's options.
+
 ### Add-on
 
 Teams that build student competition robots can add [live-cad-robotics](https://github.com/XrxcGH/LiveCAD-Robotics) from the same marketplace: motors, drive math, and season checks. Nobody else downloads or loads any of it.

@@ -4,12 +4,14 @@ import type { EngineInterface, Register } from 'claude-code'
 import type { Activity, CadState, Checks, Material, Measured, Model, Part, Placed, Point, Server, Shape, Simulation } from '../types'
 import { asked, flush, record, touch } from './record'
 import { call, connect, keep, patch, running } from './server'
+import { COMMANDS, dismiss, install, lookForUpdate } from './update'
 
 const PANE = 'cad'
 // The engine wants each file to name the shared state that it reads: these are the same values everywhere.
 const models = atom({ plugin: 'live-cad', key: 'models' } as const, {}, { shape: 'models-1' })
 const current = atom({ plugin: 'live-cad', key: 'current' } as const, '', { shape: 'current-1' }) // the last one opened or edited
 const last = atom({ plugin: 'live-cad', key: 'last' } as const, '', { shape: 'last-1' }) // the file opened last, kept with the conversation
+const notice = atom({ plugin: 'live-cad', key: 'notice' } as const, null, { shape: 'notice-1' }) // a newer version
 
 const ref = { type: 'string', description: 'A part ("bracket/post"), a face ("bracket/post#face12"), or an edge ("bracket/post#edge7")' }
 const refs = { type: 'array', items: { type: 'string' } }
@@ -409,8 +411,9 @@ async function listParts($: EngineInterface, key: string, build: number): Promis
   return `Parts:\n${[...rooms].map(([room, names]) => (names.length > 1 ? `${short(room)}{${names.join(', ')}}` : short(room) + names[0])).join('\n')}${more}`
 }
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
   record(on)
+  const saysUpdates = options.updateNotice !== false
 
   on('session.start', async ($, e, next) => {
     cwd = e.cwd
@@ -631,6 +634,8 @@ export const register: Register = on => {
     // Only the last one: the others start when they are used again.
     const [key, all] = [await read($, current), await read($, models)]
     if (all[key]?.server) void connect($, key).catch(() => undefined)
+    // Nothing waits for it, and whatever goes wrong there is not said.
+    if (saysUpdates && e.isInteractive) void lookForUpdate($).catch(() => undefined)
     return next(e)
   })
 
@@ -827,11 +832,35 @@ export const register: Register = on => {
     const others = Object.entries(all).filter(([other, { state }]) => other !== key && state?.model)
     const fail = (error: unknown) => void $.ui.toast(messageOf(error))
     const set = (change: object) => call($, key, 'view', { ...change, by: 'person' }).then(next => keep($, key, next)).catch(fail)
+    const release = saysUpdates ? await read($, notice) : null
+    const byHand = release && (!release.canRun || release.phase === 'failed')
+    const updates = release && (
+      <Box flexDirection="column">
+        <Box justifyContent="space-between" gap={1}>
+          <Text>Live CAD {release.version} is out</Text>
+          <Button key="dismiss" label="Dismiss" plain onPress={() => void dismiss($, release.version).catch(fail)} />
+        </Box>
+        {release.canRun && release.phase === 'offered' && <Button key="update" label="Update" onPress={() => void install($).catch(fail)} />}
+        {release.phase === 'running' && <Text dimColor>Updating…</Text>}
+        {release.phase === 'done' && <Text>Restart Claude to use it.</Text>}
+        {release.phase === 'failed' && <Text color="error">The update failed: {release.why}</Text>}
+        {byHand && <Text dimColor>To update, run these in a terminal, then start a new session:</Text>}
+        {byHand && COMMANDS.map(command => <Text>{command}</Text>)}
+        {byHand && (
+          <Button
+            key="copy"
+            label="Copy commands"
+            onPress={press => void $.ui.copy({ text: COMMANDS.join('\n'), surface: press.surface }).then(did => $.ui.toast(did.isCopied ? 'Copied.' : 'Not copied. Select the commands instead.')).catch(fail)}
+          />
+        )}
+      </Box>
+    )
 
     if (!state?.model) {
       const before = await read($, last) // from before the session was closed: a script runs only once the person says so
       return (
         <Box flexDirection="column" gap={1}>
+          {updates}
           <Text>Open a model, or ask Claude to make one.</Text>
           {before && <Button key="again" label={`Open ${before.split(/[\\/]/).at(-1)} again`} onPress={() => void open($, before, 0).catch(fail)} />}
           <Input
@@ -854,6 +883,7 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" gap={1}>
+        {updates}
         <Box justifyContent="space-between" gap={1}>
           <Text bold wrap="truncate-middle">{state.model.name}</Text>
           <Button key="show" label="Show 3D view" variant="primary" onPress={() => void showPage($, key).catch(fail)} />
