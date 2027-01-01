@@ -160,7 +160,7 @@ hinge(gear, Axis((36, 0, 0), (0, 0, 1)), "Second Gear", follows=("Motor", -18 / 
 `simulate` answers what a pose cannot: does the motor lift it, how fast, does it stop in time, does it tip, does the grip hold. It needs the joints, and a material or density on every part.
 
 ```python
-motor("Shoulder", torque=2.6, speed=5880, ratio=48)   # one motor, from its data sheet
+motor("Shoulder", torque=2.6, speed=5676, ratio=48)   # one motor, from its data sheet
 friction("Shoulder", 0.5)
 load("ARM-000 Arm/ARM-301 Gripper", 2.0)               # kg that it carries
 goal("Shoulder", 90, at=0.2); goal("Shoulder", 0, at=2)

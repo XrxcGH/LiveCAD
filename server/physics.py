@@ -7,7 +7,7 @@
 MuJoCo simulates one rigid body per joint, from the bodies file that cad_bodies.py writes. The job's code says what
 drives it:
 
-    motor("Shoulder", torque=2.6, speed=5880, ratio=48, count=1, efficiency=0.9, inertia=0)
+    motor("Shoulder", torque=2.6, speed=5676, ratio=48, count=1, efficiency=0.9, inertia=0)
         A DC motor: stall torque in N·m and free speed in rpm at the motor, then the gearing. A slide also takes
         radius=15 (mm of the drum or pinion) or lead=8 (mm per turn of a screw). inertia is in kg·m² at the motor.
     goal("Shoulder", 90, at=0.5, kp=None, kd=None)   go there from 0.5 s on; kp in N·m per degree (or N per mm)
