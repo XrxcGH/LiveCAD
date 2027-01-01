@@ -23,7 +23,7 @@ What changed for you in each version.
 - A finding under In motion shows its worst position also while a simulation is on screen.
 - Escape on a dialog no longer puts the section of one model on the next one.
 - A joint played while a finding is lit keeps its position in a narrow window.
-- A file that Claude wrote no longer shows as what the next build was for.
+- A file that Claude wrote no longer shows as what the next build was for, nor as a caption in a film.
 - A report made while the checks still run says so, and one during which a save failed is not written as if all were well.
 - Access keys with a number in their name, and passwords with a suffix, no longer reach the model script.
 - A nut on a rod thicker than its thread is an overlap.

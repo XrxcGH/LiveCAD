@@ -34,7 +34,7 @@ export function makeTimeline(history, options = {}) {
   if (!builds.length) return null;
   const total = builds.length, all = builds;
   const start = builds[0].time, end = builds.at(-1).time;
-  const said = history.activity.filter(a => a.by === 'claude' && a.time >= start - 5 && a.time <= end + 60);
+  const said = history.activity.filter(a => a.by === 'claude' && a.kind !== 'export' && a.time >= start - 5 && a.time <= end + 60);  // a file is not what it says
   // Also the one that was in force at the start, if it was a view of this model.
   const ours = new Set(history.builds.filter(b => b.path === builds[0].path).map(b => b.id));
   const set = history.views.findLast(v => v.time <= start);

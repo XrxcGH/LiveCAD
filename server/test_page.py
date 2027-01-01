@@ -964,6 +964,12 @@ def a_joint_played_under_a_finding(page, api, load, folder, errors):
 
 
 
+CAPTIONS = """async () => {
+  const [{ makeTimeline }, { loadHistory }] = await Promise.all(['/static/timeline.js', '/static/playback.js'].map(m => import(m)));
+  return makeTimeline(await loadHistory()).said.map(s => s.text);
+}"""
+
+
 def said_for_a_build(page, api, load, folder, errors):
     """A file that Claude wrote is not what the next build was for."""
     file = opened(page, api, load, folder, "said.py", window_text())
@@ -976,6 +982,8 @@ def said_for_a_build(page, api, load, folder, errors):
     page.locator("#track .slot").all()[-1].hover()
     told = page.locator("#tip").inner_text()
     assert "Build" in told and "said.step" not in told, f"the build is said to be for: {told}"
+    said = page.evaluate(CAPTIONS)
+    assert not any("said.step" in text for text in said), f"a film says: {said}"
 
 
 
