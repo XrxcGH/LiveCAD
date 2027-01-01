@@ -164,10 +164,10 @@ class Queries:
         if kind == "dxf":
             refs = [r for r in refs if self.parts[r].get("process") in FLAT]
             need(refs, "no part here has a process that starts from a flat sheet: " + ", ".join(FLAT))
-        different = {}
-        for ref in refs:
-            part = self.parts[ref]
-            different.setdefault(self.flat(ref) if kind == "dxf" else part["mesh"], []).append(ref)
+        different = {}  # a row of the parts list is a file; a flat pattern says less, but has the number on it too
+        for ref, title in self.titles(refs).items():
+            key = self.flat(ref) if kind == "dxf" else self.row_of(ref, title)[0]
+            different.setdefault(key, []).append(ref)
         targets, names = [], set()
         for same in different.values():
             base = name = safe_name(self.parts[same[0]]["label"])
@@ -190,9 +190,11 @@ class Queries:
         self.materials()  # for their names
         with tempfile.TemporaryDirectory(dir=self.data) as out:
             with self.cond:
-                refs, left = self.chosen(asked), self.not_flat(asked)
+                refs, left, flats = self.chosen(asked), self.not_flat(asked), {}
+                for _, _, same in self.per_part("", refs, "dxf"):  # equal ones are laid out as one, whatever their names
+                    flats.setdefault(self.flat(same[0])[1:], []).extend(same)
                 job = {"job": "nest", **self.shown(), "log": str(Path(out, "log.txt")), "out": out, "shop": self.shop(),
-                       "materials": self.titles(refs), "parts": [same for _, _, same in self.per_part("", refs, "dxf")]}
+                       "materials": self.titles(refs), "parts": list(flats.values())}
             answer = self.query(job, 900)
             left += answer["left"]
             need(answer["files"], "nothing here can be laid out: " + "; ".join(left[:5]))
@@ -233,9 +235,9 @@ class Queries:
         return {r: titles.get(self.material(r), self.material(r)) for r in refs}
 
     def flat(self, ref):
-        """All that one flat pattern stands for."""
+        """All that one flat pattern stands for: the name on it, and what it is cut from and how."""
         part = self.parts[ref]
-        return part["mesh"], part.get("k"), part.get("process"), self.material(ref)
+        return part["label"], part["mesh"], part.get("k"), part.get("process"), self.material(ref)
 
     def export_to(self, path, refs, each, overwrite, kind, by):
         if each:

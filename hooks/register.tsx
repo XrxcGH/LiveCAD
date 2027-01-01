@@ -54,16 +54,18 @@ const at = (p: Point) => `(${p.map(round).join(', ')})`
 const size = ([low, high]: [Point, Point]) => high.map((v, i) => round(v - low[i]!)).join(' x ')
 // Names come from the model file, so one cannot fill the page.
 const short = (name: string) => (name.length > 300 ? `${name.slice(0, 300)}…` : name)
-const some = (items: string[], most = 20) =>
-  items.slice(0, most).map(short).join(', ') + (items.length > most ? `, and ${items.length - most} more` : '')
+// These end in numbers, so each has shortened its own name.
+const few = (items: string[], most = 20) =>
+  items.slice(0, most).join(', ') + (items.length > most ? `, and ${items.length - most} more` : '')
+const some = (items: string[], most = 20) => few(items.map(short), most)
 type Limit = { ref: string; mass: number; max: number; missing: number }
-// "8.9 of 8.6 kg", and one that is over with as many digits as show it.
+// "8.9 of 8.6 kg", and one that is over with as many decimals as show it. By how much is the difference of these two.
 function ofLimit({ mass, max }: Limit): string {
   const [by, unit] = max < 1000 ? [1, 'g'] : [1000, 'kg']
-  let digits = 4
-  const told = (grams: number) => +(grams / by).toPrecision(digits)
-  while (mass > max && told(mass) <= told(max) && digits < 15) digits++
-  return `${told(mass)} of ${told(max)} ${unit}${mass > max ? `, ${+((mass - max) / by).toPrecision(3)} too much` : ''}`
+  let digits = 3
+  const told = (grams: number) => +(grams / by).toFixed(digits)
+  while (mass > max && told(mass) <= told(max) && digits < 9) digits++
+  return `${told(mass)} of ${told(max)} ${unit}${mass > max ? `, ${+(told(mass) - told(max)).toFixed(digits)} too much` : ''}`
 }
 // A line for each mass limit that is over, the first 20: each copy of a part has its own.
 function overLimits(mass: CadState['mass']): string[] {
@@ -78,12 +80,12 @@ function overLimits(mass: CadState['mass']): string[] {
 const ofName = (one: Limit) => `${short(one.ref)} ${ofLimit(one)}`
 function keptLimits(mass: CadState['mass']): string[] {
   const kept = (mass?.limits ?? []).filter(one => one.mass <= one.max && !one.missing)
-  return kept.length ? [`Mass limits kept: ${some(kept.map(ofName))}`] : []
+  return kept.length ? [`Mass limits kept: ${few(kept.map(ofName))}`] : []
 }
 // Those that parts without a mass leave open.
 function openLimits(mass: CadState['mass']): string[] {
   const open = (mass?.limits ?? []).filter(one => one.mass <= one.max && one.missing)
-  return open.length ? [`Mass limits not known to be kept: ${some(open.map(one => `${ofName(one)} without ${partCount(one.missing)} that ${one.missing === 1 ? 'has' : 'have'} no mass`))}`] : []
+  return open.length ? [`Mass limits not known to be kept: ${few(open.map(one => `${ofName(one)} without ${partCount(one.missing)} that ${one.missing === 1 ? 'has' : 'have'} no mass`))}`] : []
 }
 const partCount = (n: number) => `${n} ${n === 1 ? 'part' : 'parts'}`
 // Copies of a part (`screw`, `screw~2`) as one entry.
@@ -95,6 +97,8 @@ function grouped(refs: string[]): string[] {
   }
   return [...copies].map(([name, all]) => (all.length > 1 ? `${name} (${all.length} of these)` : all[0]!))
 }
+// Different parts to be made, which have a number: the person should see each one come.
+const madeAtOnce = (refs: string[]) => new Set(refs.map(ref => ref.split('/').at(-1)!.replace(/~\d+$/, '')).filter(name => /^[A-Z]{2,6}-\d{3} /.test(name))).size
 const same = (a: string, b: string) => a.replaceAll('\\', '/').toLowerCase() === b.replaceAll('\\', '/').toLowerCase()
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 // What Claude reads when a tool of this plugin fails.
@@ -126,6 +130,8 @@ function describe(s: CadState): string {
         `Since the build before: volume ${change.volume >= 0 ? '+' : ''}${round(change.volume)} mm³` +
           (['added', 'removed', 'changed'] as const).filter(k => change[k].length).map(k => `; ${k} ${some(k === 'changed' ? change[k] : grouped(change[k]))}`).join(''),
       )
+    const made = change ? madeAtOnce(change.added) : 0
+    if (made > 1) lines.push(`${made} different made parts appeared at once, finished. The person wants to watch each one being made: from now on, save after each part.`)
     if (s.mass?.total) lines.push(`Mass ${round(s.mass.total)} g, center of mass ${at(s.mass.center)}`)
     lines.push(...overLimits(s.mass), ...keptLimits(s.mass), ...openLimits(s.mass))
     if (s.mass?.missing.length) lines.push(`No material, so not in the mass: ${some(s.mass.missing)}`)
@@ -166,7 +172,7 @@ function describeSimulation({ build, seconds, running, done, output, summary, na
 }
 
 // What the checks after a build found. Mistakes first; what is as it should be, in short.
-function describeChecks({ build, seconds, running, error, overlaps, loose, motion, making, strength }: Checks, told: Set<string>, limits: string[]): string {
+function describeChecks({ build, seconds, running, error, overlaps, loose, unclosed = [], motion, making, strength }: Checks, told: Set<string>, limits: string[]): string {
   // What an earlier answer listed comes back as a number only.
   const before = [...told]
   if (!running) told.clear()
@@ -177,26 +183,40 @@ function describeChecks({ build, seconds, running, error, overlaps, loose, motio
     const rest = [lines.length > news.length ? `${lines.length - news.length} as listed before` : '', news.length > most ? `${news.length - most} more` : ''].filter(Boolean)
     return lines.length ? [`${title} (${lines.length}):`, ...shown.map(line => `- ${line}`), ...(rest.length ? [`and ${rest.join(', and ')}`] : [])] : []
   }
-  const many = (n: number) => (n > 1 ? ` (${n} of these)` : '')
-  const cuts = overlaps.filter(one => one.kind === 'overlap')
+  // One finding can hold parts with other names: one ref for each name, the first few.
+  const named = (refs: string[]) => {
+    const seen = new Set<string>()
+    return refs.filter(ref => {
+      const name = ref.split('/').at(-1)!.replace(/~\d+$/, '')
+      return !seen.has(name) && !!seen.add(name)
+    })
+  }
+  const many = (n: number, mixed: boolean) => (n > 1 ? ` (${n} ${mixed ? 'places' : 'of these'})` : '')
+  const cuts = overlaps.filter(one => one.kind === 'overlap').map(one => {
+    const [a, b] = [one.a, one.b].map((first, side) => named([first, ...(one.pairs ?? []).map(pair => pair[side]!)])) as [string[], string[]]
+    return { line: `${some(a, 3)} and ${some(b, 3)}${many(one.count, a.length > 1 || b.length > 1)}: ${round(one.volume)} mm³, ${round(one.depth)} mm deep, at ${at(one.center)}`, hint: one.hint }
+  })
+  const parts = (refs: string[]) => `${some(named(refs), 3)}${many(refs.length, named(refs).length > 1)}`
   // The same mistake on many parts is one line.
   const wrong = new Map<string, string[]>()
   for (const { refs, name, findings } of making)
     for (const { text, faces } of findings) {
-      const where = `${short(refs[0]!)}${many(refs.length)}${faces.length ? ` #face${faces.slice(0, 10).join(', #face')}` : ''}`
+      const where = `${parts(refs)}${faces.length ? ` #face${faces.slice(0, 10).join(', #face')}` : ''}`
       wrong.set(`${name}: ${text}`, [...(wrong.get(`${name}: ${text}`) ?? []), where])
     }
   const lines = [
     ...(error ? [`THE CHECK STOPPED: ${error}`] : []),
     ...limits,
-    ...list('Parts that cut into each other', cuts.map(one => `${short(one.a)} and ${short(one.b)}${many(one.count)}: ${round(one.volume)} mm³, ${round(one.depth)} mm deep, at ${at(one.center)}`)),
+    ...list('Parts that cut into each other', cuts.map(one => one.line)),
+    ...new Set(cuts.flatMap(one => (one.hint && !before.includes(one.line) ? [one.hint] : []))), // once for all of them
     ...list('Collide when a joint moves, the others at 0', motion.map(one => {
       const unit = one.kind === 'hinge' ? '°' : ' mm'
       return `${short(one.a)} and ${short(one.b)}: ${short(one.joint)} from ${round(one.from)}${unit} to ${round(one.to)}${unit}, worst at ${round(one.worst)}${unit}, ${round(one.volume)} mm³`
     })),
     ...list('Loose: these touch nothing else', loose.map(([first, ...rest]) => short(first!) + (rest.length ? `, with ${rest.length} more that hold only to it` : ''))),
+    ...list('Overlaps with these can be missed, as built or in motion', unclosed.map(ref => `${short(ref)}, not a closed solid`)),
     ...list('Cannot be made as they are', [...wrong].map(([what, where]) => `${what} On: ${some(where)}`)),
-    ...list('Strength', strength.map(one => `${short(one.refs[0]!)}${many(one.refs.length)}: ${one.ok ? 'passes' : 'FAILS'}` +
+    ...list('Strength', strength.map(one => `${parts(one.refs)}: ${one.ok ? 'passes' : 'FAILS'}` +
       (one.safety === null ? '' : `, safety ${round(one.safety)} of ${one.needs}, ${round(one.stress!)} MPa at ${at(one.where!)}, bends ${round(one.deflection!)} mm${one.limit ? ` of ${one.limit}` : ''}`) +
       (one.frequency == null ? '' : `, ${one.buckling == null ? 'no buckling' : `buckles at ${round(one.buckling)} times the loads of ${one.needs} needed`}, ${round(one.frequency)} Hz${one.above ? ` of ${one.above} needed` : ''}`) +
       one.notes.map(note => `. ${note}`).join(''))),
@@ -309,11 +329,12 @@ async function open($: EngineInterface, path: string, wait: number): Promise<str
   const [key, file] = [keyOf(path), absolute(path)]
   if (!(await $.fs.exists(file))) throw new Error(`There is no file ${file}`)
   await patch($, key, { path: file })
-  await update($, current, () => key)
-  await update($, last, () => file, { lasts: 'transcript' })
   // shortcut: a server lives until the session ends, close it when dozens of open models take too much memory
   for (const other of running.keys()) if (other !== key) void call($, other, 'rest', {}).catch(() => undefined)
   await call($, key, 'open', { path: file, wait: 0 })
+  // Only now: a file that the server refuses takes neither the next question nor the button for the model opened last.
+  await update($, current, () => key)
+  await update($, last, () => file, { lasts: 'transcript' })
   const isShown = await showPage($, key) // before the build ends, so that the person sees it progress
   const state = await keep($, key, await call($, key, `state?wait=${wait}`))
   if (isShown) return describe({ ...state, pages: 1 })
@@ -619,7 +640,7 @@ export const register: Register = on => {
   // Another build may end meanwhile, and a busy model keeps its id for a new save.
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, async ($, e, next) => {
     const command = e.command.toLowerCase().replace(/\\(?= )/g, '') // my\ part.py
-    const times = async (files: string[]) => String(await Promise.all(files.map(file => $.fs.stat(file).then(one => one.mtimeMs, () => 0))))
+    const times = (files: string[]) => Promise.all(files.map(file => $.fs.stat(file).then(one => one.mtimeMs, () => 0))) // 0: missing
     const named = e.run_in_background ? [] : Object.entries(await read($, models)).flatMap(([key, { state }]) =>
       running.has(key) && state?.model?.files.some(file => command.includes(file.split(/[\\/]/).at(-1)!.toLowerCase()))
         ? [{ key, files: state.model.files }] : [])
@@ -628,8 +649,9 @@ export const register: Register = on => {
     const ran = await next(e)
     if (ran.deny !== undefined || (ran.result as { backgroundTaskId?: string } | undefined)?.backgroundTaskId) return ran
     const built = await Promise.all(named.map(async ({ key, files }, i) => {
-      // Asked again after the command: one that ended the server must not start it.
-      if (!running.has(key) || (await times(files)) === before[i]) return null
+      const after = await times(files)
+      // A file that is gone builds nothing. Asked again after the command: one that ended the server must not start it.
+      if (!running.has(key) || !after.some((time, j) => time && time !== before[i]![j])) return null
       const state = await call($, key, 'state?wait=20').catch(() => null)
       return state && { key, text: describe(await keep($, key, state)) }
     }))
@@ -684,9 +706,10 @@ export const register: Register = on => {
   on('tool.run', { tool: 'mcp__live-cad__check' }, async ($, e) => {
     const key = await pick($, e.model)
     const { older } = await settled($, key)
-    const { checks, mass } = await keep($, key, await call($, key, 'check', { wait: Number(e.wait ?? 120) }))
+    const { checks, mass, build } = await keep($, key, await call($, key, 'check', { wait: Number(e.wait ?? 120) }))
     if (e.all || !listed.has(key)) listed.set(key, new Set())
-    return { result: older + (checks ? describeChecks(checks, listed.get(key)!, [...overLimits(mass), ...openLimits(mass)]) : 'The checks have not started yet. Call `check` again.') }
+    // Checks of another build, or of none after a new material or run, are not those of what is shown.
+    return { result: older + (checks && checks.build === build.shown ? describeChecks(checks, listed.get(key)!, [...overLimits(mass), ...openLimits(mass)]) : 'The checks have not started or finished yet. Call `check` again.') }
   }).catch(refuse)
 
   on('tool.run', { tool: 'mcp__live-cad__simulate' }, async ($, e) => {

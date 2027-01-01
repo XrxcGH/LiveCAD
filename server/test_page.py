@@ -54,11 +54,69 @@ WHERE = """([ref, point]) => {
   const { x, y } = viewer.project(point, viewer.model.byRef.get(ref));
   return [box.x + x, box.y + y];
 }"""
+# What a drag makes of a joint, in numbers, at 5 pixels for each mm. The part is on a joint that follows the one that
+# moves, at `speed`. How far it stays behind the pointer: a lid on a hinge 2 mm above its top, seen from above, also at a
+# tenth of the speed of its crank, an arm seen edge-on that goes round by 270 degrees, and a latch that moves by 20 pixels
+# with the pointer up to 100 beside it. A full turn seen from a corner, and a hinge seen almost edge-on: the largest step
+# while the pointer moves on by 5 degrees and shakes. A slide seen along its line, also through a lens: where it ends. A
+# pinion that turns 7 times as fast: where it is when the pointer is at 90 degrees, outside of it.
+NEAREST = """async () => {
+  const [{ nearest, turnOf }, { placer }, { Vector3, OrthographicCamera, PerspectiveCamera }] = await Promise.all(['/static/drag.js', '/static/joints.js', 'three'].map(m => import(m)));
+  const joint = (kind, point, direction) => ({ kind, point, direction, on: null, follows: null });
+  function seen(joint, point, eye, up, lens, speed = 1) {
+    const camera = lens ? new PerspectiveCamera(30, 1, 1, 2000) : new OrthographicCamera(-100, 100, 100, -100, 1, 2000);
+    camera.position.set(...eye).setLength(400);
+    camera.up.set(...up);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld();
+    const joints = new Map([['J', joint], ['P', { ...joint, follows: ['J', speed] }]]);
+    return Object.assign(value => {
+      const p = new Vector3(...point), moved = placer(joints, { pose: { J: value } })('', 'P');
+      if (moved) p.applyMatrix4(moved);
+      return p.project(camera).multiplyScalar(500).setZ(0);
+    }, { joints });
+  }
+  const drag = (at, pointer, from, range) => nearest(value => at(value).sub(pointer), from, range, turnOf(at.joints, 'P', range));
+  const late = (at, goal, from, range) => at(drag(at, at(goal), from, range)).distanceTo(at(goal));
+  const behind = [[0, 1], [5, 1], [0, 0.1]].map(([from, speed]) => {
+    const lid = seen(joint('hinge', [0, 0, 2], [1, 0, 0]), [0, 40, 0], [0, 0, 1], [0, 1, 0], false, speed);
+    return Math.max(...[10, 30, 60, 90, 115].map(goal => late(lid, goal / speed, from / speed, [0, 120 / speed])));
+  });
+  const round = joint('hinge', [0, 0, 0], [0, 0, 1]), steps = (eye, from, to, range) => {
+    const at = seen(round, [40, 0, 0], eye, [0, 0, 1]);
+    let value = from, most = 0;
+    for (let goal = from; goal <= to; goal += 5) {
+      const next = drag(at, at(goal).add(new Vector3(0, goal % 10 ? 10 : -10, 0)), value, range);
+      most = Math.max(most, Math.abs(next - value));
+      value = next;
+    }
+    return [most, value];
+  };
+  behind.push(late(seen(round, [0, 40, 0], [0, -1, 0], [0, 0, 1]), 270, 0, [0, 270]));
+  const latch = seen(joint('slide', [0, 0, 0], [1, 0, 0]), [0, 0, 0], [0, 0, 1], [0, 1, 0]);
+  behind.push(Math.max(...[30, 60, 100].map(beside => {
+    let value = 0, most = 0;
+    for (let goal = 0; goal <= 4; goal += 0.2) {
+      value = drag(latch, latch(goal).add(new Vector3(0, beside, 0)), value, [0, 4]);
+      most = Math.max(most, latch(value).distanceTo(latch(goal)));
+    }
+    return most;
+  })));
+  const pinion = range => 7 * drag(seen(round, [40, 0, 0], [0, 0, 1], [0, 1, 0], false, 7), new Vector3(0, 220, 0), 0, range);
+  const slide = lens => { const at = seen(joint('slide', [0, 0, 0], [0, 1, 0]), [3, 0, 5], [0, -1, 0], [0, 0, 1], lens); return drag(at, at(5).add(new Vector3(-80, 40, 0)), 5, [0, 20]); };
+  return { behind, turn: steps([1, -1, 1], 0, 190, [-180, 180]), edge: steps([0, -1, 0.1], 30, 90, [-180, 180]), slides: [slide(false), slide(true)], pinions: [pinion([-180, 180]), pinion([-Infinity, Infinity])] };
+}"""
 # As if a simulation had moved the whole machine.
 AWAY = """() => import('three').then(({ Matrix4 }) => {
   app.viewer.placed = { pose: { Swing: 20 }, free: [], base: new Matrix4().makeTranslation(0, 12, 0) };
   app.viewer.apply(app.view);
 })"""
+# The menu of a part that leaves together with its joint, as the history draws it.
+LEAVING = """() => {
+  const { viewer } = app, { model } = viewer;
+  viewer.model = { ...model, joints: new Map() };
+  try { app.contextMenu({ refs: ['hand/plate'] }, 100, 100); } finally { viewer.model = model; }
+}"""
 LOSE = """async () => {
   const lose = document.querySelector('#gl').getContext('webgl2').getExtension('WEBGL_lose_context');
   const wait = ms => new Promise(done => setTimeout(done, ms));
@@ -66,6 +124,29 @@ LOSE = """async () => {
   await wait(300);
   lose.restoreContext();
   await wait(1500);
+}"""
+# A finding is clicked and Escape pressed within a tenth of a second, and a build drops one of the see-through parts
+# meanwhile; then the same with a change by Claude: what the page takes over, and what it sends. Last, a part is shown and
+# hidden again before either was sent, and later Claude shows it.
+LATE = """async () => {
+  const { viewSync, pageId } = await import('/static/net.js'), { fetch } = window, sent = [], taken = [];
+  window.fetch = async (path, { body }) => { sent.push(JSON.parse(body).ghost); return new Response('{}'); };
+  for (const by of [pageId, 'claude']) {
+    const sync = viewSync(() => {});
+    sync.external({ ghost: [], by: 'claude' });
+    sync.send({ ghost: ['a', 'b'] });
+    sync.send({ ghost: [] });
+    taken.push(sync.external({ ghost: ['a', 'b'], by: pageId }), sync.external({ ghost: ['a'], by }));
+    await new Promise(done => setTimeout(done, 300));
+  }
+  const sync = viewSync(() => {});
+  sync.external({ hidden: ['e'], by: 'claude' });
+  for (const change of [{ compare: 1 }, { hidden: [] }, { hidden: ['e'] }]) sync.send(change);
+  await new Promise(done => setTimeout(done, 300));
+  sync.external({ compare: 1, hidden: ['e'], by: pageId });
+  taken.push(sync.waiting(), sync.external({ hidden: [], by: 'claude' }));
+  window.fetch = fetch;
+  return [taken, sent];
 }"""
 # What a film writes on its frames.
 NOTE_TEXT = """() => {
@@ -199,6 +280,56 @@ SEEN = """async rev => {
     await new Promise(done => setTimeout(done, 50));
   }
 }"""
+# The least contrast of the letters on the view cube, seen from every side: a name on its face, also the one under the
+# mouse, and an axis letter on its outline, or without one on all that can be behind it.
+CONTRAST = """async () => {
+  const [{ createCube }, { STUDIO }] = await Promise.all(['cube', 'viewer'].map(m => import(`/static/${m}.js`)));
+  const ctx = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true }), known = {}, least = {};
+  const light = color => known[color] ??= (() => {
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b] = [...ctx.getImageData(0, 0, 1, 1).data].map(v => v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  })();
+  const see = (what, letter, behind) => {
+    const [a, b] = [light(letter), light(behind)].sort((x, y) => y - x);
+    least[what] = Math.min(least[what] ?? 99, (a + 0.05) / (b + 0.05));
+  };
+  const fill = node => getComputedStyle(node).fill, root = document.documentElement;
+  const over = document.querySelector('#cube .side:hover');
+  see('under the mouse', fill(over.querySelector('text')), fill(over.querySelector('rect')));
+  const view = [getComputedStyle(root).getPropertyValue('--canvas').trim(), ...STUDIO[root.dataset.theme]];
+  const host = document.createElement('div');
+  document.querySelector('#navigator').append(host);
+  const turn = createCube(host, () => {}), at = d => d * Math.PI / 180;
+  for (let up = -90; up <= 90; up += 15) for (let round = 0; round < 360; round += 15) {
+    turn({ position: [Math.cos(at(up)) * Math.cos(at(round)), Math.cos(at(up)) * Math.sin(at(round)), Math.sin(at(up))], target: [0, 0, 0], up: [0, 0, 1] });
+    const sides = [...host.querySelectorAll('.side')].filter(s => s.style.display !== 'none');
+    for (const side of sides) see(side.querySelector('text').textContent, fill(side.querySelector('text')), fill(side.querySelector('rect')));
+    for (const text of host.querySelectorAll('text.axis')) {
+      const { stroke, strokeWidth, paintOrder } = getComputedStyle(text), lined = stroke !== 'none' && parseFloat(strokeWidth) >= 3 && paintOrder.startsWith('stroke');
+      for (const behind of lined ? [stroke] : [...view, ...sides.map(s => fill(s.querySelector('rect')))]) see(text.textContent, fill(text), behind);
+    }
+  }
+  host.remove();
+  return least;
+}"""
+# Each font sits at its own height in a line, and the browser rounds that for each size, so texts of two sizes can part by
+# a pixel. The spacing is the page's own, so it is measured with every font at one height: that of Segoe UI. Normal and bold
+# text keep a face each, so that their widths stay what they are.
+WEIGHTS = """() => document.body.append(...[400, 600].map(weight => {
+  const text = Object.assign(document.createElement('p'), { id: `w${weight}`, textContent: 'Text' });
+  text.style.fontWeight = weight;
+  return text;
+}))"""
+STEADY = """async ([normal, bold]) => {
+  document.querySelectorAll('#w400, #w600').forEach(text => text.remove());
+  for (const [weight, font, other] of [['400', normal, 'Arial'], ['600 900', bold, 'Arial Bold']]) document.styleSheets[0].insertRule(
+    `@font-face { font-family: Steady; font-weight: ${weight}; src: local("${font}"), local("${other}");
+      ascent-override: 108%; descent-override: 23%; line-gap-override: 0%; }`);
+  document.body.style.fontFamily = 'Steady';
+  await Promise.all([400, 600].map(weight => document.fonts.load(`${weight} 13px Steady`)));
+}"""
 PLAY = """data => new Promise((done, fail) => {
     const video = document.querySelector('video');
     video.onloadeddata = () => done([video.duration, video.videoWidth, video.videoHeight]);
@@ -227,6 +358,32 @@ def run_tool(page, name):
     page.keyboard.press("Alt+c")
     page.locator("#find").fill(name)
     page.keyboard.press("Enter")
+
+
+def wait_until(page, what, seconds=60):
+    """wait_for_function runs text as code inside the page, which its content rules forbid."""
+    for _ in range(seconds * 10):
+        if page.evaluate(f"!!({what})"):
+            return
+        page.wait_for_timeout(100)
+    raise AssertionError(f"still not so after {seconds} s: {what}")
+
+
+def readable(page):
+    page.locator("#cube").get_by_role("button", name="View from top", exact=True).hover()
+    least = page.evaluate(CONTRAST)
+    assert min(least.values()) >= 4.5, f"letters on the view cube are hard to read: {least}"
+
+
+def steady(page):
+    page.evaluate(WEIGHTS)
+    tools = page.context.new_cdp_session(page)
+    for domain in "DOM", "CSS":
+        tools.send(f"{domain}.enable")
+    root = tools.send("DOM.getDocument")["root"]["nodeId"]
+    texts = [tools.send("DOM.querySelector", {"nodeId": root, "selector": f"#w{weight}"}) for weight in (400, 600)]
+    page.evaluate(STEADY, [tools.send("CSS.getPlatformFontsForNode", text)["fonts"][0]["postScriptName"] for text in texts])
+    tools.detach()
 
 
 def screens(page):
@@ -278,6 +435,12 @@ def fixed(page, api, load, picture, folder, errors):
     page.evaluate(LOSE)
     assert picture() == before, "a lost graphics context does not come back"
 
+    twist = page.locator("#tree .node[aria-expanded] .twist").first
+    for name in "Collapse", "Expand":
+        assert {twist.get_attribute("aria-label"), twist.get_attribute("title")} == {name}, f"a row of the tree does not say {name}"
+        twist.click()
+    assert page.locator("nav:not([aria-label])").count() == 0, "a region of the window has no name"
+
     page.get_by_role("tab", name="Gearbox").click()
     assert settle()["view"]["hidden"] == ["machine/plate"]
     assert page.get_by_role("tab", name="Gearbox").get_attribute("aria-selected") == "true", "the one tab is not selected"
@@ -305,8 +468,9 @@ def fixed(page, api, load, picture, folder, errors):
     page.unroute("**/api/field?*")
     assert seen["visible"] and "10 MPa" in seen["legend"] and "Bent" in seen["legend"], seen
 
-    assert page.evaluate("import('/static/checksui.js').then(m => [m.names(['a/pin', 'a/pin~2']), m.names(['a/Block', 'a/Base'])])") == [
-        "pin × 2", "Block and 1 more"]
+    told = [page.evaluate("refs => import('/static/checksui.js').then(m => m.names(refs))", [f"a/{label}" for label in labels]) for labels in (
+        ("pin", "pin~2"), ("Block", "Base"), ("TST-101 Bar", "TST-101 Bar~2"), ("TST-101 Bar", "TST-102 Bar"))]
+    assert told == ["pin × 2", "Block and 1 more", "Bar × 2", "Bar TST-101 and 1 more"], told
 
     run_tool(page, "Export")
     one_each = page.get_by_label("One file per part")
@@ -376,12 +540,42 @@ def fixed(page, api, load, picture, folder, errors):
     run_tool(page, "Checks panel")
     page.locator(".check-row.entry", has_text="pin").first.click()
     assert len(settle()["view"]["ghost"]) == 2, "the other parts are not see-through"
-    page.locator("#bPlay").click()
-    page.locator("#bLive").click()
-    view = settle()["view"]
-    assert (view["highlight"], view["ghost"]) == ({}, []), "playback leaves the colors of a finding behind"
-    page.locator(".check-row.entry", has_text="pin").first.click()
-    assert len(settle()["view"]["ghost"]) == 2, "a finding does not light up after playback"
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+
+    def older():
+        page.locator("#track .slot").first.click()
+        wait_until(page, "app.past")
+        page.locator("#bBack").click()
+
+    def glimpse():  # back before the server has answered
+        page.evaluate("""async () => {
+          document.querySelector('#bPlay').click();
+          while (!app.past) await new Promise(requestAnimationFrame);
+          document.querySelector('#bLive').click();
+        }""")
+
+    for look in older, glimpse:
+        look()
+        view = settle()["view"]
+        for seen in view, page.evaluate("app.view"):
+            assert (seen["highlight"], seen["ghost"]) == ({}, []), f"{look.__name__} leaves the colors of a finding behind"
+        page.locator(".check-row.entry", has_text="pin").first.click()
+        assert len(settle()["view"]["ghost"]) == 2, "a finding does not light up after playback"
+    assert page.evaluate(LATE) == [[{}, {}, {}, {"ghost": ["a"]}, {}, {"hidden": []}], [["a", "b"], [], ["a", "b"], None, None, None]], \
+        "Escape right after a click is lost, or a later change by Claude"
+    # It stays lit while a new build is checked that still has it, also in a narrow window with the panel closed.
+    page.set_viewport_size({"width": 600, "height": 1290})
+    page.locator("#dockClose").click()
+    lit, shown = settle()["view"], api("state")["build"]["shown"]
+    machine.write_text(MACHINE + "# again\n", "utf-8")
+    for _ in range(240):
+        state = settle()
+        assert (state["view"]["highlight"], state["view"]["ghost"]) == (lit["highlight"], lit["ghost"]), "a finding goes out while it is checked again"
+        if state["build"]["shown"] != shown and (state["checks"] or {}).get("build") == state["build"]["shown"] and not state["checks"]["running"]:
+            break
+    assert state["build"]["shown"] != shown and not state["checks"]["running"], "the new build was not checked"
+    page.set_viewport_size({"width": 850, "height": 1290})
+    run_tool(page, "Checks panel")
     sound = MACHINE.replace("(0, 20)", "(0, 10)").replace("[Compound(label=\"Gearbox\", children=pins), plate]",
                                                           "[Compound(label=\"Gearbox\", children=pins)]")
     machine.write_text(sound, "utf-8")
@@ -421,7 +615,16 @@ def fixed(page, api, load, picture, folder, errors):
     assert page.get_by_text("Over its limit by 0.000004 g.").count(), "the excess reads as nothing"
     api("look", {"refs": ["machine/Gearbox/pin~2"], "density": 0.4})
     page.locator(".checks-head.passed").wait_for()
-    assert settle()["view"]["highlight"]["machine/Gearbox/pin~2"] != red, "a limit that is kept now stays red"
+    blue = settle()["view"]["highlight"]["machine/Gearbox/pin~2"]
+    assert blue != red, "a limit that is kept now stays red"
+    # In a narrow window the finding is looked at with the panel closed.
+    page.set_viewport_size({"width": 600, "height": 1290})
+    page.locator("#dockClose").click()
+    for density, color in (1, red), (0.4, blue):
+        api("look", {"refs": ["machine/Gearbox/pin~2"], "density": density})
+        assert settle()["view"]["highlight"] == {"machine/Gearbox/pin~2": color}, "a finding keeps its old color while the panel is closed"
+    page.set_viewport_size({"width": 850, "height": 1290})
+    run_tool(page, "Checks panel")
     # Someone shows the other parts again: a later build that colors the lit one anew leaves that alone.
     api("view", {"ghost": [], "by": "claude"})
     settle()
@@ -433,10 +636,16 @@ def fixed(page, api, load, picture, folder, errors):
             break
     assert (view["highlight"], view["ghost"]) == ({"machine/Gearbox/pin~2": red}, []), view
     api("look", {"refs": ["machine/Gearbox/pin~2"], "density": None})
+
+    # A surface stops no check, and is named as the one that was not checked.
+    skin = sound.replace("plate = Pos", "skin = Pos(0, 0, 5) * Face.make_rect(10, 10)\nskin.label = 'skin'\nplate = Pos")
+    machine.write_text(skin.replace("children=pins)]", "children=pins), skin]"), "utf-8")
+    page.locator(".check-row.entry", has_text="Not a closed solid: overlaps with it can be missed, as built or in motion.").wait_for(timeout=240_000)
+    page.locator(".checks-head b", has_text="Passed, 1 part not checked").wait_for(timeout=240_000)
+    assert page.locator(".checks-head.passed").count() == 0, "a surface that is not checked passes"
     page.locator("#dockClose").click()
 
     # A build that is played back lists its own parts, without those that it took out.
-    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
     taken = 0
     for slot in page.locator("#track .slot").all()[:-1]:
         slot.click()
@@ -447,6 +656,38 @@ def fixed(page, api, load, picture, folder, errors):
             assert page.locator("#partsCount").inner_text() == f"({own})", "the tree lists parts that the build no longer has"
     assert taken, "no build that took a part out was played"
     page.locator("#bLive").click()
+
+    # Parts of one name are told apart by their numbers: in a limit, in an overlap that two pairs have, and alone.
+    run_tool(page, "Checks panel")
+    machine.write_text(MACHINE.replace("(0, 20)", "(0, 20, 60)").replace("plate = Pos", '''bases = [Pos(x, -8, 0) * Box(4, 10, 4) for x in (0, 20)]
+for number, pin in enumerate(pins, 101):
+    pin.label = f"TST-{number} Bar"
+for base in bases:
+    base.label = "Base"
+pins[0].max_mass = 1
+pins += bases
+plate = Pos'''), "utf-8")
+    twice = page.locator(".check-row.entry", has_text="Take the same space")
+    twice.wait_for(timeout=240_000)
+    page.locator(".check-row.entry", has_text="Touches nothing else.").first.wait_for(timeout=240_000)
+    told = page.locator(".check-row.entry .what").all_inner_texts()
+    assert {"Bar TST-101", "Bar TST-103", "plate"} <= set(told), told
+    both = twice.locator(".what").inner_text()
+    bar, base = r"Bar TST-10[12]", "Base <[12]>"  # which comes first is up to the shapes
+    assert re.fullmatch(f"({bar} and {base}|{base} and {bar}), and 1 more", both), both
+    twice.click()
+    assert re.search(f"{bar}, {bar}", page.locator(".checks-detail").inner_text()), "the second part of an overlap is not named"
+    page.keyboard.press("Escape")
+    page.locator("#dockClose").click()
+    settle()  # the finding puts the selection back first
+    # Nor do they share one DXF file, whatever they have in common.
+    api("view", {"selection": ["machine/Gearbox/TST-101 Bar", "machine/Gearbox/TST-102 Bar"]})
+    settle()
+    run_tool(page, "Export")
+    page.get_by_label("Format").select_option("dxf")
+    assert page.get_by_label("What to export").input_value() == "some", "the selection is not what is exported"
+    assert one_each.is_checked() and one_each.is_disabled(), "one DXF file for two numbers"
+    page.keyboard.press("Escape")
 
 
 def turned(point, degrees):
@@ -493,6 +734,11 @@ def by_hand(page, api, load, folder, errors):
             page.wait_for_timeout(500)
         raise AssertionError(f"never: {text}")
 
+    found = page.evaluate(NEAREST)
+    assert max(found["behind"]) < 1, f"a part does not follow the mouse: {found}"
+    assert all(abs(at - 90) < 1 for at in found["pinions"]), f"a pinion does not follow the mouse: {found}"
+    assert found["turn"][0] < 20 and found["turn"][1] == 180 and found["edge"][0] < 20, f"a part jumps to the other side: {found}"
+    assert found["slides"] == [5, 5], f"a slide seen along its line moves: {found}"
     for explode in 0, 0.5:
         view(explode=explode, pose={})
         shift = page.evaluate("app.viewer.model.byRef.get('hand/plate').offset.toArray()")
@@ -582,6 +828,32 @@ def by_hand(page, api, load, folder, errors):
     assert pose["Swing"] == 30, f"Escape does not put the joint back during a build: {pose}"
     assert not errors, errors
 
+    # Escape puts the part back while a finding is lit, and the next one clears the finding.
+    view(pose={"Swing": 30})
+    run_tool(page, "Checks panel")
+    page.locator(".check-row.entry", has_text="wheel").first.click(timeout=240_000)
+    assert view()["highlight"], "no finding is lit"
+    camera = page.evaluate("app.viewer.cam")
+    tread = (40, 20, 5)
+    # Also when the part has only been pressed.
+    for stops in [], [where(None, turned(tread, -20))]:
+        press(where("hand/wheel", tread), *stops)
+        assert not stops or abs(page.evaluate("app.view.pose.Swing") - 20) < 1, "the wheel does not move while a finding is lit"
+        page.keyboard.press("Escape")
+        page.mouse.move(*where(None, turned(tread, -40)))
+        page.mouse.up()
+        after = view()
+        assert after["pose"] == {} and after["highlight"], f"Escape belongs to the finding, not to the hand: {after}"
+    assert page.evaluate("app.viewer.cam") == camera, "Escape during a drag moves the camera"
+    page.evaluate("app.setPlacing(true)")
+    page.keyboard.press("Escape")
+    assert view()["highlight"] and not page.evaluate("app.placing"), "Escape does not end the placing of a note first"
+    page.keyboard.press("Escape")
+    after = view()
+    assert (after["highlight"], after["pose"]) == ({}, {"Swing": 30}), f"the next Escape does not clear the finding: {after}"
+    page.locator("#dockClose").click()
+    view()  # which is wider now
+
     # Once round and a bit more: the panel goes on from there.
     rim = [where(None, (40 - 13 * math.sin(a * math.pi / 4), 45 + 13 * math.cos(a * math.pi / 4), 2)) for a in range(10)]
     spun = drag(*rim)["pose"]["Spin"]
@@ -590,6 +862,10 @@ def by_hand(page, api, load, folder, errors):
     page.mouse.click(*where("hand/block", (-55, 5, 10)), button="right")
     page.get_by_role("menuitem", name="Move…").wait_for()
     assert page.get_by_role("menuitem", name="Turn or slide…").count() == 0, "a part without a joint can be turned"
+    page.keyboard.press("Escape")
+    page.evaluate(LEAVING)
+    page.get_by_role("menuitem", name="Move…").wait_for()
+    assert page.get_by_role("menuitem", name="Turn or slide…").count() == 0, "a part whose joint is gone can be turned"
     page.keyboard.press("Escape")
     page.mouse.click(*where(plate, grip), button="right")
     page.get_by_role("menuitem", name="Turn or slide…").click()
@@ -651,7 +927,14 @@ def by_hand(page, api, load, folder, errors):
     page.get_by_role("button", name="Keep the history").wait_for()
     assert not page.evaluate(arrow), "the arrow stays when another dialog takes the place of its own"
     page.keyboard.press("Escape")
-    view(section=None)
+    # A page that loads again shows what was measured, and wakes no worker for it.
+    view(section=None, pose={}, selection=[plate, "hand/block"])
+    page.locator("#dim", has_text="mm").wait_for()
+    asked = []
+    page.on("request", lambda request: asked.append(request.url))
+    load("light")
+    page.locator("#dim", has_text="mm").wait_for()
+    assert not [url for url in asked if url.endswith("/api/measure")], "the page measures again when it loads again"
 
 
 def made(page, api, load, folder, errors):
@@ -857,6 +1140,7 @@ def check(ready, model):
         assert state["build"]["status"] == "ok", state["build"]
         load("light")
         assert page.locator("#tree .part").count() >= 3, "the tree lacks parts"
+        readable(page)
 
         run_tool(page, "Properties panel")
         box = page.locator("#gl").bounding_box()
@@ -876,6 +1160,7 @@ def check(ready, model):
         assert cut != whole, "the section does not draw"
         load("dark")
         assert picture() != cut, "the dark theme does not draw"
+        readable(page)
         api("view", {"section": None, "by": "claude"})
 
         page.evaluate(NOTE_TEXT)
@@ -946,6 +1231,7 @@ def check(ready, model):
         for (width, height), theme in itertools.product([(850, 1290), (420, 800)], ["light", "dark"]):
             page.set_viewport_size({"width": width, "height": height})
             load(theme)
+            steady(page)
             api("view", {"selection": [POST]})
             for name in screens(page):
                 measure(f"{width} {theme}, {name}")

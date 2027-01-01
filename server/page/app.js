@@ -12,7 +12,7 @@ import { buildTree, updateTree, initTree } from './tree.js';
 import { drawDatums } from './datum.js';
 import { buildTabs, updateTabs, initTabs } from './tabs.js';
 import { badge, initDock, showButton, updateDock } from './dock.js';
-import { badge as problems, unlight } from './checksui.js';
+import { badge as problems, follow as followFinding, unlight } from './checksui.js';
 import { showStress, clearStress } from './stress.js';
 import { initPlayback, historyChanged, forgetHistory, heldBuilds } from './playback.js';
 import { filmForClaude } from './filmui.js';
@@ -305,7 +305,7 @@ app.enterPast = () => {
 app.pastView = () => ({ ...view, compare: 0, moves: {} });
 app.pastShown = () => { listParts(); refresh(); };
 app.showLive = () => {
-  const { camera, goto: _, by, ...rest } = app.state.view;
+  const { camera, goto: _, by, ...rest } = { ...app.state.view, ...sync.waiting() };
   Object.assign(view, rest);
   readout.clearMeasure();
   viewer.effects = null;
@@ -363,6 +363,7 @@ function refresh() {
   updateToolbar();
   updateTree();
   updateTabs();
+  followFinding();
   updateDock();
   badge('checks', problems(app.state));
   showButton('motion', viewer.model?.joints.size > 0 || !!app.state?.simulation);

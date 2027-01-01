@@ -10,8 +10,8 @@ Curved parts that miss each other by less than that sum can count as touching. A
 counts where two parallel cylinders reach into each other, as a shaft in a hole that is too small for it.
 
 "fit" is an overlap that is meant: a press fit of at most 0.1% of the diameter plus 0.03 mm, up to a thread
-depth where a screw, a nut, or a part with threads on its drawing is one of the two, and wires that only press
-into each other (or run in one harness).
+depth where the drawing of one of the two names a thread of that diameter (a screw or nut of bd_warehouse always does)
+or a bought one has a modeled thread there, and wires that only press into each other (or run in one harness).
 """
 import hashlib
 import math
@@ -38,6 +38,8 @@ PITCH = sorted({0: 0, 1.6: .35, 2: .4, 2.5: .45, 2.845: .635, 3: .5, 3.505: .794
                 5: .8, 6: 1, 6.35: 1.27, 7.938: 1.411, 8: 1.25, 9.525: 1.588, 10: 1.5, 12: 1.75, 12.7: 1.954,
                 16: 2, 20: 2.5, 24: 3, 30: 3.5, 36: 4, 42: 4.5, 48: 5, 56: 5.5, 64: 6}.items())
 THREAD = 0.6134  # ISO 68-1 external thread depth, in pitches
+HINT = ('If this is a screw in its thread, name the thread on the part with the hole, with the diameter of that hole, such as '
+        'part.drawing = {"threads": [{"diameter": 4.2, "text": "M5"}]}.')
 MESHES = {}  # mesh hash -> Solid
 
 
@@ -59,18 +61,23 @@ class Solid:
         self.cylinders = [c for f in faces if f["type"] == "cylinder" and f["count"]
                           if (c := cylinder(f, points, normals, index))]
         self.faces = len(faces)
+        self.freeform = [index[f["start"]:f["start"] + f["count"]] for f in faces if f["type"] == "other" and f["count"]]
         self.manifold, self.normals = None, normals
         if len(index):
             _, first, weld = np.unique(np.rint(points * 1e4).astype(np.int64), axis=0,
                                        return_index=True, return_inverse=True)
             triangles = weld.reshape(-1)[index].reshape(-1, 3)
             whole = ((triangles != np.roll(triangles, 1, axis=1)).all(axis=1))
-            made = manifold3d.Manifold(manifold3d.Mesh(
+            mesh = manifold3d.Mesh(
                 vert_properties=np.ascontiguousarray(points[first], np.float32),
                 tri_verts=np.ascontiguousarray(triangles[whole], np.uint32),
                 # odd for curved: a boolean's triangles keep the number of the one they came from
-                face_id=np.ascontiguousarray(2 * np.arange(whole.sum()) + curved[whole], np.uint32)))
-            if made.status() == manifold3d.Error.NoError and not made.is_empty():
+                face_id=np.ascontiguousarray(2 * np.arange(whole.sum()) + curved[whole], np.uint32))
+            try:
+                made = manifold3d.Manifold(mesh)
+            except manifold3d.ManifoldError:  # it is not closed: an open surface, or a solid with one or with a gap
+                return
+            if not made.is_empty():
                 self.manifold = made
 
 
@@ -164,10 +171,24 @@ def crossed(a, b, rel, common):
     return False
 
 
-def sleeve(pieces, a, b, rel, back):
-    """(radial overlap, kind) when everything shared lies in a thin ring around a hole, else None.
+def helical(part, p, axis, inner, outer, low, high):
+    """Has the part a modeled thread in that ring, between two heights? Its flanks climb everywhere by the same height for a turn."""
+    for used in map(np.unique, part.freeform):
+        off, normals = part.points[used] - p, part.normals[used]
+        around, along, lean = np.cross(axis, off), off @ axis, normals @ axis
+        radius = np.linalg.norm(around, axis=1)
+        flank = ((abs(lean) > 0.3) & (radius >= inner - 0.01) & (radius <= outer + 0.01)
+                 & (along >= low - 0.01) & (along <= high + 0.01))
+        climb = -np.einsum("ij,ij->i", around, normals)[flank] / lean[flank]  # mm per radian; 0 on a turned face
+        if len(climb) > 8 and abs(np.median(climb)) > max(0.02, 5 * np.std(climb)):
+            return True
+    return False
 
-    kind is "fit" for a press fit, and "thread" for what only a thread explains.
+
+def sleeve(pieces, a, b, rel, back):
+    """(radial overlap, threads) when everything shared lies in thin rings around holes, else None.
+
+    threads has [from diameter, to diameter, has a a modeled thread there, has b] for each ring that only a thread explains.
     """
     turn, shift = rel[:3, :3], rel[:3, 3]
     rings = []
@@ -186,24 +207,44 @@ def sleeve(pieces, a, b, rel, back):
     holes = [(p, axis, r) for p, axis, r, hole in a.cylinders if hole]
     holes += [(turn @ q + shift, turn @ other, s) for q, other, s, hole in b.cylinders if hole]
     rings += [(p, axis, r, r + THREAD * float(np.interp(2.4 * r, *zip(*PITCH))), False) for p, axis, r in holes]
-    worst, kind = 0.0, "fit"
+    rings.sort(key=lambda ring: ring[3] - ring[2])  # the tightest counts: a stepped hole has several around one piece
+    worst, filled = 0.0, {}  # ring -> the largest radius, the lowest, and the highest point of what lies in it
     for shape, volume, _ in pieces:
         corners = np.array([xyz(BRep_Tool.Pnt_s(TopoDS.Vertex(v)))
                             for v in keys(submap(shape, Kind.TopAbs_VERTEX))])
         corners = corners @ back[:3, :3].T + back[:3, 3]  # into a's frame
-        for p, axis, inner, outer, press in rings:
+        for n, (p, axis, inner, outer, press) in enumerate(rings):
             along = (corners - p) @ axis
             radial = np.linalg.norm(np.cross(corners - p, axis), axis=1)
             if (radial.min() >= inner - 0.01 and radial.max() <= outer + 0.01
                     and volume <= 1.05 * math.pi * (outer**2 - inner**2) * np.ptp(along)):
-                deep = min(outer, radial.max()) - inner
-                worst = max(worst, deep)
+                worst = max(worst, min(outer, radial.max()) - inner)
                 if not press:
-                    kind = "thread"
+                    top, low, high = filled.get(n, (0, math.inf, -math.inf))
+                    filled[n] = max(top, radial.max()), min(low, along.min()), max(high, along.max())
                 break
         else:
             return None
-    return worst, kind
+    threads = []
+    for n, (top, *heights) in filled.items():
+        p, axis, inner, outer, _ = rings[n]
+        threads.append([2 * inner, 2 * min(outer, top), helical(a, p, axis, inner, outer, *heights),
+                        helical(b, (p - shift) @ turn, axis @ turn, inner, outer, *heights)])
+    return worst, threads
+
+
+def threaded(both, threads):
+    """Is there a thread in all of these rings of `sleeve`: one that a drawing names, or a modeled one of a bought part?"""
+    named = []
+    for entry in (e for part in both for e in (part.get("drawing") or {}).get("threads") or []):
+        try:
+            named.append(float(entry["diameter"]))
+        except (KeyError, TypeError, ValueError):  # the script can write anything there, and a drawing says what it cannot use
+            pass
+    # the diameter of the hole, or of what is in it: as close as a drawing wants it
+    return all(any(abs(d - size) < 0.05 for d in named for size in (hole, filling))
+               or any(own and part.get("process") == "bought" for own, part in zip(modeled, both))
+               for hole, filling, *modeled in threads)
 
 
 def near(build, x, y, a, b, moved, sliver):
@@ -221,12 +262,15 @@ def near(build, x, y, a, b, moved, sliver):
 
 
 def look(build, x, y, rel, matrix):
-    """{"touch": bool, "hit": [volume, depth, center in x's frame, kind] or None} for one pair; x sits at `matrix`."""
+    """{"touch": bool, "hit": [volume, depth, center in x's frame, threads] or None} for one pair; x sits at `matrix`.
+
+    threads are those of `sleeve`, and None for what cannot be meant.
+    """
     a, b = solid(build, x), solid(build, y)
     header = build.header(x)
     if build.part(x)["mesh"] == build.part(y)["mesh"] and np.allclose(rel, np.eye(4), atol=1e-4):
         side = min(q - p for p, q in zip(*header["bbox"]))
-        return {"touch": True, "hit": [header["volume"], side, header["center"], "overlap"]
+        return {"touch": True, "hit": [header["volume"], side, header["center"], None]
                 if header["volume"] > 0 else None}
     thick, moved, sliver = None, None, False
     if a.manifold is not None and b.manifold is not None:
@@ -236,7 +280,8 @@ def look(build, x, y, rel, matrix):
         thick = thick_pieces(common, a, b) if sliver else []
         if not thick and not (sliver and crossed(a, b, rel, common)):
             return {"touch": near(build, x, y, a, b, moved, sliver), "hit": None}
-    pieces = exact_common(build.placed(x), build.placed(y))
+    # a surface shares no volume, and this can take long
+    pieces = exact_common(build.placed(x), build.placed(y)) if header["volume"] and build.header(y)["volume"] else []
     back = np.linalg.inv(matrix)
     if pieces:
         volume = sum(v for _, v, _ in pieces)
@@ -246,17 +291,12 @@ def look(build, x, y, rel, matrix):
         if deep is not None:
             return {"touch": True, "hit": [volume, deep[0], center, deep[1]]}
         depth = smallest_side(max(pieces, key=lambda p: p[1])[0], build.part(x)["matrix"])
-        return {"touch": True, "hit": [volume, depth, center, "overlap"]}
+        return {"touch": True, "hit": [volume, depth, center, None]}
     if pieces is None and thick:  # the exact boolean failed: the mesh is all there is, and it must not be lost
         volume = sum(v for v, _, _ in thick)
         center = (sum(np.array(c) * v for v, c, _ in thick) / volume).tolist()
-        return {"touch": True, "hit": [volume, max(t for _, _, t in thick), center, "overlap"]}
-    return {"touch": near(build, x, y, a, b, moved, sliver), "hit": None}
-
-
-def threaded(part):
-    """A screw, nut, or washer (bought in one solid), or a part whose drawing names its threads."""
-    return (part.get("process") == "bought" and not part.get("unit")) or bool((part.get("drawing") or {}).get("threads"))
+        return {"touch": True, "hit": [volume, max(t for _, _, t in thick), center, None]}
+    return {"touch": near(build, x, y, a, b, moved, sliver), "hit": None, "unknown": pieces is None and thick is None}
 
 
 def candidates(low, high):
@@ -332,14 +372,15 @@ def groups(count, links):
 
 
 def fit(build, kept, seconds):
-    """{"overlaps": [...], "loose": [[ref, ...], ...], "left": n}, going on from what `kept` already holds.
+    """{"overlaps": [...], "loose": [[ref, ...], ...], "unclosed": {ref}, "left": n}, going on from what `kept` already holds.
 
     `loose` stays empty until `left` is 0. Each of its entries is a part, or a group of touching parts.
+    `unclosed`: parts whose mesh is not closed, where the exact boolean failed too: nobody knows what they cut into.
     """
     end = time.monotonic() + seconds
     refs = list(build.parts)
     if len(refs) < 2:
-        return {"overlaps": [], "loose": [], "left": 0}
+        return {"overlaps": [], "loose": [], "unclosed": set(), "left": 0}
     parts = [build.parts[r] for r in refs]
     matrices = np.array([np.reshape(p["matrix"] or np.eye(4).ravel(), (4, 4)).T for p in parts], float)
     boxes = np.array([p["bbox"] for p in parts], float)
@@ -349,7 +390,9 @@ def fit(build, kept, seconds):
     # what is bought in one piece holds together, however it is drawn
     units = {}
     unit = np.array([units.setdefault(p.get("unit") or -i, i) for i, p in enumerate(parts, 1)])
-    apart = unit[first] != unit[second]
+    # except what moves on a joint of its own in an assembly of open_builds
+    joint = np.array([p.get("kit") and p.get("joint") or "" for p in parts])
+    apart = (unit[first] != unit[second]) | (joint[first] != joint[second])
     first, second = first[apart], second[apart]
     own = np.array([build.header(r)["bbox"] for r in refs], float)
     near_ = meet(own[:, 0], own[:, 1], matrices, first, second)
@@ -372,19 +415,20 @@ def fit(build, kept, seconds):
         done += 1
     left = len(waiting) - done
 
-    overlaps, links = {}, [(i, n - 1) for i, n in enumerate(unit.tolist())]
+    overlaps, unclosed, links = {}, set(), [(i, n - 1) for i, n in enumerate(unit.tolist())]
     for key, x, y, _ in pairs:
         found = results.get(key)
         if not found:
             continue
         if found["touch"]:
             links.append((x, y))
+        if found.get("unknown"):
+            unclosed |= {ref for ref in (refs[x], refs[y]) if solid(build, ref).manifold is None}
         if found["hit"]:
             entry = overlaps.get(key)
             if entry is None:
-                volume, depth, center, kind = found["hit"]
-                if kind == "thread":
-                    kind = "fit" if threaded(parts[x]) or threaded(parts[y]) else "overlap"
+                volume, depth, center, threads = found["hit"]
+                kind = "fit" if threads is not None and threaded((parts[x], parts[y]), threads) else "overlap"
                 if parts[x].get("wire") and parts[y].get("wire"):
                     # wires in a bundle are drawn round and press into each other; through each other is a clash
                     harness = {ref.rpartition("/")[0] for ref in (refs[x], refs[y])}
@@ -394,7 +438,8 @@ def fit(build, kept, seconds):
                         kind = "fit"
                 entry = overlaps[key] = {
                     "a": refs[x], "b": refs[y], "pairs": [], "count": 0, "volume": volume, "depth": depth,
-                    "center": (matrices[x][:3, :3] @ center + matrices[x][:3, 3]).tolist(), "kind": kind}
+                    "center": (matrices[x][:3, :3] @ center + matrices[x][:3, 3]).tolist(), "kind": kind,
+                    **({"hint": HINT} if threads and kind == "overlap" else {})}
             entry["count"] += 1
             if len(entry["pairs"]) < 50:
                 entry["pairs"].append([refs[x], refs[y]])
@@ -403,4 +448,4 @@ def fit(build, kept, seconds):
         found = sorted(groups(len(refs), links), key=len, reverse=True)
         loose = [[refs[i] for i in group] for group in found[1:]]
     return {"overlaps": sorted(overlaps.values(), key=lambda o: (o["kind"] == "fit", -o["volume"])),
-            "loose": loose, "left": left}
+            "loose": loose, "unclosed": unclosed, "left": left}

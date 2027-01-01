@@ -12,7 +12,7 @@
   --bar: #1c2025; --chrome: #262b31; --raised: #313840; --hover: #353d47; --line: #3d454f; --ink: #e7eaee; --quiet: #a2abb7;
   --accent: #5b9bff; --on-accent: #10151b; --select: #ff9f33; --row: #2c4a66; --canvas: #2b3138; --part-hover: #ffbd66;
   --bad: #ff8a80; --badback: #46292a; --ok: #5fce85; --busy: #ffc266; --busyback: #443824; --added: #5fce85; --removed: #ff8a80;
-  --field: #7f8a98; --cubelit: #75808e; --cubedark: #39424d; --turn: #7f8a98;
+  --field: #7f8a98; --cubelit: #606a77; --cubedark: #39424d; --turn: #7f8a98;
   --shadow: 0 3px 14px rgb(0 0 0 / .5);
   color-scheme: dark;
 }
@@ -155,12 +155,15 @@ main { flex: 1; display: flex; min-height: 0; position: relative; }
 .side text { fill: var(--ink); font-weight: 500; pointer-events: none; }
 .piece:hover { fill: color-mix(in srgb, var(--accent) 55%, var(--at)); stroke: color-mix(in srgb, var(--accent) 55%, var(--at)); }
 .side:hover rect { fill: color-mix(in srgb, var(--accent) 32%, var(--at)); }
+/* On a lit side, more blue would be too light for the name. */
+[data-theme=dark] .side:hover rect { fill: color-mix(in srgb, var(--accent) 32%, var(--cubedark)); }
 .side:focus-visible { outline: 0; }
 .side:focus-visible rect { stroke: var(--accent); stroke-width: .08; }
 .axes { pointer-events: none; font-size: var(--small); font-weight: 600; }
 .axis { stroke-width: 1.5; stroke: var(--c); }
-text.axis { stroke: none; fill: var(--c); }
-.axis.X { --c: #d6322c; } .axis.Y { --c: #2c8f3c; } .axis.Z { --c: #2b50d8; }
+/* The outline keeps a letter readable over the cube and over the gradient of Studio. */
+text.axis { stroke: var(--canvas); stroke-width: 4; stroke-linejoin: round; paint-order: stroke; fill: var(--c); }
+.axis.X { --c: #d6322c; } .axis.Y { --c: #277e35; } .axis.Z { --c: #2b50d8; }
 [data-theme=dark] .axis.X { --c: #ff7a70; } [data-theme=dark] .axis.Y { --c: #6fd07f; } [data-theme=dark] .axis.Z { --c: #8fb0ff; }
 .turn { position: absolute; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; background: transparent; color: var(--turn); pointer-events: auto; }
 .turn:hover:not(:disabled), .turn:focus-visible { background: transparent; color: var(--accent); }

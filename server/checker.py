@@ -33,6 +33,26 @@ def stands(part, place):
     return all(abs(a - b) <= (1e-4 if i < 12 else 0.01) for i, (a, b) in enumerate(zip(place, matrix)))
 
 
+def pulls_alike(joint, was, now, pulls):
+    """Has the weight that a joint moves, [kg, x, y, z], kept its moment about the joint within 5 percent?
+
+    Once as a whole, and once as the `pulls` of the run turn it, in g: one that stands straight above has hardly any.
+    """
+    along = sum((c - p) * d for c, p, d in zip(was[1:], joint["point"], joint["direction"]))
+    # from the closest point of the joint's line: its own point may be anywhere on it, and far away
+    foot = [p + along * d for p, d in zip(joint["point"], joint["direction"])]
+    moment, moment_now = ([kg * (c - f) for c, f in zip(center, foot)] for kg, *center in (was, now))
+    change = [b - a for a, b in zip(moment, moment_now)]
+
+    def turning(v):
+        return max(math.hypot(*(v[i - 2] * pull[i - 1] - v[i - 1] * pull[i - 2] for i in range(3))) for pull in pulls)
+
+    # an arm under 10 mm counts as 10: 5 percent of the nothing of a balanced wheel would be a hair's move
+    least = 10 * was[0]
+    return (math.hypot(*change) <= 0.05 * max(math.hypot(*moment), least)
+            and turning(change) <= 0.05 * max(turning(moment), least * max(math.hypot(*pull) for pull in pulls)))
+
+
 SETTINGS = {"paper": lambda v: v in ("mm", "inch"), "projection": lambda v: v in ("third", "first"),
             **{key: lambda v: type(v) is str for key in ("tolerance", "finish", "drawn_by")}}
 
@@ -45,7 +65,7 @@ class Checker:
                 self.cond.wait_for(lambda: not self.closing and self.checkable())
                 number_ = self.build["shown"]
                 self.checks = {"build": number_, "running": True, "progress": None, "seconds": 0, "error": None,
-                               "overlaps": [], "loose": [], "motion": [], "making": [], "strength": []}
+                               "overlaps": [], "loose": [], "unclosed": [], "motion": [], "making": [], "strength": []}
                 self.touch()
             start = time.monotonic()
             try:
@@ -62,9 +82,11 @@ class Checker:
                 else:
                     self.checks.update(running=False, progress=None, error=error,
                                        seconds=round(time.monotonic() - start, 1))
-                    bad, open_ = self.troubles(), self.open_limits()
+                    bad = self.troubles()
+                    left = " and ".join(f"{n} {what}{'s' * (n != 1)}" for n, what in (
+                        (self.open_limits(), "limit"), (len(self.checks["unclosed"]), "part")) if n)
                     self.say("check", "Checks failed" if error else f"Checks found {bad} thing{'s' * (bad != 1)} to look at"
-                             if bad else f"Passed, {open_} limit{'s' * (open_ != 1)} not checked" if open_
+                             if bad else f"Passed, {left} not checked" if left
                              else "All checks passed", ok=not bad and not error, build=number_, detail=error or "")
                     self.touch()
             self.rest(again=True)
@@ -80,12 +102,13 @@ class Checker:
                 and (not self.checks or self.checks["build"] != number_))
 
     def warmed(self):
-        """Is a warm worker idle? One is started when none is there or coming. Call with the lock held."""
+        """Is a warm worker idle, or one that died? That one makes way for the next, and if that dies too, the check says why.
+        One is started when none is there or coming. Call with the lock held."""
         if not self.idle:
             worker = self.spawn()
             self.idle.append(worker)
             threading.Thread(target=self.announce, args=(worker,), daemon=True).start()
-        return any(w.pid and not w.dead for w in self.idle)
+        return any(w.started.is_set() for w in self.idle)
 
     def after_slice(self, fresh):
         """A build waits for the warm worker that a check holds: its slice ends sooner than a cold one starts."""
@@ -132,7 +155,7 @@ class Checker:
             with self.cond:
                 if not self.current_build(number_):
                     return
-                self.checks.update({k: reply[k] for k in ("making", "overlaps", "loose", "motion")},
+                self.checks.update({k: reply[k] for k in ("making", "overlaps", "loose", "unclosed", "motion")},
                                    seconds=round(time.monotonic() - start, 1),
                                    progress={"done": most - left, "total": most, "label": "Fit and making"} if left else None)
                 self.touch()
@@ -173,15 +196,17 @@ class Checker:
     def studies(self, number_):
         """Solve the stress study of each different part that has one."""
         with self.cond:
-            if not self.current_build(number_):
+            if not self.current_build(number_) or self.checks["build"] != number_:  # or a new look or run asked for new checks
                 return
             different = {}
             for ref, part in self.parts.items():
                 if part.get("study"):
-                    # change the word when the answer changes: results kept without it are solved again
-                    key = hashlib.md5(json.dumps([part["mesh"], bare(part["study"]), "buckling"], sort_keys=True).encode()).hexdigest()
                     other = self.part_looks.get(ref, {}).get("material")
-                    different.setdefault((key, other if other != part["material"] else None, json.dumps(sources(part["study"]))), []).append(ref)
+                    other = other if other != part["material"] else None
+                    study, note = (part["study"], None) if other else self.as_shown(ref, part)
+                    # change the word when the answer changes: results kept without it are solved again
+                    key = hashlib.md5(json.dumps([part["mesh"], bare(study), "buckling"], sort_keys=True).encode()).hexdigest()
+                    different.setdefault((key, other, note, json.dumps(sources(study))), (study, []))[1].append(ref)
             path = loads_file(self.shown_path)
         if not different:
             return
@@ -192,10 +217,10 @@ class Checker:
         folder, solver = self.data / "fields", None
         folder.mkdir(exist_ok=True)
         try:
-            for n, ((key, other, _), refs) in enumerate(different.items()):
+            for n, ((key, other, note, _), (study, refs)) in enumerate(different.items()):
                 part, answer = self.parts[refs[0]], folder / f"{key}.json"
                 with self.cond:
-                    if not self.current_build(number_):
+                    if not self.current_build(number_) or self.checks["build"] != number_:
                         return
                     self.checks["progress"] = {"done": n, "total": len(different), "label": f"Strength of {part['label']}"}
                     self.touch()
@@ -205,16 +230,17 @@ class Checker:
                         with self.cond:
                             self.workers.add(solver)
                         solver.started.wait()
-                    self.solve(solver, part, folder / key, answer)
+                    self.solve(solver, {**part, "study": study}, folder / key, answer)
                 found = json.loads(answer.read_text("utf-8"))
                 with self.cond:
-                    if not self.current_build(number_):
+                    if not self.current_build(number_) or self.checks["build"] != number_:
                         return
-                    study = part["study"]
                     if other:
                         found["ok"] = False
                         found["notes"] = [f"The window shows {other}, and this was solved for {part['material'] or 'the material in the script'}. "
                                           "Set the material in the script.", *found["notes"]]
+                    elif note and found["safety"] is not None:  # else the first note says why it could not be solved
+                        found["notes"] = [note, *found["notes"]]
                     for source in sources(study):
                         wrong, told = self.against_run(source, runs.get(source["run"]), refs, found.get("reactions"))
                         found["ok"] = found["ok"] and not wrong
@@ -232,26 +258,50 @@ class Checker:
             for old in files[2 * FIELDS:]:
                 old.unlink(missing_ok=True)
 
+    def as_shown(self, ref, part):
+        """(the study with the density that the window sets, the note that says so). Call with the lock held."""
+        study, look = part["study"], self.part_looks.get(ref, {})
+        density = look.get("density")
+        if not density or density == study["density"]:
+            return study, None
+        note = f"Solved with {density:.4g} g/cm³, the density set in the window."
+        # the window keeps an infill as a density below that of the solid material, and a script can give the part one too
+        if density < max(study["density"], (self.catalog["density"][look["material"]] if "material" in look else part["density"]) or 0):
+            note += (" Stiffness and strength are still those of the solid material: "
+                     "a print with infill has less of both, and how much is not known.")
+        return {**study, "density": density}, note
+
     def against_run(self, source, run, refs, reactions):
         """(what makes the loads that a study took from a run wrong by now, what to know about them). Call with the lock held."""
         name, holder = source["run"], source["holder"]
-        if type(run) is not dict or not {"id", "joints", "mass"} <= run.keys():
-            return [f"The run {name} is gone. Simulate the machine with that name again, then save the script."], []
+        if type(run) is not dict or not {"id", "joints", "weights", "loads"} <= run.keys():
+            return [f"The run {name} is gone or not complete. Simulate the machine with that name again, then save the script."], []
         if run["id"] != source["id"]:
             return [f"{name} was simulated again after this build. Save the script again to take the new loads."], []
-        wrong, told, mass = [], [], self.moved_mass()
-        for joint in [*([holder] if holder else []), *source["carried"]]:
-            was, now, kg = run["joints"][joint], self.joints.get(joint), run["mass"][joint]
-            if not now:
-                wrong.append(f"There is no joint {joint} now: simulate {name} again.")
-            elif (math.dist(was["point"], now["point"]) > 0.01 or math.dist(was["direction"], now["direction"]) > 1e-4
-                  or any(was[key] != now[key] for key in ("kind", "on"))):
+        wrong, told, weights = [], [], self.moved_mass()
+        felt = [*([holder] if holder else []), *source["carried"]]
+        ties = [{one, joint["follows"][0]} for joints in (run["joints"], self.joints) for one, joint in joints.items() if joint["follows"]]
+        for joint in felt:  # it grows: the plate of a motor also feels the arm that follows it, through the teeth or the belt
+            for tie in ties:
+                if joint in tie:
+                    felt += tie - set(felt)
+        for joint in felt:
+            was, now = run["joints"].get(joint), self.joints.get(joint)
+            if not was or not now:
+                wrong.append(f"There is no joint {joint} {'now' if was else 'in the simulation'}: simulate {name} again.")
+                continue
+            weight, pulls = run["weights"][joint], [run["loads"][joint][what]["pull"] for what in ("moment", "force")]
+            if (math.dist(was["point"], now["point"]) > 0.01 or math.dist(was["direction"], now["direction"]) > 1e-4
+                or any(was[key] != now[key] for key in ("kind", "on", "limits", "follows"))):
                 wrong.append(f"{joint} is not as it was in the simulation: simulate {name} again.")
-            elif math.isnan(mass[joint]):
+            elif math.isnan(weights[joint][0]):
                 wrong.append(f"A part that {joint} moves has no mass: set its material, and simulate {name} again.")
-            elif abs(mass[joint] - kg) > 0.05 * kg:
-                wrong.append(f"{joint} moved {kg:.3g} kg in the simulation and moves {mass[joint]:.3g} kg now: "
+            elif abs(weights[joint][0] - weight[0]) > 0.05 * weight[0]:
+                wrong.append(f"{joint} moved {weight[0]:.3g} kg in the simulation and moves {weights[joint][0]:.3g} kg now: "
                              f"simulate {name} again.")
+            elif not pulls_alike(was, weight, weights[joint], pulls):
+                wrong.append(f"The center of what {joint} moves is {math.dist(weight[1:], weights[joint][1:]):.3g} mm from where "
+                             f"it was in the simulation: simulate {name} again.")
         parts = [self.parts[ref] for ref in refs]
         if not any(stands(part, source["place"]) for part in parts):  # a copy elsewhere took the study along
             wrong.append("Call study after the part is in its place.")

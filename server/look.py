@@ -257,16 +257,16 @@ class Looks:
             self.catalog["density"][look["material"]] if "material" in look else part["density"])
 
     def moved_mass(self):
-        """{joint: kg of all the parts that it moves}, also through other joints: NaN when one of them has no material.
-        Call with the lock held."""
-        found = dict.fromkeys(self.joints, 0.0)
+        """{joint: [kg, x, y, z]}: all the parts that it moves, also through other joints, and their center of mass as
+        built. NaN when one of them has no material. Call with the lock held."""
+        found = {joint: [0.0] * 4 for joint in self.joints}
         for ref, part in self.parts.items():
             volume, joint = self.mesh(part["mesh"])["volume"], part.get("joint")
             kg = volume * (self.density(ref, part) or math.nan) / 1e6 if volume > 0 else 0
             while joint:
-                found[joint] += kg
+                found[joint] = [total + kg * one for total, one in zip(found[joint], (1, *part["center"]))]
                 joint = self.joints[joint]["on"]
-        return found
+        return {joint: [kg, *(moment / (kg or 1) for moment in moments)] for joint, (kg, *moments) in found.items()}
 
     def weigh(self):
         total, moment, missing, surfaces = 0.0, [0.0, 0.0, 0.0], [], []
@@ -344,9 +344,9 @@ class Looks:
                 raise Bad(f"could not save the look file: {e}")
             self.part_looks, self.face_looks = parts, records
             self.weigh()
-            # check again: strength is for the material of the script, and loads from a run for the masses of then
-            if self.checks and ("material" in values and any(self.parts.get(ref, {}).get("study") for ref in refs)
-                                or {"material", "density"} & set(values) and studied_runs(self.parts)):
+            # check again: strength counts the density and tells of the material, and loads from a run are for the masses of then
+            if self.checks and {"material", "density"} & set(values) and (
+                    any(self.parts.get(ref, {}).get("study") for ref in refs) or studied_runs(self.parts)):
                 self.checks["build"] = None
                 self.resting = False
             # A change right after one by the same person on the same parts is one line with it, and no line when

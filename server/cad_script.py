@@ -101,6 +101,42 @@ def as_color(value):
         return None
 
 
+TAKEN = ("process", "study", "wire", "k", "drawing")  # what extra_of takes as it stands
+SAID = ("label", "material", "color", "order", "joint", "max_mass", *TAKEN)  # all that parts_of reads; a material sets the color
+
+
+def said(thing):
+    """What the script said on a shape or a builder itself, without what build123d has there under the same names."""
+    own = vars(thing)
+    found = {name: value for name in SAID if (value := own.get(name, own.get(f"_{name}"))) is not None}
+    if not found.get("label"):  # empty when nobody set it
+        found.pop("label", None)
+    if "color" in found and (finished := own.get("_material")) and finished.pbr and stands_in(found["color"], finished):
+        del found["color"]
+    return found
+
+
+def hand_over(builder, name, value, plain=b.Builder.__setattr__):
+    """Set an attribute of a builder. What the script says on one goes to its shape at once, or as its block ends, and
+    not over what the script said on the shape itself."""
+    plain(builder, name, value)
+    shape = getattr(builder, "_placed_obj", None)  # set as the block ends, and what .part, .sketch, and .line give after it
+    if shape is None or name not in (*SAID, "_placed_obj"):
+        return
+    mine, given = said(builder), vars(builder).setdefault("_given", {})
+    # build123d puts a label on the shape itself
+    own = {n: v for n, v in said(shape).items() if v is not given.get(n) and v is not mine.get(n)}
+    for n in SAID:
+        if n in own:
+            setattr(shape, n, own[n])  # again: a material brings its color
+        elif n in mine or n in given:
+            setattr(shape, n, mine.get(n))
+            given[n] = said(shape).get(n)
+
+
+b.Builder.__setattr__ = hand_over  # so it also holds for a builder in a loop or a function, and for copies of its shape
+
+
 def shapes(thing, name, color):
     """(shape, fallback label, color) for anything that can be shown."""
     if isinstance(thing, b.Builder):
@@ -184,7 +220,7 @@ def material_of(shape):
 
 
 CATALOG = tuple(f"bd_warehouse.{module}" for module in (  # the modules of parts that are bought
-    "fastener", "bearing", "bushing", "open_builds", "o_rings", "retaining_ring", "shaft_key", "sprocket"))
+    "fastener", "bearing", "bushing", "flange", "open_builds", "o_rings", "retaining_ring", "shaft_key", "sprocket"))
 
 
 def bought(shape):
@@ -204,7 +240,7 @@ def order_of(shape):
 
 def extra_of(shape, ref, inside=False):
     """What the script says about how a part is made and loaded; see Making in docs/protocol.md."""
-    extra = {key: value for key in ("process", "study", "wire", "k", "drawing")
+    extra = {key: value for key in TAKEN
              if (value := getattr(shape, key, None)) is not None and not callable(value)}  # every Shape has a wire()
     if bought(shape):
         extra.setdefault("process", "bought")
@@ -220,6 +256,18 @@ def extra_of(shape, ref, inside=False):
     notes = extra.get("drawing", {})
     if not isinstance(notes, dict) or not notes.keys() <= DRAWN:
         raise ValueError(f"{ref} has a drawing that is not a dict of {', '.join(sorted(DRAWN))}.")
+    for key in ("threads", "fits"):  # the check and the drawing go through them
+        if not isinstance(notes.get(key), (list, tuple, type(None))):
+            raise ValueError(f"{ref} has a drawing whose {key} is not a list.")
+    module, threads = type(shape).__module__, {}  # the diameters at which it is meant to reach into another part
+    if module == "bd_warehouse.fastener" and hasattr(shape, "thread_pitch"):  # a washer has none
+        threads = {shape.thread_diameter: shape.thread_size}
+        if type(shape).__name__ == "HeatSetNut":
+            threads[shape.nut_diameter] = "Knurl"
+    elif module == "bd_warehouse.retaining_ring" and hasattr(shape, "ring_dict"):  # drawn as it is before it is fitted
+        threads = {shape.ring_dict["d2"]: "Groove"}
+    if threads:
+        extra["drawing"] = {"threads": [{"diameter": d, "text": text} for d, text in threads.items()], **notes}
     if extra.get("process", "wire") not in (*PROCESSES, "wire"):
         raise ValueError(f"{ref} has the process {extra['process']!r}. Use one of: {', '.join(PROCESSES)}, wire.")
     try:
@@ -229,20 +277,24 @@ def extra_of(shape, ref, inside=False):
     return extra
 
 
+def stands_in(color, finished):
+    """Is this the color that the material gave the shape?"""
+    return all(abs(x - y) < 1e-3 for x, y in zip(tuple(color)[:3], finished.pbr.interpolate_color()[:3]))
+
+
 def shown_color(shape, name, color):
     """The color to show. A plain material gives the shape its catalog color, which is only a stand-in."""
     finished = shape.material
     if color is None or finished is None or finished.finish or finished.color or not finished.pbr:
         return color
-    stand_in = all(abs(x - y) < 1e-3 for x, y in zip(tuple(color)[:3], finished.pbr.interpolate_color()[:3]))
-    return color_of(name) or color if stand_in else color
+    return color_of(name) or color if stands_in(color, finished) else color
 
 
 def parts_of(roots):
     """Walk the trees. Returns (ref, label, color, material, shape in global position, extra) per part, the joints, and the mass limits."""
     used, given, parts, joints, limits = set(), set(), [], [], []
 
-    def walk(shape, parent, fallback, color, forced, unit=None, carrier=None, sold=None, counts=()):
+    def walk(shape, parent, fallback, color, forced, unit=None, carrier=None, sold=None, counts=(), kit=False):
         # a name from a file reaches Claude: no line breaks of any kind, and no essay
         label = "".join(c if c.isprintable() else "_" for c in str(shape.label or fallback or "part"))[:80]
         label = label.replace("/", "_").replace("#", "_")
@@ -252,6 +304,11 @@ def parts_of(roots):
             n += 1
             ref = f"{base}~{n}"
         used.add(ref)
+        # kit: in an assembly of open_builds that the script did not call bought itself. A process or an order that it sets
+        # on a child there makes that a piece of its own, which is still bought when it has no process.
+        own = getattr(shape, "process", None)
+        if kit and (own is not None or order_of(shape) is not None):
+            unit, sold, kit = None, None, own is None
         if unit is not None and sold is None and order_of(shape) is not None:
             raise ValueError(f"{ref} has an order but is inside {unit}, which comes in one piece. "
                              "Put the order on that assembly.")
@@ -267,9 +324,10 @@ def parts_of(roots):
             counts = (*counts, len(limits))  # by index: a part's ref may be shortened
             limits.append({"ref": ref, "max": round(float(most) * 1000, 6)})
         if shape.children:
-            outermost = unit is None and bought(shape)
+            outermost = unit is None and (kit or bought(shape))
             if outermost:
                 unit = ref  # it comes as one piece, whatever it is drawn of
+                kit = kit or own is None and type(shape).__module__ == "bd_warehouse.open_builds"
             if (order := order_of(shape)) is not None:
                 if unit is None:
                     raise ValueError(f'{ref} has an order but is not bought. Set its process to "bought", '
@@ -277,7 +335,7 @@ def parts_of(roots):
                 if outermost:
                     sold = checked(order, ref)
             for child in shape.children:
-                walk(child, ref + "/", None, color, forced, unit, carrier, sold, counts)
+                walk(child, ref + "/", None, color, forced, unit, carrier, sold, counts, kit)
         elif shape._wrapped is not None and not shape.wrapped.IsNull():
             placed = shape.wrapped.Located(shape.global_location.wrapped)
             material = material_of(shape)
@@ -290,9 +348,11 @@ def parts_of(roots):
                 n += 1
                 short = f"{base}~{n}"
             given.add(short)
-            extra = extra_of(shape, short, unit is not None)
+            extra = extra_of(shape, short, kit or unit is not None)
+            if kit:
+                extra.setdefault("process", "bought")
             if unit and short == ref:
-                extra |= {"process": "bought", "unit": unit}
+                extra |= {"process": "bought", "unit": unit, **({"kit": True} if kit else {})}
                 extra.pop("order", None)  # what comes in one piece is ordered as one
                 if sold:
                     extra["order"] = sold

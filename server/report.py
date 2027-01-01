@@ -271,10 +271,17 @@ def cut_rows(rows, widths):
     return out, cut
 
 
+def head_width(head):
+    """The least width of a column that breaks no word of its head."""
+    return max((pdfmetrics.stringWidth(word, TH.fontName, TH.fontSize) for word in head.split()), default=0) + 9
+
+
 def table(width, columns, rows):
     """columns are (heading, weight, is a number); a cell is text or a flowable. The head repeats on each page."""
-    whole = sum(weight for _, weight, _ in columns)
-    widths = [width * weight / whole for _, weight, _ in columns]
+    whole, least = sum(weight for _, weight, _ in columns), [head_width(head) for head, _, _ in columns]
+    widths = [max(width * weight / whole, low) for (_, weight, _), low in zip(columns, least)]
+    share = (sum(widths) - width) / (sum(widths) - sum(least) or 1)  # of their room, for the columns whose head needs more
+    widths = [wide - share * (wide - low) for wide, low in zip(widths, least)]
     cells = [[P(head, TH_R if right else TH) for head, _, right in columns]]
     for row in rows:
         cells.append([cell_of(cell, widths[n] - 8, columns[n][2]) if isinstance(cell, str) else cell
@@ -393,9 +400,11 @@ def requirement_counts(requirements):
 def findings(checks):
     if not checks or checks.get("error"):
         return NONE
-    count = len(items(checks, "overlaps")) + len(items(checks, "motion")) + len(items(checks, "loose"))
-    count += sum(len(items(m, "findings")) for m in items(checks, "making"))
-    count += sum(s.get("ok") is False for s in items(checks, "strength")) + (checks.get("over") or 0)
+    count = checks.get("findings")  # as the panel counts them: the rows here are grouped by name
+    if count is None:
+        count = len(items(checks, "overlaps")) + len(items(checks, "motion")) + len(items(checks, "loose"))
+        count += sum(len(items(m, "findings")) for m in items(checks, "making"))
+        count += sum(s.get("ok") is False for s in items(checks, "strength")) + (checks.get("over") or 0)
     return f"{count:,}"
 
 
@@ -601,15 +610,15 @@ def numbered(name):
 
 def shared_widths(width, columns, rows):
     """Columns are (heading, fixed width or None, is a number); those with None share the rest by what they hold."""
-    def wide(text, font="R"):
-        return pdfmetrics.stringWidth(clean(text), font, CELL.fontSize) + 9
+    def wide(text):
+        return pdfmetrics.stringWidth(clean(text), "R", CELL.fontSize) + 9
 
     floor, want = {}, {}
     for n, (head, fixed, _) in enumerate(columns):
         if fixed is None:
-            floor[n] = max(wide(word, "B") for word in head.split())
+            floor[n] = head_width(head)
             want[n] = max([floor[n], *(min(wide(row[n]), 250) for row in rows)])
-    columns = [(head, fixed and max([fixed, *(wide(word) for row in rows for word in str(row[n]).split())]), right)
+    columns = [(head, fixed and max([fixed, head_width(head), *(wide(word) for row in rows for word in str(row[n]).split())]), right)
                for n, (head, fixed, right) in enumerate(columns)]
     left = width - sum(fixed or 0 for _, fixed, _ in columns)
     spare, more = left - sum(floor.values()), sum(want[n] - floor[n] for n in want)
@@ -704,7 +713,7 @@ def parts_section(data, width):
 def checks_section(data, width):
     checks = data.get("checks")
     if not checks:
-        return [P("No checks were recorded.")]
+        return [P("The checks were still running when this report was made." if data.get("checking") else "No checks were recorded.")]
     out = []
     build, took = checks.get("build"), checks.get("seconds")
     out.append(P(f"Checks ran on build {said(build)} and took {duration(took)}."))
@@ -727,6 +736,8 @@ def checks_section(data, width):
             for m in items(checks, "motion")]))
     loose = [markup(", ".join(map(str, g)) if isinstance(g, list) else str(g)) for g in items(checks, "loose")]
     fit += [P("Loose parts:" if loose else "No loose parts were reported."), *bullets(loose)]
+    if items(checks, "unclosed"):
+        fit.append(P(f"Not closed solids, so overlaps with them can be missed, as built or in motion: {', '.join(map(str, items(checks, 'unclosed')))}."))
     out += block(heading("Fit", H2), fit, width)
 
     if checks.get("limits"):

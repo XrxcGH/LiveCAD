@@ -1277,7 +1277,8 @@ result = Compound(label="M", children=[post, bar])
         first.ok("/api/check", {"wait": 60})  # its result is a line of the activity
         history = first.ok("/api/history")
         self.assertEqual(len(history["builds"]), 2)
-        self.assertEqual([v["explode"] for v in history["views"]], [0.1, 0.4])
+        views = [v["explode"] for v in history["views"]]  # the first may be a later one when the saving starts late
+        self.assertEqual((len(views), views[-1]), (2, 0.4), views)
         first.close()
 
         with open(data / "activity.jsonl", "ab") as f:
@@ -1381,7 +1382,10 @@ class FakeWorker:
         self.started.set()
 
     def ask(self, job, timeout, progress=None):
-        return {"left": 0, "making": [], "overlaps": [], "loose": [], "motion": []}
+        return {"left": 0, "making": [], "overlaps": [], "loose": [], "motion": [], "unclosed": []}
+
+    def crashed(self):
+        return ""
 
     def kill(self, now=False):
         self.dead = True
@@ -1458,19 +1462,30 @@ class Units(unittest.TestCase):
 
     def test_troubles_counts_mass_limits_that_are_over(self):
         app = self.app
-        app.checks = {"overlaps": [], "loose": [], "motion": [], "making": [], "strength": []}
+        app.checks = {"overlaps": [], "loose": [], "motion": [], "making": [], "strength": [], "unclosed": ["M/Skin~2"]}
         self.assertEqual(app.troubles(), 0)  # nothing weighed yet
         app.weighed = {"limits": [{"mass": 5, "max": 4, "missing": 1}, {"mass": 4, "max": 4, "missing": 0}]}
         self.assertEqual(app.troubles(), 1)
         app.build["shown"] = 1
         checks = {**app.checks, "build": 1, "running": False, "seconds": 1, "error": None}
         app.checks = checks
-        self.assertEqual([app.checked()[k] for k in ("limits", "over", "open")], [2, 1, 0])
+        self.assertEqual([app.checked()[k] for k in ("limits", "over", "open", "unclosed")], [2, 1, 0, ["Skin"]])
+        # one finding can hold pairs of parts with other numbers, and lists only the first 50
+        app.checks["overlaps"] = [{"kind": "overlap", "a": "M/T-1 Bar", "b": "M/Base", "count": 60, "volume": 5, "depth": 1,
+                                   "pairs": [["M/T-1 Bar", "M/Base"]] * 49 + [["M/T-2 Bar~2", "M/Base"]]}]
+        self.assertEqual([(o["a"], o["b"], o["count"]) for o in app.checked()["overlaps"]], [("T-1 Bar", "Base", 59), ("T-2 Bar", "Base", 1)])
+        self.assertEqual((app.checked()["findings"], app.troubles()), (2, 2))  # one overlap and one limit, not one per row
+        app.checks["overlaps"] = []
         app.checks, app.weighed = None, {"limits": [{"mass": 5, "max": 5, "missing": 1}]}
         with mock.patch.object(app, "fit_and_making"), mock.patch.object(app, "studies"):
             self.show(1)
             self.until(self.checked(1))
         self.assertEqual(app.activity[-1]["text"], "Passed, 1 limit not checked")
+        found = {**FakeWorker().ask({}, 1), "unclosed": ["M/Skin", "M/Skin~2"]}
+        with mock.patch.object(FakeWorker, "ask", return_value=found):
+            self.show(2)
+            self.until(self.checked(2))
+        self.assertEqual(app.activity[-1]["text"], "Passed, 1 limit and 2 parts not checked")
 
     def test_a_material_is_checked_again_after_a_rest(self):
         app = self.app
@@ -1484,6 +1499,95 @@ class Units(unittest.TestCase):
             first = app.checks
             app.set_look(["a"], {"material": "steel"})
             self.until(lambda: app.checks is not first and self.checked(1)())
+
+    def test_a_material_is_checked_when_another_model_opens_right_after_it(self):
+        app = self.app
+        app.catalog = {"aliases": {"steel": "steel"}, "density": {"steel": 8}}
+        app.parts = {"a": {"label": "A", "mesh": "a", "center": [0, 0, 0], "density": 1, "study": {"fixed": ["bottom"]}}}
+        mesh = {"volume": 1000, "area": 600, "bbox": [[0] * 3, [1] * 3], "faces": []}
+
+        def leave(material):
+            with app.cond:  # before the checker sees it
+                app.set_look(["a"], {"material": material})
+                app.rest()
+
+        solved = []
+
+        def studies(number_):
+            solved.append(app.part_looks.get("a", {}).get("material"))
+            if len(solved) == 2:
+                leave(None)  # while the check of the other material runs
+
+        with mock.patch.object(app, "mesh", return_value=mesh), mock.patch.object(app, "studies", side_effect=studies):
+            self.show(1)
+            self.until(self.checked(1))
+            leave("steel")
+            self.until(lambda: len(solved) == 3 and self.checked(1)())
+        self.assertEqual(solved, [None, "steel", None])
+        self.until(lambda: not app.workers)
+
+    def test_studies_stop_when_a_new_check_is_asked_for(self):
+        import checker
+        app, solved = self.app, []
+        study = {"fixed": [1], "loads": [], "density": 1, "safety": 2, "yield": 40}
+        app.parts = {ref: {"label": ref, "mesh": ref, "matrix": None, "center": [0] * 3, "material": None, "density": 1,
+                           "study": study} for ref in ("a", "b")}
+
+        def solve(solver, part, field, answer):
+            with app.cond:
+                solved.append((part["label"], app.checks["build"]))
+                if len(solved) == 1:
+                    app.checks["build"] = None  # as a new density or a named run does
+            answer.write_text(json.dumps({"ok": True, "safety": 3, "where": None, "notes": []}), "utf-8")
+
+        with (mock.patch.object(app, "fit_and_making"), mock.patch.object(app, "solve", solve),
+              mock.patch.object(checker, "Worker", FakeWorker)):
+            self.show(1)
+            self.until(self.checked(1))
+        # the first pass ends after one part, and the next one takes that from the cache
+        self.assertEqual(solved, [("a", 1), ("b", 1)])
+        self.assertEqual(len(app.checks["strength"]), 2)
+
+    def test_a_density_set_in_the_window_counts_in_a_study(self):
+        import checker
+        app, solved = self.app, []
+        app.catalog = {"aliases": {"petg": "petg", "steel": "steel"}, "density": {"petg": 1.27, "steel": 7.85}}
+        study = {"fixed": [1], "loads": [{"acceleration": [0, 0, -1]}], "E": 2000, "nu": 0.4, "yield": 40, "density": 1.25, "safety": 2}
+        app.parts = {ref: {"label": "Bar", "mesh": "a", "matrix": None, "center": [0] * 3, "material": "petg", "density": 1.27,
+                           "study": study} for ref in ("a", "b")}
+
+        def solve(solver, part, field, answer):
+            solved.append(part["study"]["density"])
+            safety = None if solved[-1] == 4 else 3
+            answer.write_text(json.dumps({"ok": bool(safety), "safety": safety, "where": None, "notes": ["Solved" if safety else "Nothing holds the part"]}), "utf-8")
+
+        def shown(**look):
+            first = app.checks
+            app.set_look(["a"], look)
+            self.until(lambda: app.checks is not first and self.checked(1)())
+            self.assertIsNone(app.checks["error"])
+            return [(s["refs"], s["ok"], s["notes"][:-1]) for s in app.checks["strength"]]
+
+        mesh, plain = {"volume": 1000, "area": 600, "bbox": [[0] * 3, [1] * 3], "faces": []}, (["b"], True, [])
+        with (mock.patch.object(app, "mesh", return_value=mesh), mock.patch.object(app, "solve", solve),
+              mock.patch.object(checker, "Worker", FakeWorker)):
+            self.show(1)
+            self.until(self.checked(1))
+            said = "Solved with 9 g/cm³, the density set in the window."
+            self.assertEqual(shown(density=9), [(["a"], True, [said]), plain])
+            [(_, ok, [note]), other] = shown(material="petg", density=0.508)  # as the window sets an infill of 40 percent
+            self.assertEqual((ok, other), (True, plain))
+            self.assertRegex(note, r"^Solved with 0\.508 g/cm³.* Stiffness and strength are still those of the solid material")
+            self.assertEqual(shown(material=None), [(["a"], True, [note]), plain])  # and as `look` may set it
+            [(_, ok, [note]), other] = shown(material="steel", density=3)
+            self.assertEqual((ok, other), (False, plain))
+            self.assertRegex(note, "^The window shows steel, and this was solved for petg")
+            self.assertEqual(shown(material=None, density=None), [(["a", "b"], True, [])])
+            self.assertEqual(shown(density=4), [(["a"], False, []), plain])  # the reason comes first when it was not solved
+            app.parts["a"]["density"] = 0.3  # the script has its own infill, and the study the solid material
+            [(_, _, [note]), _] = shown(density=0.6)
+            self.assertIn("still those of the solid material", note)
+        self.assertEqual(solved, [1.25, 9, 0.508, 4, 0.6])  # what was kept counts again
 
     def test_limits_of_units_shortened_refs_and_surfaces(self):
         app, plain = self.app, {"material": None, "density": 1, "mesh": "a", "matrix": None, "center": [0] * 3}
@@ -1534,17 +1638,20 @@ class Units(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "only a script"):
             app.simulate("", 1, "Lift")
 
+    DOWN = dict.fromkeys(("moment", "force"), {"pull": [0, 0, -1]})  # the loads of a joint that is at rest when the most goes through it
+
     def test_loads_of_a_study_are_compared_with_their_run(self):
         app, still = self.app, [float(i % 5 == 0) for i in range(16)]
-        elbow = {"kind": "hinge", "point": [100, 0, 0], "direction": [0, 1, 0], "on": "Shoulder"}
+        elbow = {"kind": "hinge", "point": [100, 0, 0], "direction": [0, 1, 0], "on": "Shoulder", "limits": None, "follows": None}
         joints = {"Shoulder": {**elbow, "point": [0, 0, 0], "on": None}, "Elbow": elbow}
         source = {"run": "Lift", "id": "one", "holder": "Shoulder", "carried": ["Elbow"], "raw": 1.2, "held": 50, "place": still}
 
         def compare(change=None, run=None, elbow=elbow, part=None, fore=1, reactions=(0, 30, 40)):
             app.joints = {"Shoulder": joints["Shoulder"], **({"Elbow": elbow} if elbow else {})}
-            app.parts = {"M/Arm": {"mesh": "arm", "matrix": None, "density": 1, "joint": "Shoulder", **(part or {})},
-                         "M/Fore": {"mesh": "fore", "matrix": None, "density": fore, "joint": "Elbow" if elbow else None}}
-            kept = {"id": "one", "joints": joints, "mass": {"Shoulder": 2, "Elbow": 1}}
+            app.parts = {"M/Arm": {"mesh": "arm", "matrix": None, "center": [50, 0, 0], "density": 1, "joint": "Shoulder", **(part or {})},
+                         "M/Fore": {"mesh": "fore", "matrix": None, "center": [150, 0, 0], "density": fore, "joint": "Elbow" if elbow else None}}
+            kept = {"id": "one", "joints": joints, "weights": {"Shoulder": [2, 100, 0, 0], "Elbow": [1, 150, 0, 0]},
+                    "loads": dict.fromkeys(joints, self.DOWN)}
             with mock.patch.object(app, "mesh", return_value={"volume": 1e6}):
                 wrong, told = app.against_run({**source, **(change or {})}, kept if run is None else run, ["M/Arm"], reactions)
             return " ".join(wrong), " ".join(told)
@@ -1554,11 +1661,13 @@ class Units(unittest.TestCase):
         for said, change in (
                 ("The run Lift is gone", dict(run={})),
                 ("The run Lift is gone", dict(run=[])),
-                ("The run Lift is gone", dict(run={"id": "one", "joints": joints})),  # a damaged entry
-                ("Lift was simulated again after this build. Save the script again", dict(run={"id": "two", "joints": joints, "mass": {}})),
+                ("The run Lift is gone", dict(run={"id": "one", "joints": joints, "mass": {"Shoulder": 2, "Elbow": 1}})),  # without what is compared
+                ("Lift was simulated again after this build. Save the script again", dict(run={"id": "two", "joints": joints, "weights": {}, "loads": {}})),
                 ("There is no joint Elbow now", dict(elbow=None)),
                 ("Elbow is not as it was", dict(elbow={**elbow, "point": [100, 0.02, 0]})),
                 ("Elbow is not as it was", dict(elbow={**elbow, "direction": [0, -1, 0]})),
+                ("Elbow is not as it was", dict(elbow={**elbow, "limits": [-10, 90]})),
+                ("Elbow is not as it was", dict(elbow={**elbow, "follows": ["Shoulder", -1]})),
                 ("Elbow moved 1 kg in the simulation and moves 1.5 kg now: simulate Lift again.", dict(fore=1.5)),
                 ("A part that Shoulder moves has no mass: set its material, and simulate Lift again. A part that Elbow", dict(fore=None)),
                 ("Call study after the part is in its place.", dict(part={"matrix": [*still[:12], 0, 0.02, 0, 1]})),
@@ -1571,17 +1680,97 @@ class Units(unittest.TestCase):
         self.assertRegex(told, r"^The raw peak was 2\.3 times .* The fixed faces hold 40 N, and the simulation has 50 N at Shoulder")
         self.assertEqual(compare(reactions=None), ("", ""))  # an answer that was kept without them
 
+    def test_a_weight_that_moved_makes_a_run_old(self):
+        app, still = self.app, [float(i % 5 == 0) for i in range(16)]
+        hinge = {"kind": "hinge", "direction": [0, 1, 0], "limits": None, "follows": None}
+        app.joints = {"Base": {**hinge, "point": [0, 900, 0], "on": None}, "Wrist": {**hinge, "point": [60, 0, 0], "on": "Base"},
+                      "Wheel": {**hinge, "point": [0, 0, 0], "on": None}}  # the point of the base is far along its axis
+        app.view.update(pose={"Base": 40}, moves={"M/gripper": {"position": [0, 0, 300], "rotation": [0, 0, 0]}})  # all is as built
+        masses, holds = {"arm": 1, "gripper": 5, "wheel": 2}, {"Base": "arm", "Wrist": "gripper", "Wheel": "wheel"}
+        app.mesh = lambda name: {"volume": 1e6 * masses[name]}
+
+        def stand(**centers):
+            centers = {"arm": (0, 0, 0), "gripper": (100, 0, 0), "wheel": (0, 0, 0), **centers}
+            app.parts = {f"M/{name}": {"mesh": name, "matrix": None, "center": centers[name], "density": 1, "joint": joint}
+                         for joint, name in holds.items()}
+
+        self.show()
+        stand()
+        with mock.patch.object(app, "simulated") as started:
+            app.simulate("", 1, "Lift")
+            self.until(lambda: started.called)
+        run = json.loads(json.dumps({"id": "one", "loads": dict.fromkeys(app.joints, self.DOWN), **started.call_args.args[-1]}))  # as the file has it
+
+        def told(joint, **centers):
+            """What the check says of the part that this joint holds, once the parts have these centers."""
+            stand(**centers)
+            source = {"run": "Lift", "id": "one", "holder": joint, "carried": [], "raw": 1, "held": 50, "place": still}
+            return " ".join(app.against_run(source, run, [f"M/{holds[joint]}"], None)[0])
+
+        self.assertEqual([told(joint) for joint in app.joints], ["", "", ""])
+        far = "The center of what Wrist moves is 350 mm from where it was in the simulation: simulate Lift again."
+        self.assertEqual(told("Wrist", gripper=(450, 0, 0)), far)
+        # the base has it on the wrist, further out: 6 kg whose center is at 83 mm, and then at 375 mm
+        self.assertEqual(told("Base", gripper=(450, 0, 0)), far.replace("Wrist", "Base").replace("350", "292"))
+        self.assertIn("The center of what Wrist moves is 20 mm", told("Wrist", gripper=(100, 20, 0)))  # along the axis
+        self.assertIn("The center of what Base moves is 5 mm", told("Base", gripper=(106, 0, 0)))  # 6 percent
+        self.assertEqual(told("Base", gripper=(100.5, 0, 0)), "")
+        # right on the axis there is no moment to compare with
+        self.assertEqual(told("Wheel", wheel=(0.3, 0, 0)), "")
+        self.assertIn("The center of what Wheel moves is 2 mm", told("Wheel", wheel=(0, 2, 0)))
+
+    def test_a_weight_straight_above_its_joint_has_no_arm_to_compare_with(self):
+        import checker
+        slide = {"point": [0, 0, 0], "direction": [1, 0, 0]}
+        head, still, pushed = [4, 0, 0, 600], [[0, 0, -1]], [[0, 0, -1], [-1, 0, -1]]
+        self.assertTrue(checker.pulls_alike(slide, head, [4, 0, 0, 603], still))
+        self.assertFalse(checker.pulls_alike(slide, head, [4, 0, 20, 600], still))
+        # where the machine speeds up hard, the 600 mm turn it with more than the 20
+        self.assertTrue(checker.pulls_alike(slide, head, [4, 0, 20, 600], pushed))
+        self.assertFalse(checker.pulls_alike(slide, head, [4, 0, 31, 600], pushed))
+
+    def test_what_follows_the_motor_of_a_plate_makes_its_run_old(self):
+        """A plate on the frame names only the motor that it holds, and feels the arm behind the gears."""
+        app, still = self.app, [float(i % 5 == 0) for i in range(16)]
+        hinge = {"kind": "hinge", "direction": [0, 1, 0], "on": None, "limits": None}
+        joints = {"Motor": {**hinge, "point": [0, 0, 0], "follows": None}, "Idler": {**hinge, "point": [30, 0, 0], "follows": ["Motor", -1]},
+                  "Arm": {**hinge, "point": [60, 0, 0], "follows": ["Idler", -0.25]}, "Lamp": {**hinge, "point": [0, 0, 900], "follows": None}}
+        run = {"id": "one", "joints": joints, "weights": {"Motor": [0.1, 0, 0, 0], "Idler": [0.1, 30, 0, 0], "Arm": [1, 360, 0, 0], "Lamp": [1, 0, 0, 900]},
+               "loads": dict.fromkeys(joints, self.DOWN)}
+
+        def told(named, arm=1, out=360, lamp=1, more={}, **changed):
+            app.joints = {**{name: {**joint, **changed.get(name, {})} for name, joint in joints.items()}, **more}
+            kg = {"Motor": 0.1, "Idler": 0.1, "Arm": arm, "Lamp": lamp, **dict.fromkeys(more, 1)}
+            app.parts = {"M/Plate": {"mesh": "Plate", "matrix": None, "center": [0, 0, 0], "density": 1},
+                         **{f"M/{n}": {"mesh": n, "matrix": None, "center": [out, 0, 0] if n == "Arm" else j["point"], "density": 1, "joint": n}
+                            for n, j in app.joints.items()}}
+            source = {"run": "Lift", "id": "one", "holder": None, "carried": [named], "raw": 1, "held": None, "place": still}
+            with mock.patch.object(app, "mesh", side_effect=lambda name: {"volume": 1e6 * kg.get(name, 1)}):
+                return " ".join(app.against_run(source, run, ["M/Plate"], None)[0])
+
+        self.assertEqual(told("Motor"), "")
+        self.assertEqual(told("Motor", lamp=5), "")  # not tied to it
+        for named in ("Motor", "Arm"):
+            self.assertEqual(told(named, arm=5), "Arm moved 1 kg in the simulation and moves 5 kg now: simulate Lift again.")
+        self.assertEqual(told("Motor", out=760), "The center of what Arm moves is 400 mm from where it was in the simulation: simulate Lift again.")
+        self.assertEqual(told("Motor", Arm={"follows": ["Idler", -0.5]}), "Arm is not as it was in the simulation: simulate Lift again.")
+        self.assertEqual(told("Arm", Motor={"limits": [0, 90]}), "Motor is not as it was in the simulation: simulate Lift again.")
+        self.assertEqual(told("Motor", more={"Hand": {**hinge, "point": [0, 0, 50], "follows": ["Motor", 1]}}),
+                         "There is no joint Hand in the simulation: simulate Lift again.")
+
     def test_checker_outlives_anything_and_rests(self):
         app = self.app
         with mock.patch.object(app, "shop", side_effect=TypeError("odd")):
             self.show(1)
             self.until(self.checked(1))
         self.assertEqual(app.checks["error"], "odd")
+        idle = list(app.idle)
         app.rest()
-        self.assertEqual(app.idle, [])
+        self.assertTrue(idle and all(worker.dead for worker in idle))
+        self.assertEqual((app.idle, app.workers), ([], set()))
         self.show(2)  # a worker is started for its checks, and then goes too
         self.until(self.checked(2))
-        self.until(lambda: not app.idle)
+        self.until(lambda: not app.workers)
 
         def resting(job, timeout):
             app.rest()
@@ -1590,7 +1779,29 @@ class Units(unittest.TestCase):
         with mock.patch.object(app, "query", resting):
             self.show(3)
             self.until(self.checked(3))
-        self.until(lambda: not app.idle)
+        self.until(lambda: not app.workers)
+
+    def test_a_worker_that_died_while_it_waited_stops_no_check(self):
+        app = self.app
+        self.show(1)
+        self.until(self.checked(1))
+        dead = list(app.idle)
+        for worker in dead:
+            worker.dead = True
+        self.show(2)
+        self.until(self.checked(2))
+        self.assertTrue(dead and app.checks["error"] is None and not app.workers & set(dead), app.checks)
+
+        def stillborn():  # as with too little memory
+            worker = FakeWorker()
+            worker.pid, worker.dead, worker.why = None, True, "no room"
+            return worker
+
+        app.rest()
+        with mock.patch.object(app, "spawn", side_effect=stillborn) as spawn:
+            self.show(3)
+            self.until(self.checked(3))
+            self.assertEqual((app.checks["error"], spawn.call_count), ("no room", 2))
 
     def test_a_check_cut_short_starts_again(self):
         app = self.app
@@ -1646,6 +1857,32 @@ class Units(unittest.TestCase):
                      "M/Post~2": {**plain, "matrix": None}}
         with mock.patch.object(app, "mesh", return_value={"volume": 1, "bbox": [[0] * 3, [1] * 3]}):
             self.assertEqual([r["quantity"] for r in app.parts_list()[0]], [2])
+
+    def test_a_file_for_each_row_of_the_parts_list(self):
+        app = self.app
+        self.show(1)
+        plain = {"material": "alu", "density": 2.7, "process": "laser", "mesh": "bar", "matrix": None}
+        app.parts = {"M/1": {**plain, "label": "TST-101 Bar"}, "M/2": {**plain, "label": "TST-102 Bar", "material": "steel", "density": 7.85},
+                     "M/3": {**plain, "label": "TST-101 Bar"}, "M/4": {**plain, "label": "TST-103 Bör"}, "M/5": {**plain, "label": "TST-103 Bär"},
+                     **{f"M/Screw~{n}": {**plain, "label": "Screw", "process": "bought", "mesh": "screw"} for n in range(200)}}
+        made = [("TST-101_Bar", ["M/1", "M/3"]), ("TST-102_Bar", ["M/2"]), ("TST-103_B_r", ["M/4"]), ("TST-103_B_r_2", ["M/5"])]
+        with mock.patch.object(app, "mesh", return_value={"volume": 1000, "bbox": [[0] * 3, [1] * 3]}):
+            def files(kind):
+                return [(Path(path).stem, refs) for path, _, refs in app.per_part("out", list(app.parts), kind)]
+
+            self.assertEqual(files("stl"), [*made, ("Screw", [f"M/Screw~{n}" for n in range(200)])])
+            self.assertEqual((files("pdf"), files("dxf")), (made, made))
+            with mock.patch.object(app, "shown", return_value={}), mock.patch.object(app, "look", return_value={}):
+                app.exporting([("a.dxf", "dxf", ["M/1", "M/3"])], False)
+                self.assertRaisesRegex(Exception, "one part", app.exporting, [("a.dxf", "dxf", ["M/4", "M/5"])], False)  # only the name differs
+            sheets = [[(i["number"], i["material"], i["mass"], i["quantity"]) for i in app.drawing(refs)["items"]] for _, refs in made]
+            self.assertEqual(sheets[:2], [[("TST-101", "alu", 2.7, 2)], [("TST-102", "steel", 7.85, 1)]])
+            app.part_looks = {"M/3": {"density": 1}}  # one with infill
+            self.assertEqual([name for name, _ in files("step")], ["TST-101_Bar", "TST-102_Bar", "TST-101_Bar_2", "TST-103_B_r", "TST-103_B_r_2", "Screw"])
+            with mock.patch.object(app, "materials"), mock.patch.object(app, "shown", return_value={}), \
+                    mock.patch.object(app, "query", return_value={"left": ["none"], "files": []}) as laid:
+                self.assertRaisesRegex(Exception, "nothing here", app.nest, "out", ["M/1", "M/2", "M/3", "M/4"], False)
+        self.assertEqual(laid.call_args[0][0]["parts"], [["M/1", "M/3", "M/4"], ["M/2"]])  # equal ones together, for the layout
 
     def test_sheet_layouts_by_stock(self):
         from checks import Bad
@@ -1714,9 +1951,9 @@ class Units(unittest.TestCase):
         app = self.app
         self.show(1, path)
         with app.cond:
-            app.parts, app.weighed = {"a": {}}, {"total": 1, "missing": [], "limits": []}
+            app.parts, app.weighed = {"a": {}}, {"total": 1, "missing": [], "surfaces": [], "limits": []}
             app.checks = {"build": 1, "running": False, "seconds": 0, "error": None,
-                          "overlaps": [], "loose": [], "motion": [], "making": [], "strength": []}
+                          "overlaps": [], "loose": [], "unclosed": [], "motion": [], "making": [], "strength": []}
             entry = {"id": 1, "time": 0, "seconds": 0, "summary": {"parts": 1}, "change": None, "mass": None}
             app.history[1] = {**entry, "path": path.upper() if os.name == "nt" else path}
             (self.folder / "supplies.json").write_text('[{"name": "Glue", "needed": 1, "vendor": "A"}]', "utf-8")
@@ -1790,11 +2027,27 @@ class Units(unittest.TestCase):
             waiting.join(10)
         self.assertEqual((len(answers), given["checks"]["seconds"]), (1, 7))
 
+    def test_no_report_of_an_older_version(self):
+        _, laid_out = self.reporting(str(self.folder / "a.py"))
+        self.app.build["status"] = "error"  # the last save does not build, and the build before it is still shown
+        with laid_out:
+            self.assertRaisesRegex(Exception, "does not build now", self.app.report, str(self.folder / "a.pdf"), {}, "claude")
+
+    def test_names_that_a_script_does_not_see(self):
+        from pool import SECRET
+        hidden = ("GITHUB_TOKEN AWS_SECRET_ACCESS_KEY ANTHROPIC_API_KEY OPENAI_KEYS PGPASSWORD DB_PASS MYSQL_PWD SSHPASS "
+                  "GPG_PASSPHRASE PRIVATEKEY GITHUB_PAT GOOGLE_APPLICATION_CREDENTIALS live_cad_token").split()
+        seen = ("PATH PATHEXT PWD OLDPWD HOME TEMP UV_INDEX_INTERNAL_PASSWORD UV_KEYRING_PROVIDER GIT_CONFIG_COUNT "
+                "GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 KEYBOARD_LAYOUT PYTHONPATH").split()
+        self.assertEqual([name for name in hidden + seen if SECRET.match(name)], hidden)
+
     def test_report_gathers_one_build_and_every_export(self):
         app, path = self.app, str(self.folder / "a.py")
         given, laid_out = self.reporting(path)
+        app.weighed.update(missing=["a"], surfaces=["skin"])
         with laid_out:
             app.report(str(self.folder / "a.pdf"), {}, "claude")
+        self.assertEqual(given["summary_of_model"]["missing_mass"], 2)  # a limit is not known for want of either
         self.assertEqual(([(f["file"], f["what"]) for f in given["files"]], len(given["builds"])),
                          ([("a.step", ""), ("cut", "Stock layout, 3 sheets")], 1))
         self.assertEqual(given["order"]["vendors"][0]["lines"][0]["part"], "Glue")

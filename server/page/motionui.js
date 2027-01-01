@@ -25,7 +25,9 @@ export function halt() { playing?.stop(); leave(); }
 // By the slider, the number, or a hand in the view. The caller keeps the value within the limits.
 export function moveJoint(name, value) {
   halt();
-  app.update({ pose: { ...app.view.pose, [name]: value } });
+  const { [name]: _, ...others } = app.view.pose;
+  // At 0 it is as built, which a pose does not list: a joint put back leaves the pose as it was.
+  app.update({ pose: value ? { ...others, [name]: value } : others });
 }
 // The keyboard starts at the slider of this joint.
 export const focusJoint = name => [...document.querySelectorAll('.joints input[type=range]')].find(s => s.getAttribute('aria-label') === name)?.focus();

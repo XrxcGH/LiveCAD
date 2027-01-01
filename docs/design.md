@@ -31,10 +31,14 @@ Light is the default, whatever the app around it uses, because that is how the r
 | `--accent` | `#1a56c4` | `#5b9bff` | The one primary button, focus, the active tool and tab, icon accents |
 | `--select` | `#e67a00` | `#ff9f33` | The selection in the view, and nothing else |
 | `--row` | `#b3dcf7` | `#2c4a66` | The selected row in the tree and in lists |
+| `--cubelit` | `#ffffff` | `#606a77` | A side of the view cube in full light |
+| `--cubedark` | `#b4c0ce` | `#39424d` | A side of the view cube in full shade |
 
 Green, amber, and red mean passed, warning, and failed, and are never decoration. Text keeps 4.5:1 contrast and controls 3:1, in both themes.
 
 The view behind the model is plain white in light and an even `#2b3138` in dark.
+
+The axes X, Y, and Z are `#d6322c`, `#277e35`, and `#2b50d8` in light, and `#ff7a70`, `#6fd07f`, and `#8fb0ff` in dark. Their letters have an outline in the color of the view, because the cube or the gradient of "Studio" can be behind them.
 
 ## Type and spacing
 

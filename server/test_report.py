@@ -1,4 +1,4 @@
-"""The report: uv run --no-project --with "reportlab==5.2.*" --with pypdf python server/test_report.py"""
+"""The report: uv run --no-project --with "reportlab==5.2.*" --with "pypdf>=7.2" python server/test_report.py"""
 import json
 import os
 import re
@@ -9,6 +9,7 @@ import time
 import unittest
 import zlib
 from pathlib import Path
+from unittest import mock
 
 from pypdf import PdfReader
 from pypdf.generic import ContentStream
@@ -87,7 +88,7 @@ def example(folder):
         "summary_of_model": {"parts": 95, "different": 31, "mass": 5120.2, "size": [200, 120, 90], "missing_mass": 1},
         "checks": {"build": 12, "seconds": 8.1, "error": None,
                    "overlaps": [{"a": "GBX-101", "b": "GBX-102", "count": 1, "volume": 4.2, "depth": 0.3}],
-                   "loose": [["GBX-103 Washer"]],
+                   "loose": [["GBX-103 Washer"]], "unclosed": ["GBX-104 Skin"],
                    "making": [{"name": "GBX-101 Front Plate", "quantity": 2, "process": "Laser cut",
                                "findings": ["A hole is 2.5 mm from the edge."]}], "fits": 14,
                    "strength": [{"name": "GBX-101, motor torque", "ok": True, "safety": 2.4, "needs": 2, "stress": 61.0,
@@ -243,7 +244,8 @@ class Report(unittest.TestCase):
                        "4 min", "1 h 13 min", "10 min", "12,040", "45,120", "1,203,400", "88,000", "3,900", "1,348,560",
                        "81,000", "412,000", "23,000", "7.5 points", "37.5 %", "7.5 %", "1.2 points", "6 %",
                        "0.6 %", "3.2", "120.0", "5,120.2", "8.4", "2026-12-31", "74.4", "56",
-                       "6000 Ball Bearing, 4 of these", "Time (UTC-8)", "2026-12-31 05:00 UTC-8", "5.2", "210.0", "at least 120"]:
+                       "6000 Ball Bearing, 4 of these", "Time (UTC-8)", "2026-12-31 05:00 UTC-8", "5.2", "210.0", "at least 120",
+                       "Not closed solids, so overlaps with them can be missed, as built or in motion: GBX-104 Skin."]:
             self.assertIn(number, flat)
         self.assertEqual(flat.count("Picture missing or damaged"), 2)
         for absent in ["~2", "cost", "Cost", "Requirements not checked: 0"]:
@@ -265,6 +267,8 @@ class Report(unittest.TestCase):
         reader, text = self.make({})
         self.assertIn("Not recorded", text)
         self.assertIn("No checks were recorded.", text)
+        _, text = self.make({"checking": True}, "checking")
+        self.assertIn("The checks were still running when this report was made.", text)
         _, text = self.make({"checks": {"fits": 0}}, "none")
         self.assertIn("No part was studied for strength.", text)
 
@@ -316,6 +320,10 @@ class Report(unittest.TestCase):
             self.assertIn(said, flat)
         self.assertRegex(flat, "Check findings Time worked Tokens( Not recorded){3} 3 ")  # one of fit, and two over
 
+    def test_the_count_of_findings_is_the_one_handed_over(self):
+        _, text = self.make({"checks": {"findings": 2, "over": 0, "loose": [["A"], ["B"], ["C"]]}})
+        self.assertRegex(" ".join(text.split()), "Check findings Time worked Tokens( Not recorded){3} 2 ")
+
     def test_what_to_order(self):
         link = "https://example.com/91290A140"
         line = {"part": "Socket screw", "number": "91290A140", "needed": 120, "pack": 100, "packs": 2, "price": 14.25,
@@ -340,6 +348,29 @@ class Report(unittest.TestCase):
         flat = " ".join(text.split())
         for said in ("Square tube", "2438.4", "Tape roll", "12.5"):
             self.assertIn(said, flat)
+
+    def test_no_word_of_a_head_is_broken(self):
+        import report
+        data, heads = example(self.folder), {}
+        data["make"] = [{"name": "A-10 Plate", "quantity": 1}]
+        data["buy"].append({"name": "Screw", "quantity": 1, "order": {"vendor": "Acme"}})
+        data["order"] = {"vendors": [{"vendor": "Acme", "lines": [{"part": "Screw", "number": "1", "needed": 1}]}]}
+        data["checks"]["motion"] = [{"a": "A", "b": "B", "joint": "J", "from": 1, "to": 2}]
+        source = self.folder / "heads.json"
+        source.write_text(json.dumps(data), "utf-8")
+
+        def table(width, columns, rows, real=report.table):
+            made = real(width, columns, rows)
+            self.assertAlmostEqual(sum(made._colWidths), width)
+            for (head, *_), [cell] in zip(columns, made._cellvalues[0]):
+                heads.setdefault(head, []).append([word for _, words in cell.blPara.lines for word in words])
+            return made
+
+        # the widest font, which is there on every computer
+        with mock.patch.object(report, "TEXT_FONTS", report.TEXT_FONTS[-1:]), mock.patch.object(report, "table", table):
+            self.assertEqual(report.main([str(source), str(self.folder / "heads.pdf")]), 0)
+        self.assertTrue({"Number", "Frequency (Hz)", "Needed", "Joint", "Cache read"} <= heads.keys())
+        self.assertEqual({head: found for head, found in heads.items() if any(words != head.split() for words in found)}, {})
 
     def test_bad_input(self):
         source = self.folder / "bad.json"

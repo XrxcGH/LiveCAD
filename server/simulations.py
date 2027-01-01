@@ -45,8 +45,9 @@ class Simulations:
             need(script or name is None, "only a script can use the loads of a run: leave the name out")
             folder = os.path.dirname(self.shown_path) if script else None
             densities = {ref: self.density(ref, part) for ref, part in self.parts.items()}
-            keep = name and {"name": name, "path": self.shown_path, "mass": self.moved_mass(), "joints": {
-                n: {key: joint[key] for key in ("kind", "point", "direction", "on")} for n, joint in self.joints.items()}}
+            keep = name and {"name": name, "path": self.shown_path, "weights": self.moved_mass(), "joints": {
+                n: {key: joint[key] for key in ("kind", "point", "direction", "on", "limits", "follows")}
+                for n, joint in self.joints.items()}}
             old = None
             if self.simulation and self.simulation["running"]:
                 old, self.solver = self.solver, None
@@ -78,9 +79,9 @@ class Simulations:
                              ok=not error, build=run["build"], detail=error or "")
                     self.touch()
 
-    def keep_loads(self, run, reply, name, path, mass, joints):
+    def keep_loads(self, run, reply, name, path, weights, joints):
         """Write the loads beside the script under this name. A problem is a note: the run itself is good."""
-        entry = {"id": run["id"], "build": run["build"], "seconds": run["seconds"], "mass": mass, "joints": joints,
+        entry = {"id": run["id"], "build": run["build"], "seconds": run["seconds"], "weights": weights, "joints": joints,
                  **{key: reply[key] for key in ("standing", "gravity", "loads")}}
         file = loads_file(path)
         with self.cond:

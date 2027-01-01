@@ -57,7 +57,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   const said = new Set()
   on('fs.exists', (_: unknown, e: any) => ({ value: !missing || !e.path.endsWith(missing) }))
-  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: saved.at, isLink: false } }))
+  on('fs.stat', () => (saved.at ? { value: { kind: 'file', size: 1, mtimeMs: saved.at, isLink: false } } : { deny: 'no such file' }) as any)
   on('process.open', (_: unknown, e: any) => {
     started.push(e)
     if (!isRunning) throw new Error('not found')
@@ -77,7 +77,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
     sent.push({ path, port, token: e.init.headers['X-Token'], body: e.init.body && JSON.parse(e.init.body) })
     const own = port === 5 ? state : { ...state, model: { path: '/work/arm.py', name: 'arm.py', files: ['/work/arm.py', '/work/sizes.py'] } }
     const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'report' ? report : path === 'export' ? sent.at(-1)!.body?.sheets ? LAID : exported : own)
-    if (path === refused) return { value: { status: 400, ok: false, headers: {}, text: '{"error":"no such part: asm/bolt"}' } }
+    if (path === refused || sent.at(-1)!.body?.path === refused) return { value: { status: 400, ok: false, headers: {}, text: '{"error":"no such part: asm/bolt"}' } }
     return { value: { status: 200, ok: true, headers: {}, text } }
   })
   await $.session.start({ cwd, surface: 'desktop', isInteractive: true })
@@ -105,6 +105,15 @@ test('a build result names copies once and a single part as one', async ($, on) 
   const answer = String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)
   expect(answer).toContain('added asm/nut (3 of these), asm/pin; changed asm/base~2')
   expect(answer).toContain('1 part, ')
+})
+
+test('several made parts at once are told, and copies and bought parts are not', async ($, on) => {
+  const change = { volume: 1, added: ['a/TST-101 Plate', 'a/TST-102 Cover', 'a/TST-102 Cover~2', 'a/Screw'], removed: [], changed: [] }
+  await begin($, on, { state: { ...OK, build: { ...OK.build, change } } })
+  const told = async () => String((await $.tool.call({ tool: 'mcp__live-cad__inspect' } as any)).result)
+  expect(await told()).toContain('2 different made parts appeared at once')
+  change.added = change.added.slice(1)
+  expect(await told()).not.toContain('appeared at once')
 })
 
 test('open resolves a relative path and reports a failed build as failed', async ($, on) => {
@@ -187,6 +196,17 @@ test('a session that is opened again offers its last model and runs nothing by i
   expect(started.length).toBe(1)
   expect(kept).toMatchObject([{ value: { value: '/work/bracket.py' }, lasts: 'transcript' }])
   await ui.unmount()
+})
+
+test('a file that the server refuses takes neither the button nor the next question', async ($, on) => {
+  const kept: any[] = []
+  on('state.set', { plugin: 'live-cad', key: 'last' } as const, (_: unknown, e: any, next: any) => (kept.push(e.value.value), next(e)))
+  const sent = await begin($, on, { state: OK, refused: '/work/notes.txt' })
+  await show($, 'bracket.py')
+  expect(JSON.stringify(await show($, 'notes.txt'))).toContain('no such part')
+  expect(kept).toEqual(['/work/bracket.py'])
+  await $.tool.call({ tool: 'mcp__live-cad__inspect' })
+  expect(sent.at(-1)!.port).toBe(5)
 })
 
 test('view sends only what was asked, and reset clears the rest', async ($, on) => {
@@ -274,6 +294,15 @@ test('a shell command that only reads a file says nothing of a build that ends m
   expect(sent.filter(one => one.path === 'state?wait=20')).toHaveLength(0)
 })
 
+test('a shell command that takes a file away says nothing of the build before it', async ($, on) => {
+  const saved = { at: 1 }
+  const sent = await begin($, on, { state: OK, saved, ran: () => { saved.at = 0 } })
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+  const answer = await $.tool.call({ tool: 'Bash', command: 'mv bracket.py frame.py' } as any)
+  expect([answer.result, answer.context]).toEqual(['ran', undefined])
+  expect(sent.filter(one => one.path === 'state?wait=20')).toHaveLength(0)
+})
+
 test('a shell command that ends the server does not start it again', async ($, on) => {
   const [started, saved]: [any[], { at: number }] = [[], { at: 1 }]
   let stop = () => {}
@@ -345,6 +374,56 @@ test('a finding comes in full once, then as a number, and all lists it again', a
   expect(second).toContain('1 listed before is gone.')
   expect(second).not.toContain('asm/lid')
   expect(await check({ all: true })).toContain('- asm/base and asm/lid')
+  // One part in two lists: each is news by itself.
+  state.checks = { ...checks, overlaps: [], unclosed: ['asm/skin'] } as any
+  await check()
+  state.checks = { ...checks, overlaps: [], unclosed: ['asm/skin'], loose: [['asm/skin']] } as any
+  expect(await check()).toContain('Loose: these touch nothing else (1):\n- asm/skin\n')
+  state.checks = { ...checks, overlaps: [], unclosed: ['asm/skin'] } as any
+  expect(await check()).toContain('1 listed before is gone.')
+})
+
+test('what to do about a screw without its thread is said once, and only with new ones', async ($, on) => {
+  const hint = 'If this is a screw in its thread, name the thread.'
+  const cut = (b: string) => ({ a: 'asm/base', b, pairs: [], count: 1, volume: 4, depth: 0.4, center: [0, 0, 0], kind: 'overlap', hint })
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [cut('asm/post'), cut('asm/lid')], loose: [], motion: [], making: [], strength: [] }
+  const state = { ...OK, checks }
+  await begin($, on, { state })
+  const check = async () => String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1' } as any)).result)
+  expect((await check()).split(hint).length).toBe(2)
+  expect(await check()).not.toContain(hint)
+  state.checks = { ...checks, overlaps: [cut('asm/pin')] }
+  const third = await check()
+  expect(third).toContain(hint)
+  expect(third).toContain('2 listed before are gone.')
+})
+
+test('one finding for parts with other names names them all, and equal copies one', async ($, on) => {
+  const cut = { a: 'asm/TST-101 Bracket', b: 'asm/Plate', count: 60, volume: 4, depth: 1, center: [0, 0, 0], kind: 'overlap',
+    pairs: [1, 2, 3, 4, 5].map(n => [`asm/TST-10${n} Bracket`, `asm/Plate~${n}`]) }
+  const refs = ['asm/TST-101 Bracket', 'asm/TST-102 Bracket', 'asm/TST-102 Bracket~2']
+  const copies = ['a/Pin', 'b/Pin~2']
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [cut], loose: [], motion: [],
+    making: [{ refs, process: 'laser', name: 'Laser cut', findings: [{ rule: 'r', text: 'Too thick.', faces: [] }] }],
+    strength: [refs, copies].map(refs => ({ refs, ok: false, safety: null, needs: 2, notes: [] })) }
+  await begin($, on, { state: { ...OK, checks } })
+  const answer = String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1' } as any)).result)
+  expect(answer).toContain('asm/TST-101 Bracket, asm/TST-102 Bracket, asm/TST-103 Bracket, and 2 more and asm/Plate (60 places): ')
+  expect(answer).toContain('Laser cut: Too thick. On: asm/TST-101 Bracket, asm/TST-102 Bracket (3 places)')
+  expect(answer).toContain('- asm/TST-101 Bracket, asm/TST-102 Bracket (3 places): FAILS')
+  expect(answer).toContain('- a/Pin (2 of these): FAILS')
+})
+
+test('checks that are not of the shown build are not told as its result', async ($, on) => {
+  const checks = { build: null as number | null, seconds: 8, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [] }
+  const state = { ...OK, checks }
+  await begin($, on, { state })
+  for (const build of [null, 0]) {
+    checks.build = build
+    const answer = String((await $.tool.call({ tool: 'mcp__live-cad__check' })).result)
+    expect(answer).toContain('have not started or finished yet. Call `check` again.')
+    expect(answer).not.toContain('checked in 8 s')
+  }
 })
 
 test('a build, a check, and a look name the mass limits', async ($, on) => {
@@ -354,7 +433,12 @@ test('a build, a check, and a look name the mass limits', async ($, on) => {
     { ref: 'Arm', mass: 1000, max: 2000, missing: 2 },
     { ref: 'Clip', mass: 1.5, max: 2.4, missing: 0 },
     { ref: 'Plate', mass: 5000.004, max: 5000, missing: 0 },
+    { ref: 'Mast', mass: 12345.2, max: 12345, missing: 0 },
+    { ref: 'Boom', mass: 12345.6, max: 8600, missing: 0 },
     ...Array.from({ length: 24 }, (_, n) => ({ ref: `Link~${n + 2}`, mass: 2, max: 1, missing: 0 })),
+    { ref: 'Base', mass: 12345, max: 12345, missing: 0 },
+    { ref: `${'k'.repeat(290)}/Rod`, mass: 1200, max: 5000, missing: 0 },
+    { ref: `${'u'.repeat(400)}/Rod`, mass: 1300, max: 5000, missing: 1 },
   ]
   const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [] }
   await begin($, on, { state: { ...OK, checks, mass: { ...OK.mass, limits, surfaces: ['Arm/Skin'] } } })
@@ -362,8 +446,11 @@ test('a build, a check, and a look name the mass limits', async ($, on) => {
   const built = String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)
   expect(built).toContain(over)
   expect(built).toContain('Plate, 5.000004 of 5 kg, 0.000004 too much\n')  // never as if it were kept
-  expect(built).toContain('Link~19, 2 of 1 g, 1 too much\nand 6 more over their mass limits\n')
-  expect(built).toContain('Mass limits kept: Climber 4.8 of 5 kg, Clip 1.5 of 2.4 g\n')
+  expect(built).toContain('Mast, 12.3452 of 12.345 kg, 0.0002 too much\n')
+  expect(built).toContain('Boom, 12.346 of 8.6 kg, 3.746 too much\n')  // what is read adds up
+  expect(built).toContain('Link~17, 2 of 1 g, 1 too much\nand 8 more over their mass limits\n')
+  expect(built).toContain(`Mass limits kept: Climber 4.8 of 5 kg, Clip 1.5 of 2.4 g, Base 12.345 of 12.345 kg, ${'k'.repeat(290)}/Rod 1.2 of 5 kg\n`)
+  expect(built).toContain(`, ${'u'.repeat(300)}… 1.3 of 5 kg without 1 part that has no mass\n`)
   expect(built).toContain('not in the mass: Arm/Skin')
   expect(built).toContain('Mass limits not known to be kept: Arm 1 of 2 kg without 2 parts that have no mass')
   const checked = String((await $.tool.call({ tool: 'mcp__live-cad__check' })).result)
@@ -375,10 +462,11 @@ test('a build, a check, and a look name the mass limits', async ($, on) => {
 
 test('a strength study tells buckling and the lowest frequency', async ($, on) => {
   const one = { refs: ['asm/post'], ok: false, safety: 10.8, needs: 2, stress: 25, where: [0, 0, 0], deflection: 0.1, limit: null, buckling: 1.4, frequency: 202.7, above: 250, notes: [] }
-  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [one] }
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [one], unclosed: ['asm/skin'] }
   await begin($, on, { state: { ...OK, checks } })
   const answer = String((await $.tool.call({ tool: 'mcp__live-cad__check', agentId: 'a1' } as any)).result)
   expect(answer).toContain('bends 0.1 mm, buckles at 1.4 times the loads of 2 needed, 202.7 Hz of 250 needed')
+  expect(answer).toContain('Overlaps with these can be missed, as built or in motion (1):\n- asm/skin, not a closed solid')
 })
 
 test('simulate runs the code and says what each joint did, or why it stopped', async ($, on) => {
@@ -604,6 +692,24 @@ test('a request whose model did not open is kept for the next try', async ($, on
   await start($)
   await show($, 'braket.py')
   await stop($)
+  await say($, 'It is called bracket.py')
+  await start($)
+  await show($, 'bracket.py')
+  await stop($)
+  expect(written(sent)[0]!.requests).toEqual(['A bracket for a shelf', 'It is called bracket.py'])
+})
+
+test('a refused file does not take the request after a shell command', async ($, on) => {
+  recording(on)
+  const state = { ...OK, model: OK.model as any, build: { ...OK.build, id: 1 } }
+  const sent = await begin($, on, { state, refused: '/work/notes.txt' })
+  await say($, 'A bracket for a shelf')
+  await start($)
+  state.model = null // as the server of a refused file has it
+  await show($, 'notes.txt')
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  await stop($)
+  state.model = OK.model
   await say($, 'It is called bracket.py')
   await start($)
   await show($, 'bracket.py')

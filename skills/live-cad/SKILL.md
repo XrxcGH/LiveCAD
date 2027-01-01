@@ -24,7 +24,7 @@ Each model file has its own window and its own history. So give every new design
 3. **Look up the rest** at the same time as you ask. See Requirements.
 4. **Lay it out.** Put each sub-assembly in as a simple block of the right size in the right place, and check reach, clearance, and mass while a change is still cheap. Give each sub-assembly its share of the total that the requirements allow, less a reserve of 10 percent, as `assembly.max_mass` in kg, set last, as a cut drops it: every build then says which one is over. Weigh the fasteners too.
 5. **Write the interfaces down** in one module, `layout.py`, before you draw a part: for every place where two sub-assemblies or two parts of different files meet, the plane, the origin, the bolt pattern, the bore, and the gap, each as a named constant or a `Plane`. Both sides import it, so they cannot disagree.
-6. **Build one sub-assembly at a time**, each in its own file that the main script imports. The person watches every part arrive. With the interfaces fixed, agents can build large ones side by side, one file each: give each agent its rows of `layout.py` and `requirements.md`.
+6. **Build one sub-assembly at a time**, each in its own file that the main script imports. Inside it, one part at a time: see Work in small steps. With the interfaces fixed, agents can build large ones side by side, one file each: give each agent its rows of `layout.py` and `requirements.md`.
 
 With several models open, name the one you mean with `model`.
 
@@ -35,7 +35,13 @@ With several models open, name the one you mean with `model`.
 3. Each `Edit` or `Write` of such a file, or shell command that names and saves it, answers with its build: error and line, or size, volume, and what changed. Read it first. No build in the answer: call `inspect`.
 4. Compare the numbers with what you meant. A volume that did not change means the feature did not happen.
 
-Save after each part, or after each feature of a complex one, so that the person sees each step. Small parts that belong together, such as spacers and screws, come in one save. Tell them what you are doing with a short `say` in `view`, at each new part and each finding.
+The person opened this window to watch each part being made, not to see finished pieces appear. So:
+
+- **One made part, one save.** Never write a whole sub-assembly, or several files, and then save. Write the first part and save it before you think about the second, also in a design you already have in your head.
+- **A part with more than a few features comes in several saves:** the blank, then its bores and pockets, then holes, ribs, and broken edges. Show a change as a change: edit the part that is there.
+- Equal copies come with their part. Bought parts come with the part that holds them: a bearing with its housing, screws with their plate.
+- Before each one, say in `view` what comes now: "Front plate: bearing bores next."
+- The window must not stand still: while you look something up or work out sizes, put in the blocks of the layout.
 
 ## Names and numbers
 
@@ -168,7 +174,7 @@ goal("Shoulder", 90, at=0.2); goal("Shoulder", 0, at=2)
 
 - Take torque and speed from the data sheet of the part, never from memory. Friction and efficiency are rarely known: ask, or try the best and the worst case and say so.
 - A motor that needs over half of its stall torque for longer than a moment gets hot. Change the ratio or the motor, and simulate again.
-- For the `strength` study of a part on either side of a joint, give the run a `name` first, then take its loads in the script with `from_run("Lift", "Shoulder", {"Elbow": faces})`: the joint that holds the part, and the joints that it carries. The check says when the run is out of date. By hand: the `force` and `moment` in the answer act on the part that the joint moves, in the axes of the model as built, which turn with that part, the moment about the joint's point. The part that holds the joint gets the opposite, turned by the joint's value at that time (print `joints["Shoulder"].value` in `control`; on a slide, the point has also moved along by it), less what the teeth or the belt take of the moment about the axis of a joint with `follows`. Both include the speed at which things start and stop. What gear teeth or a belt push is not in the loads, also not in those of `from_run`: add it yourself, torque divided by the pitch radius, times 1.06 for teeth of 20°.
+- For the `strength` study of a part on either side of a joint, give the run a `name` first, then take its loads in the script with `from_run("Lift", "Shoulder", {"Elbow": faces})`: the joint that holds it, and those that it carries. The check says when the run is out of date. By hand: the `force` and `moment` in the answer act on the part that the joint moves, in the axes of the model as built, which turn with it, the moment about the joint's point. Both include starts and stops. The part that holds the joint gets the opposite, turned by the joint's value at that time (print `joints["Shoulder"].value` in `control`; on a slide, the point has also moved by it). About the axis, or along a slide, teeth and belts pass it by: with `follows`, take `drive` off; for the joint it follows, count only the motor's `torque`, friction, and a stop. Add what teeth or a belt push, also with `from_run`: torque divided by the pitch radius, times 1.06 for teeth of 20°.
 - Loose things (`free`), a `floor`, and `touching()` cost time: use them only for what you ask. One of these runs takes the most time the first time.
 - The person sees each run play. `film` with `motion: "simulation"` ends the video with it.
 
@@ -201,7 +207,7 @@ Say plainly in `result` what falls short. Read its answer: it names what was mis
 
 - `inspect` with `materials: "alu"` lists names and densities. Its mass leaves out parts without a material, so say so when you give a mass.
 - A material brings its real color. Set another color only when the person asks for one, or for a finish such as anodizing: `bd_materials.factory("alu_g6061_t6")(finish=anodize("#1c1e21"))`, with `from bd_materials.finishes import anodize`.
-- Set materials in a script you wrote. Use `look` for a STEP file, a face, or a density of your own, such as a print with infill.
+- Set materials in a script you wrote. Use `look` for a STEP file, a face, or a density of your own, such as a print with infill. A strength study counts that density, and still the stiffness and strength of the solid material.
 - What the person sets in the window wins over the script. Do not overwrite it unless they ask.
 
 ## Listen to the window

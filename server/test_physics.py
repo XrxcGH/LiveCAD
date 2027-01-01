@@ -222,6 +222,16 @@ def control(t, joints): return {"Lift": 1}"""
         kept = os.listdir(os.path.join(os.path.dirname(path), "mesh"))
         self.assertEqual(sum(n.endswith(".coacd2.npz") for n in kept), 1, kept)
 
+    def test_a_mesh_with_a_gap_is_named(self):
+        tray = part(b.Box(120, 120, 40) - b.Pos(0, 0, 10) * b.Box(100, 100, 40), "Tray")
+        path = self.model(tray, box("Box", (30, 30, 30), (0, 0, 40)))
+        with np.load(path) as file:
+            arrays = {key: file[key][1:] if key.startswith("f_") else file[key] for key in file.files}
+        with open(path, "wb") as file:
+            np.savez(file, **arrays)
+        self.assertEqual(self.ask(path, 'free("M/Box")')["error"],
+                         "The surface of M/Tray has a gap, so what touches it cannot be simulated. Make it a closed solid.")
+
     def test_a_gripper_lifts_a_box(self):
         def pad(name, x, way):
             return slide(box(name, (10, 40, 40), (x, 0, 20)), b.Axis((x, 0, 20), (way, 0, 0)), name, limits=(0, 20))
@@ -504,6 +514,53 @@ def control(t, joints):
         self.close(elbow["moment"][1], 0.075 * down, 0.02)
         self.close(elbow["drive"], elbow["moment"][1], 0.02)
         self.close(shoulder["moment"][1] - shoulder["drive"], -0.2 * down - 0.1 * self.UPPER * G, 0.02)
+
+    def test_the_two_sides_of_a_belt_have_their_own_instants(self):
+        pinion = hinge(box("Pinion", (30, 20, 30), (0, 30, 0)), b.Axis((0, 0, 0), (0, 1, 0)), "Motor")
+        arm = hinge(box("Arm", (400, 40, 40), (260, 0, 0)), b.Axis((60, 0, 0), (0, 1, 0)), "Arm", follows=("Motor", -0.25))
+        # The brake of the motor lets it all sink only slowly. First the arm is pushed down, which the belt takes to the
+        # motor. Later both are pushed a little where only their bearings hold them.
+        code = ('friction("Motor", 30)\npush("M/Arm", (0, 0, -50), start=0.2, end=0.5)\n'
+                'push("M/Arm", (0, 10, 0), start=0.7)\npush("M/Pinion", (0, 0, -20), start=0.7)')
+        found = self.loads(self.model(pinion, arm), code)["loads"]
+        down, weight = 400 * 40 * 40 * PLA * G + 50, 30 * 20 * 30 * PLA * G
+        # The arm is bent the most by the first push, though the belt and not its bearing holds it then. By hand nothing
+        # moves, and the push starts with a small blow.
+        bent = found["Arm"]["moment"]
+        self.assertTrue(0.2 < bent["t"] < 0.5, bent["t"])
+        self.close(bent["joints"]["Arm"]["moment"][1], -0.2 * down, 0.03)
+        self.close(bent["joints"]["Arm"]["drive"], -0.2 * down, 0.03)
+        self.assertGreater(found["Arm"]["frame"]["moment"]["t"], 0.69)  # when its bearing holds the most
+        # the plate feels the brake during that push, in which hardly anything goes into the pinion as a whole
+        plate = found["Motor"]["frame"]["moment"]
+        self.assertTrue(0.2 < plate["t"] < 0.5, plate["t"])
+        motor = plate["joints"]["Motor"]
+        np.testing.assert_allclose(np.subtract(motor["moment"], (0, motor["drive"], 0)), (0.03 * weight, 0.05 * down, 0), atol=0.03 * 0.05 * down)
+        self.assertLess(abs(motor["moment"][1]), 0.001 * down)
+        whole = found["Motor"]["moment"]
+        self.assertGreater(whole["t"], 0.69)
+        self.close(np.linalg.norm(whole["joints"]["Motor"]["moment"]), 0.03 * (weight + 20))
+        self.assertEqual(set(found["Motor"]["frame"]), {"moment"})  # the forces are the same on both sides
+
+    def test_a_lift_with_its_weight_on_the_line_is_looked_at_when_it_starts(self):
+        table = hinge(box("Table", (40, 40, 10), (0, 0, 60)), b.Axis((0, 0, 60), (0, 0, 1)), "Table")
+        lift = slide(b.Compound(label="Cab", children=[box("Weight", (100, 100, 100)), table]), b.Axis((0, 0, 0), (0, 0, 1)), "Lift")
+        code = (f'load("M/Cab/Weight", {10 - (100**3 + 40 * 40 * 10) * PLA})\nmotor("Lift", torque=5.31, speed=60000, radius=10, efficiency=1)\n'
+                'goal("Lift", 200, at=0.2)\nmotor("Table", torque=0.05, speed=6000, efficiency=1)\ngoal("Table", 90, at=0.8)')
+        then = self.loads(self.model(lift), code)["loads"]["Lift"]["moment"]
+        self.assertTrue(0.19 < then["t"] < 0.79, then["t"])  # and not when the small table on it starts to turn
+        # 10 kg stand with 98 N, and the motor starts them with all that it has
+        np.testing.assert_allclose(then["joints"]["Lift"]["force"], (0, 0, 531), atol=5)
+
+    def test_an_instant_does_not_depend_on_where_an_axis_is_given(self):
+        code = (f'load("M/Weight", {10 - 100**3 * PLA})\nmotor("X", torque=5.22, speed=60000, radius=10, efficiency=1)\n'
+                'goal("X", 200, at=0.2)')
+        for x in (500, 0):  # at the weight, and where its steady weight turns on the joint's point all the time
+            carriage = slide(box("Weight", (100, 100, 100), (500, 0, 0)), b.Axis((x, 0, 0), (1, 0, 0)), "X")
+            then = self.loads(self.model(carriage), code)["loads"]["X"]["moment"]
+            self.assertGreater(then["t"], 0.19, x)
+            # 10 kg are held up with 98 N, and the motor starts them with all that it has
+            np.testing.assert_allclose(np.abs(then["joints"]["X"]["force"]), (522, 0, 98), atol=5, err_msg=str(x))
 
     def test_loads_of_an_arm_that_swings_are_in_balance(self):
         path, code = self.folded()

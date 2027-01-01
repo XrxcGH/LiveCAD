@@ -23,8 +23,8 @@ def then(value, force, moment, drive=0):
     return {"value": value, "force": force, "moment": moment, "drive": drive}
 
 
-def instant(raw, joints, pull=(0, 0, -1)):
-    return {"t": 1, "raw": raw, "center": [80, 0, 100], "pull": pull, "turning": [0, 2, 0], "speeding": [0, -30, 0], "joints": joints}
+def instant(raw, joints, pull=(0, 0, -1), size=1):
+    return {"t": 1, "raw": raw, "size": size, "center": [80, 0, 100], "pull": pull, "turning": [0, 2, 0], "speeding": [0, -30, 0], "joints": joints}
 
 
 # A base carries an arm on its shoulder and a drum. The arm carries a forearm on its elbow and a carriage that reaches.
@@ -34,9 +34,9 @@ SWING = {"Shoulder": then(20, [0, 0, 50], [0, -6, 0]), "Drum": then(0, [0, 0, 7]
          "Elbow": then(90, [10, 0, 30], [0, 4, 2]), "Reach": then(50, [1, 2, 3], [0, 0.3, 0])}
 STOP = {"Shoulder": then(0, [0, 0, 60], [0, -5, 0]), "Drum": then(0, [0, 0, 8], [0, 9, 0]),
         "Elbow": then(0, [0, 0, 40], [0, 0, 0]), "Reach": then(0, [0, 0, 4], [0, 0, 0])}
-LOADS = {"Shoulder": {"moment": instant(1.2, SWING, (0.5, 0, -1.5)), "force": instant(3, STOP, (0, 0, -2))},
-         "Drum": {"moment": instant(1, STOP), "force": instant(1, STOP)}}
-RUN = {"id": "one", "build": 3, "seconds": 3, "standing": False, "gravity": [0, 0, -1], "mass": {}, "joints": JOINTS, "loads": LOADS}
+LOADS = {"Shoulder": {"moment": instant(1.2, SWING, (0.5, 0, -1.5), 6), "force": instant(3, STOP, (0, 0, -2), 60)},
+         "Drum": {"moment": instant(1, STOP, size=9), "force": instant(1, STOP, size=8)}}
+RUN = {"id": "one", "build": 3, "seconds": 3, "standing": False, "gravity": [0, 0, -1], "weights": {}, "joints": JOINTS, "loads": LOADS}
 PIN, RAIL, EAR = "pin faces", "rail faces", "ear faces"
 
 
@@ -142,6 +142,30 @@ class Loads(unittest.TestCase):
         np.testing.assert_allclose(self.sum_of(from_run("Lift", None, {"Shoulder": EAR}), EAR, (0, 0, 100))[1], (0, 6000, 0), atol=1e-6)
         self.assertEqual([list(load) for load in from_run("Lift", None, {})], [["acceleration", "from"]])
 
+    def test_the_instant_for_a_part_on_the_frame_is_without_the_teeth(self):
+        # A plate holds a motor on the drum, and the shoulder. Most goes through the drum when it stops, but 29.5 N m of the
+        # teeth hide what the motor turns on the plate with when it starts: 13.4 + 29.5 = 42.9 N m.
+        start = {**SWING, "Drum": then(0, [0, 0, 7], [0, 13.4, 0], -29.5), "Shoulder": then(0, [0, 0, 50], [0, -20, 0])}
+        stop = {**SWING, "Drum": then(0, [0, 0, 7], [0, 15, 0]), "Shoulder": then(0, [0, 0, 50], [0, -30, 0])}
+        drum = {"moment": instant(1, stop, size=15), "force": instant(1, stop, size=7), "frame": {"moment": instant(1.3, start, size=42.9)}}
+        self.keep(Lift={**RUN, "loads": {"Drum": drum, "Shoulder": {"moment": instant(1, stop, size=30), "force": instant(1, stop, size=50)}}})
+        loads = from_run("Lift", None, {"Shoulder": EAR, "Drum": PIN})  # the 42.9 N m are more than the 30 of the shoulder
+        np.testing.assert_allclose(self.sum_of(loads, PIN, (0, 50, 0))[1], (0, -42900, 0), atol=1e-6)
+        np.testing.assert_allclose(self.sum_of(loads, EAR, (0, 0, 100))[1], (0, 20000, 0), atol=1e-6)
+        self.assertEqual(loads[0]["from"]["raw"], 1.3)
+        # what the drum moves is held with the teeth at work on it
+        self.assertEqual(from_run("Lift", "Drum", {})[0]["from"]["raw"], 1)
+
+    def test_without_a_moment_the_largest_force_counts(self):
+        # two lifts with the weight right on the line: one that stands with something small turning on it, and one that starts
+        joints = {name: joint("slide", [x, 0, 0], [0, 0, 1]) for name, x in (("Stands", 0), ("Starts", 300))}
+        both = {"Stands": then(0, [0, 0, 98], [0, 0, 0]), "Starts": then(5, [0, 0, 531], [0, 0, 0])}
+        rest = {"Stands": then(0, [0, 0, 98], [0, 0, 0.05]), "Starts": then(0, [0, 0, 98], [0, 0, 0])}
+        self.keep(Lift={**RUN, "joints": joints, "loads": {name: {"moment": instant(1, one, size=turn), "force": instant(1, one, size=push)}
+                                                          for name, one, turn, push in (("Stands", rest, 0.05, 98), ("Starts", both, 0, 531))}})
+        loads = from_run("Lift", None, {"Stands": PIN, "Starts": RAIL})
+        np.testing.assert_allclose(self.sum_of(loads, RAIL, (300, 0, 0))[0], (0, 0, -531), atol=1e-6)
+
     def test_a_part_that_carries_no_joint(self):
         [load] = from_run("Lift", "Shoulder", {})
         self.assertEqual(load["acceleration"], (0.5, 0, -1.5))
@@ -162,7 +186,8 @@ class Loads(unittest.TestCase):
                 (("Drop", None, {"Drum": PIN}), r"'Drop' used stand\(\)")):
             self.assertRaisesRegex(ValueError, said, from_run, *arguments)
         from_run("Drop", "Shoulder", {"Elbow": PIN})  # what a joint moves is not on the frame
-        for bad in ({}, [], {k: v for k, v in RUN.items() if k != "loads"}):
+        before = {"Shoulder": {"moment": {k: v for k, v in LOADS["Shoulder"]["moment"].items() if k != "size"}}}  # a run without what is compared
+        for bad in ({}, [], {k: v for k, v in RUN.items() if k != "loads"}, {**RUN, "loads": before}):
             self.keep(Lift=bad)
             self.assertRaisesRegex(ValueError, "'Lift' in machine.loads.json is damaged", from_run, "Lift", "Shoulder", {})
         self.file.write_text(json.dumps({"Lift": RUN}), "utf-8-sig")  # as some editors save it
