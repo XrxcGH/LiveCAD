@@ -19,6 +19,7 @@ const TALL = Math.tan(FOV * Math.PI / 360);
 const WIDE = 0.86, HIGH = 0.73;
 const ORBIT_SPEED = 6; // degrees a second
 const LEG = 2; // seconds from one pose to the next
+const SOFT = 0.25; // seconds: how softly the floor and its shadow follow what comes and goes
 const NEAREST = 0.4; // how close the camera goes to new parts, as a share of its distance from the whole model
 export const AHEAD = 2; // seconds the camera sees a build coming
 
@@ -399,6 +400,9 @@ export async function drawFrame(studio, replay, t, options, size, current, ctx) 
   await replay.prepare(t);
   const view = viewAt(replay.timeline, t, options, size, current, replay.boxes);
   studio.viewer.cam = view.camera;
+  // Only from one frame to the next: a preview that jumps in time shows that time as it is.
+  studio.viewer.ease = t > studio.at && t - studio.at < 0.5 ? 1 - Math.exp((studio.at - t) / SOFT) : 1;
+  studio.at = t;
   replay.draw(t, view);
   ctx.drawImage(studio.viewer.frameAt(...size), 0, 0, ...size);
   const dark = options.background === 'dark';

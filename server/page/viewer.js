@@ -54,7 +54,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
 
   const v = {
     cam: { position: [300, -300, 300], target: [0, 0, 0], up: [0, 0, 1], height: 150, projection: 'orthographic' },
-    model: null, diff: null, view: null, studio: false, hover: null, size: [1, 1], frameMs: 0, triangles: 0, helpers,
+    model: null, diff: null, view: null, studio: false, ease: 1, hover: null, size: [1, 1], frameMs: 0, triangles: 0, helpers,
     // app.js answers with a part's color, opacity and face colors.
     lookOf: () => ({ color: '#b9c0ca', opacity: 1, faces: new Map() }),
   };
@@ -118,8 +118,12 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
   function shade() {
     if (grounded || !v.studio || !v.model?.parts.length) return;
     const box = new THREE.Box3();
-    for (const part of v.model.parts) if (part.visible) box.union(part.worldBox);
-    if (!box.isEmpty()) ground.update(box);
+    // A part that glides in or out does not drag the floor with it: it counts where it comes to rest.
+    for (const part of v.model.parts) {
+      const glide = part.visible && v.effects?.get(part.ref)?.offset;
+      if (part.visible) box.union(glide ? part.worldBox.clone().translate(glide.clone().negate()) : part.worldBox);
+    }
+    if (!box.isEmpty()) ground.update(box, v.ease);
     grounded = true;
   }
   function quick() {
