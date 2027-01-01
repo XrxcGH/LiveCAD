@@ -17,6 +17,7 @@ import threading
 import time
 import unittest
 import zipfile
+from collections import deque
 from pathlib import Path
 from unittest import mock
 
@@ -1017,6 +1018,11 @@ result = Box(1, 1, 1)
         self.assertEqual(self.server.headers["Content-Disposition"], 'attachment; filename="pin.step"')
         self.assertEqual(list(self.folder.glob(".*")), [])  # no temporary files left
 
+        status, answer = export(self.folder / "all.pdf")  # a sheet for the assembly, then one for each part
+        self.assertEqual((status, answer["titles"]), (200, ["out", "pin", "plate"]), answer)
+        status, data = self.server.request("/api/export?format=pdf")
+        self.assertEqual((status, data[:5]), (200, b"%PDF-"), data)
+
         # a material set in the window colors the file too
         self.assertEqual(self.look(["pin"], material="brass")[0], 200)
         data = self.server.request("/api/export?format=step&ref=pin")[1].decode()
@@ -1563,9 +1569,10 @@ class Units(unittest.TestCase):
             listed, other = (app.exporting([(str(self.folder / f"a.{kind}"), kind, [])], False) for kind in ("csv", "step"))
         self.assertEqual((listed["supplies"][0][1], other["supplies"]), (1, []))
 
-    def test_report_gathers_one_build_and_every_export(self):
+    def reporting(self, path):
+        """As far as a report needs a build, with the layout of the PDF left out: (given to the layout, stand-ins)."""
         import binder
-        app, path = self.app, str(self.folder / "a.py")
+        app = self.app
         self.show(1, path)
         with app.cond:
             app.parts, app.weighed = {"a": {}}, {"total": 1, "missing": [], "limits": []}
@@ -1583,16 +1590,55 @@ class Units(unittest.TestCase):
             given.update(json.loads(Path(command[-2]).read_text("utf-8")))
             return mock.Mock(communicate=lambda timeout=None: ('{"pages": 1}', ""))
 
-        with mock.patch.object(app, "parts_list", return_value=([], [], [], [])), mock.patch.object(app, "materials"), \
-                mock.patch.object(app, "sheets", return_value=[]), \
-                mock.patch.object(binder, "built_text", return_value=("", "")):
-            with mock.patch.object(binder.subprocess, "Popen", process):
-                app.report(str(self.folder / "a.pdf"), {}, "claude")
-            self.assertEqual(([(f["file"], f["what"]) for f in given["files"]], len(given["builds"])),
-                             ([("a.step", ""), ("cut", "Stock layout, 3 sheets")], 1))
-            self.assertEqual(given["order"]["vendors"][0]["lines"][0]["part"], "Glue")
-            with mock.patch.object(app, "pictured", side_effect=lambda *a: self.show(2, path) or []):
-                self.assertRaisesRegex(Exception, "model changed", app.report, str(self.folder / "b.pdf"), {}, "claude")
+        stand_ins = [mock.patch.object(app, "parts_list", return_value=([], [], [], [])),
+                     mock.patch.object(app, "materials"), mock.patch.object(app, "sheets", return_value=[]),
+                     mock.patch.object(binder, "built_text", return_value=("", ""))]
+        for stand_in in stand_ins:
+            stand_in.start()
+            self.addCleanup(stand_in.stop)
+        return given, mock.patch.object(binder.subprocess, "Popen", process)
+
+    def test_report_waits_for_the_film(self):
+        import binder
+        app = self.app
+        given, laid_out = self.reporting(str(self.folder / "a.py"))
+        app.pages.append(deque())  # a page that is asked to draw
+
+        def report():
+            return app.report(str(self.folder / "a.pdf"), {}, "claude")
+
+        def filmed(name, error=None):
+            film = app.start_film(str(self.folder / name), {}, False, "claude")
+            answers = []
+            waiting = threading.Thread(target=lambda: answers.append(report()), daemon=True)
+            waiting.start()
+            waiting.join(0.5)
+            self.assertEqual(answers, [])
+            app.end_film(film, error)
+            waiting.join(10)
+            return answers[0]["film"]
+
+        with laid_out, mock.patch.object(app, "pictured", return_value=[]):
+            self.assertEqual(filmed("done.mp4"), None)
+            self.assertIn(("done.mp4", "Video of the design"), [(f["file"], f["what"]) for f in given["files"]])
+            self.assertEqual(filmed("failed.mp4", "the page was closed"), "the page was closed")
+            app.start_film(str(self.folder / "slow.mp4"), {}, False, "claude")
+            with mock.patch.object(binder, "FILM_WAIT", 0.1):
+                self.assertEqual(report()["film"], "still running")
+            self.assertNotIn("slow.mp4", [f["file"] for f in given["files"]])
+            app.end_film(app.film["id"], "the graphics context was lost")  # before the report is asked
+            self.assertEqual(report()["film"], "the graphics context was lost")
+
+    def test_report_gathers_one_build_and_every_export(self):
+        app, path = self.app, str(self.folder / "a.py")
+        given, laid_out = self.reporting(path)
+        with laid_out:
+            app.report(str(self.folder / "a.pdf"), {}, "claude")
+        self.assertEqual(([(f["file"], f["what"]) for f in given["files"]], len(given["builds"])),
+                         ([("a.step", ""), ("cut", "Stock layout, 3 sheets")], 1))
+        self.assertEqual(given["order"]["vendors"][0]["lines"][0]["part"], "Glue")
+        with mock.patch.object(app, "pictured", side_effect=lambda *a: self.show(2, path) or []):
+            self.assertRaisesRegex(Exception, "model changed", app.report, str(self.folder / "b.pdf"), {}, "claude")
 
     def test_tables_in_linear_time_and_record_times(self):
         from binder import tables, valid_entry

@@ -123,6 +123,22 @@ class Changes(Project):
     def test_argument(self):
         self.edit("plate()", "plate(4)")
 
+    def test_label_material_and_mass_limit_outside(self):
+        script = """
+            from bd_materials.materials.metals import mild_steel
+            @kept
+            def plate():
+                ran()
+                return Box(1, 2, 3)
+            result = plate()
+            result.label, result.material, result.max_mass = "a", mild_steel(), 1
+        """
+        changed = script.replace('"a"', '"b"').replace("mild_steel(), 1", "None, 2")
+        self.assertNotEqual(changed, script)
+        self.check(script, changed, rebuilds=0)
+        # each call answers a copy, so what was set on one is not on the next
+        self.assertEqual(self.build(script + "    print(repr(plate().label))\n")[2], "''\n")
+
     def test_unrelated_edits(self):
         self.edit("OTHER = 1", "\n\n    OTHER = 2\n    def more(): return 5\n    # a comment", rebuilds=0)
 

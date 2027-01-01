@@ -9,10 +9,10 @@
 
     screw = kept(lambda size, length: SocketHeadCapScrew(size, length))
 
-A call returns a copy of the kept result while its code, the globals it uses, the modules it imports and its
-arguments are unchanged. A kept function must depend on nothing else: what it reads from a file, the clock or a
-random number is not noticed. What it does besides returning (printing, appending to a list) does not happen
-again. Results stay in memory and, when LIVE_CAD_KEEP names a folder, on disk.
+A call returns a copy of the kept result while its code, globals, imports and arguments are unchanged: what it
+reads from a file, the clock or a random number is not noticed, and its side effects do not happen again.
+Make only the shape in it. Set label, material, process, drawing, order, mass limit and study on what
+it returns: changing one then builds no shape. Results stay in memory and on disk.
 """
 import ast
 import builtins

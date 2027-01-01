@@ -2,6 +2,18 @@
 
 What changed for you in each version.
 
+## 0.6.0
+
+### Changed
+
+- Claude opens a new design without waiting for the first build, and reads only the pages it needs of a long PDF.
+- `film` answers after a few seconds while the film goes on in the window.
+- `report` waits for a film that is still being made, and says when it failed or is not done.
+- A shell command that names a watched file and saves it answers with the build, as an edit does.
+- A PDF export lists the titles of its sheets.
+- Claude knows how to estimate how warm a part gets, and what to ask of a part that is shaken.
+- Claude keeps labels, materials, and studies outside `@kept` functions, so that changing one builds no shape again.
+
 ## 0.5.0
 
 ### New
