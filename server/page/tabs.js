@@ -36,7 +36,8 @@ function pick(key) {
   const tab = tabs.find(t => t.key === key);
   if (!current) before = app.view.hidden;
   const known = app.viewer.model?.byRef;
-  current = chosen = tab ? key : null;
+  current = tab ? key : null;
+  if (!app.past) chosen = current;  // a tab of an old build is not that of the model
   app.update({ hidden: tab ? outside(tab) : before.filter(r => known?.has(r)), selection: [] });
   app.fit(tab ? [...tab.refs] : []);
 }

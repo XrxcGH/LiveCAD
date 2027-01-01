@@ -1,6 +1,7 @@
 """uv run --with playwright python server/test_page.py  (needs Chrome: Playwright's Chromium has no H.264)"""
 import base64
 import itertools
+import contextlib
 import json
 import math
 import re
@@ -909,6 +910,51 @@ def live_after_an_older_build(page, api, load, folder, errors):
 
 
 
+def a_tab_picked_on_an_older_build(page, api, load, folder, errors):
+    """A tab that is picked while an older build is on screen does not hide the parts of the one picked before."""
+    two = MACHINE.replace("show(", 'motor = Pos(60, 0, 0) * Box(5, 5, 5)\nmotor.label = "motor"\nshow(').replace(
+        "children=pins), plate]", 'children=pins), Compound(label="Drive", children=[plate, motor])]')
+    file = opened(page, api, load, folder, "two.py", two)
+    # two changes: the build that is looked at takes no part out, one that did would still hold them
+    for high in (9, 7):
+        shown = api("state")["build"]["shown"]
+        file.write_text(two.replace("Box(30, 30, 5)", f"Box(30, 30, {high})"), "utf-8")
+        wait_until(page, f"app.viewer.model.id !== {json.dumps(shown)}", 240)
+    page.get_by_role("tab", name="Gearbox").click()
+    hidden = settled(page, api)["view"]["hidden"]
+    page.locator("#track .slot").all()[-2].click()
+    wait_until(page, "!!app.past")
+    page.wait_for_timeout(700)
+    page.get_by_role("tab", name="Drive").click()
+    page.wait_for_timeout(700)
+    page.locator("#bLive").click()
+    view = settled(page, api)["view"]
+    assert sorted(view["hidden"]) == sorted(hidden), f"Live hid more parts: {view['hidden']}, not {hidden}"
+
+
+def escape_while_a_build_loads(page, api, load, folder, errors):
+    """Escape while the meshes of a new build load puts back no joint position that the build no longer allows."""
+    file = opened(page, api, load, folder, "slow.py", window_text())
+    api("view", {"pose": {"Swing": 80}, "by": "claude"})
+    settled(page, api)
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["highlight"], "no finding is lit"
+    held = []
+    page.route("**/api/model.json*", held.append)
+    file.write_text(window_text(high=7, limit=60), "utf-8")
+    wait_until(page, "app.state.build.shown !== app.viewer.model.id", 240)
+    checked(page, api)
+    page.locator("#gl").focus()
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(700)
+    here = page.evaluate("app.view.pose")
+    page.unroute("**/api/model.json*")
+    for route in held:
+        with contextlib.suppress(Exception):  # unroute may have let it go already
+            route.continue_()
+    assert here == {}, f"the page after Escape: {here}, the server {settled(page, api)['view']['pose']}"
+
+
 def worst_position_under_a_simulation(page, api, load, folder, errors):
     """An In motion finding that is clicked while a simulation is on screen shows its worst position."""
     opened(page, api, load, folder, "sim.py", window_text())
@@ -1069,7 +1115,8 @@ def a_reset_under_a_finding_without_colors(page, api, load, folder, errors):
     settled(page, api)
     finding(page, "Take the same space")
     assert settled(page, api)["view"]["highlight"], "no finding is lit"
-    api("view", {"pose": {}, "selection": [], "highlight": {}, "ghost": [], "hidden": [], "stress": None, "by": "claude"})
+    # with another change in the same call
+    api("view", {"pose": {}, "selection": [], "highlight": {}, "ghost": [], "hidden": ["win/stop"], "stress": None, "by": "claude"})
     settled(page, api)
     page.locator("#gl").focus()
     page.keyboard.press("Escape")
@@ -1547,7 +1594,7 @@ def check(ready, model):
                 film_of_an_encoder_that_fails_or_stalls,
                 a_tab_shown_all_while_an_older_build_is_looked_at,
                 escape_after_a_build_that_takes_a_part_and_lowers_a_limit,
-                a_reset_under_a_finding_without_colors,
+                a_reset_under_a_finding_without_colors, a_tab_picked_on_an_older_build, escape_while_a_build_loads,
                 the_camera_after_the_window_changed_its_size)),
             "spaced": lambda: spaced(page, api, load, model),
         }.items():

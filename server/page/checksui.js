@@ -210,6 +210,8 @@ function release(stay = false) {
     return;
   }
   settle();
+  // While the meshes of a new build load, nothing says which joints are still there: none is put back.
+  if (app.viewer.model?.id !== app.state.build.shown) lit.before.pose = {};
   const { before, ours, camera } = lit;
   lit = null;
   app.update(Object.fromEntries(ours.map(k => [k, before[k]])));
@@ -266,7 +268,9 @@ export function follow() {
   if (!lit) return;
   // Someone else changed the stress picture, or opened another model: the view is theirs, and nothing is put back.
   // Claude reset it: also a finding without a stress picture shows nothing of that.
-  const reset = app.state.view.by === 'claude' && KEYS.every(k => same(app.view[k], PLAIN[k])) && KEYS.some(k => !same(lit.set[k], PLAIN[k]));
+  // It may come with another change: then all that the finding set is gone, and some of it is plain.
+  const away = KEYS.filter(k => !same(lit.set[k], PLAIN[k]));
+  const reset = app.state.view.by === 'claude' && away.every(k => !same(app.view[k], lit.set[k])) && away.some(k => same(app.view[k], PLAIN[k]));
   if ((lit.set.stress && app.view.stress !== lit.set.stress || reset) && lit.build === app.state.build.shown || lit.path !== app.state.model?.path) return void (lit = null);
   settle();
   const { checks, mass, build } = app.state, measured = build.summary?.requirements;
