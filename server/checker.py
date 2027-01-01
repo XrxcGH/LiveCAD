@@ -181,10 +181,12 @@ class Checker:
             different = {}
             for ref, part in self.parts.items():
                 if part.get("study"):
-                    # change the word when the answer changes: results kept without it are solved again
-                    key = hashlib.md5(json.dumps([part["mesh"], bare(part["study"]), "buckling"], sort_keys=True).encode()).hexdigest()
                     other = self.part_looks.get(ref, {}).get("material")
-                    different.setdefault((key, other if other != part["material"] else None, json.dumps(sources(part["study"]))), []).append(ref)
+                    other = other if other != part["material"] else None
+                    study, note = (part["study"], None) if other else self.as_shown(ref, part)
+                    # change the word when the answer changes: results kept without it are solved again
+                    key = hashlib.md5(json.dumps([part["mesh"], bare(study), "buckling"], sort_keys=True).encode()).hexdigest()
+                    different.setdefault((key, other, note, json.dumps(sources(study))), (study, []))[1].append(ref)
             path = loads_file(self.shown_path)
         if not different:
             return
@@ -195,7 +197,7 @@ class Checker:
         folder, solver = self.data / "fields", None
         folder.mkdir(exist_ok=True)
         try:
-            for n, ((key, other, _), refs) in enumerate(different.items()):
+            for n, ((key, other, note, _), (study, refs)) in enumerate(different.items()):
                 part, answer = self.parts[refs[0]], folder / f"{key}.json"
                 with self.cond:
                     if not self.current_build(number_):
@@ -208,16 +210,17 @@ class Checker:
                         with self.cond:
                             self.workers.add(solver)
                         solver.started.wait()
-                    self.solve(solver, part, folder / key, answer)
+                    self.solve(solver, {**part, "study": study}, folder / key, answer)
                 found = json.loads(answer.read_text("utf-8"))
                 with self.cond:
                     if not self.current_build(number_):
                         return
-                    study = part["study"]
                     if other:
                         found["ok"] = False
                         found["notes"] = [f"The window shows {other}, and this was solved for {part['material'] or 'the material in the script'}. "
                                           "Set the material in the script.", *found["notes"]]
+                    elif note and found["safety"] is not None:  # else the first note says why it could not be solved
+                        found["notes"] = [note, *found["notes"]]
                     for source in sources(study):
                         wrong, told = self.against_run(source, runs.get(source["run"]), refs, found.get("reactions"))
                         found["ok"] = found["ok"] and not wrong
@@ -234,6 +237,19 @@ class Checker:
             files = sorted(folder.iterdir(), key=lambda f: f.stat().st_mtime, reverse=True)
             for old in files[2 * FIELDS:]:
                 old.unlink(missing_ok=True)
+
+    def as_shown(self, ref, part):
+        """(the study with the density that the window sets, the note that says so). Call with the lock held."""
+        study, look = part["study"], self.part_looks.get(ref, {})
+        density = look.get("density")
+        if not density or density == study["density"]:
+            return study, None
+        note = f"Solved with {density:.4g} g/cm³, the density set in the window."
+        # the window keeps an infill as a density below that of the solid material, and a script can give the part one too
+        if density < max(study["density"], (self.catalog["density"][look["material"]] if "material" in look else part["density"]) or 0):
+            note += (" Stiffness and strength are still those of the solid material: "
+                     "a print with infill has less of both, and how much is not known.")
+        return {**study, "density": density}, note
 
     def against_run(self, source, run, refs, reactions):
         """(what makes the loads that a study took from a run wrong by now, what to know about them). Call with the lock held."""

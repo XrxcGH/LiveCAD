@@ -1,4 +1,4 @@
-"""The report: uv run --no-project --with "reportlab==5.2.*" --with pypdf python server/test_report.py"""
+"""The report: uv run --no-project --with "reportlab==5.2.*" --with "pypdf>=7.2" python server/test_report.py"""
 import json
 import os
 import re
@@ -9,6 +9,7 @@ import time
 import unittest
 import zlib
 from pathlib import Path
+from unittest import mock
 
 from pypdf import PdfReader
 from pypdf.generic import ContentStream
@@ -343,6 +344,29 @@ class Report(unittest.TestCase):
         flat = " ".join(text.split())
         for said in ("Square tube", "2438.4", "Tape roll", "12.5"):
             self.assertIn(said, flat)
+
+    def test_no_word_of_a_head_is_broken(self):
+        import report
+        data, heads = example(self.folder), {}
+        data["make"] = [{"name": "A-10 Plate", "quantity": 1}]
+        data["buy"].append({"name": "Screw", "quantity": 1, "order": {"vendor": "Acme"}})
+        data["order"] = {"vendors": [{"vendor": "Acme", "lines": [{"part": "Screw", "number": "1", "needed": 1}]}]}
+        data["checks"]["motion"] = [{"a": "A", "b": "B", "joint": "J", "from": 1, "to": 2}]
+        source = self.folder / "heads.json"
+        source.write_text(json.dumps(data), "utf-8")
+
+        def table(width, columns, rows, real=report.table):
+            made = real(width, columns, rows)
+            self.assertAlmostEqual(sum(made._colWidths), width)
+            for (head, *_), [cell] in zip(columns, made._cellvalues[0]):
+                heads.setdefault(head, []).append([word for _, words in cell.blPara.lines for word in words])
+            return made
+
+        # the widest font, which is there on every computer
+        with mock.patch.object(report, "TEXT_FONTS", report.TEXT_FONTS[-1:]), mock.patch.object(report, "table", table):
+            self.assertEqual(report.main([str(source), str(self.folder / "heads.pdf")]), 0)
+        self.assertTrue({"Number", "Frequency (Hz)", "Needed", "Joint", "Cache read"} <= heads.keys())
+        self.assertEqual({head: found for head, found in heads.items() if any(words != head.split() for words in found)}, {})
 
     def test_bad_input(self):
         source = self.folder / "bad.json"

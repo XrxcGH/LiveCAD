@@ -141,17 +141,24 @@ class Binder:
                 "tokens": [{"model": m, **{k: c[k] for k in COUNTS}} for m, c in models.items()],
                 "windows": [{"kind": w, "used": round(u, 1)} for w, u in windows.items()]}
 
+    def row_of(self, ref, title):
+        """(what sets a part apart, in a list and as a file, its mass in g, its order), with the title of its material.
+        Call with the lock held."""
+        part = self.parts[ref]
+        volume, density = self.mesh(part["mesh"])["volume"], self.density(ref, part)
+        grams = volume * density / 1000 if density and volume > 0 else None
+        # what its sheet and the order list say counts too; a made part's order is only of its material, and that of a
+        # unit is of all of it
+        order = part.get("order") if part.get("process") == "bought" and not part.get("unit") else None
+        said = json.dumps([part.get("drawing") or {}, part.get("k"), order], sort_keys=True)
+        return (part["mesh"], part["label"], part.get("process"), title, grams, said), grams, order
+
     def parts_list(self, refs=None):
         """(make, buy, wires, assemblies) of these parts of the shown build, or of all. Each part that is made or
         bought has `refs`: for every one of it a list, of one ref or of all in a unit. Call with the lock held."""
         make, wires, groups, units = {}, [], {}, {}
-        titles = {m["name"]: m["title"] for m in self.catalog["list"]} if self.catalog else {}
-        for ref in self.parts if refs is None else refs:
-            part = self.parts[ref]
-            header, look = self.mesh(part["mesh"]), self.part_looks.get(ref, {})
-            density = look.get("density") or (self.catalog["density"][look["material"]] if "material" in look
-                                              else part["density"])
-            grams = header["volume"] * density / 1000 if density and header["volume"] > 0 else None
+        for ref, title in self.titles(self.parts if refs is None else refs).items():
+            part, (key, grams, order) = self.parts[ref], self.row_of(ref, title)
             steps = ref.split("/")
             inside = part["unit"].count("/") + 1 if part.get("unit") else len(steps)
             rows = {"/".join(steps[:n]): None for n in range(1, inside)}
@@ -172,20 +179,14 @@ class Binder:
                               "from": str(w["start"]), "to": str(w["end"])})
                 if part.get("process") != "bought":  # a bought one is to be ordered too
                     continue
-            material = look.get("material") or part["material"]
-            title = titles.get(material, material)
             if part.get("unit"):  # bought in one piece
                 unit = units.setdefault(part["unit"], {"refs": [], "mass": 0, "materials": set(), "order": part.get("order")})
                 unit["refs"].append(ref)
                 unit["mass"] += grams or 0
                 unit["materials"].add(title)
                 continue
-            # what its sheet and the order list say counts too; a made part's order is only of its material
-            order = part.get("order") if part.get("process") == "bought" else None
-            said = json.dumps([part.get("drawing") or {}, part.get("k"), order], sort_keys=True)
-            key = part["mesh"], part["label"], part.get("process"), title, grams, said
             row = make.setdefault(key, {"name": part["label"], "quantity": 0, "process": PROCESSES.get(part.get("process")),
-                                        "material": title, "mass": grams, "size": [round(b - a, 2) for a, b in zip(*header["bbox"])],
+                                        "material": title, "mass": grams, "size": [round(b - a, 2) for a, b in zip(*self.mesh(part["mesh"])["bbox"])],
                                         "bought": part.get("process") == "bought", "order": order, "refs": []})
             row["quantity"] += 1
             row["refs"].append([ref])
@@ -265,9 +266,12 @@ class Binder:
         cuts = {}
         for o in c["overlaps"]:
             if o["kind"] == "overlap":  # the same two parts in another place are the same finding
-                row = cuts.setdefault((name(o["a"]), name(o["b"])), {"a": name(o["a"]), "b": name(o["b"]), "count": 0, "volume": 0, "depth": 0})
-                row["count"] += o["count"]
-                row |= {k: max(row[k], o[k]) for k in ("volume", "depth")}
+                pairs = Counter((name(a), name(b)) for a, b in o.get("pairs") or [[o["a"], o["b"]]])
+                pairs[name(o["a"]), name(o["b"])] += o["count"] - pairs.total()  # only the first 50 are listed
+                for (a, b), count in pairs.items():
+                    row = cuts.setdefault((a, b), {"a": a, "b": b, "count": 0, "volume": 0, "depth": 0})
+                    row["count"] += count
+                    row |= {k: max(row[k], o[k]) for k in ("volume", "depth")}
         limits = self.weighed["limits"]
         return {"build": c["build"], "seconds": c["seconds"], "error": c["error"],
                 "limits": len(limits), "over": sum(one["mass"] > one["max"] for one in limits), "open": self.open_limits(),

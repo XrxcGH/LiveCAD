@@ -12,11 +12,33 @@ export const checksIconAccent = 'M7 11.250l2.250 2.250 4-4.750';
 
 const FIRST = '#d9352c', SECOND = '#1a6fd1', ROW = 36;
 
+// The numbers that the model has under each name of a part or group, collected again only for another model.
+let labels = { by: new Map() };
+function numbers(name) {
+  const { model } = app.viewer ?? {};
+  if (labels.model !== model) {
+    labels = { model, by: new Map() };
+    for (const label of new Set(model?.parts.flatMap(p => p.ref.split('/')))) {
+      const { name, number } = nameOf(label);
+      labels.by.set(name, (labels.by.get(name) ?? new Set()).add(number));
+    }
+  }
+  return labels.by.get(name) ?? new Set();
+}
+// The name, with its number when the model or the finding has another number under the same name.
+function told(ref, others = [], known) {
+  const { name, number } = nameOf(ref), shown = shownName(ref, known), all = numbers(name);
+  const twin = l => l.name === name && l.number !== number;
+  return number && (all.size > (all.has(number) ? 1 : 0) || others.some(r => twin(nameOf(r)))) ? `${shown} ${number}` : shown;
+}
+// Equal for copies: parts with another number are not.
+const copyOf = ref => { const { name, number } = nameOf(ref); return `${number} ${name}`; };
+
 // Copies are counted; a group of different parts is not shown as copies of its first.
 export function names(refs) {
-  const first = shownName(refs[0]);
+  const first = told(refs[0], refs);
   if (refs.length === 1) return first;
-  return refs.every(r => nameOf(r).name === nameOf(refs[0]).name) ? `${first} × ${num(refs.length)}` : `${first} and ${num(refs.length - 1)} more`;
+  return refs.every(r => copyOf(r) === copyOf(refs[0])) ? `${first} × ${num(refs.length)}` : `${first} and ${num(refs.length - 1)} more`;
 }
 
 const isOver = one => one.mass > one.max;
@@ -37,7 +59,7 @@ function limited({ limits = [], missing = [], surfaces = [] }) {
     const over = isOver(one), by = one.mass - one.max, i = model?.limits?.findIndex(l => l.ref === one.ref);
     const refs = (model?.parts ?? []).filter(p => p.info.limits?.includes(i)).map(p => p.ref), without = refs.filter(r => none.has(r));
     const unknown = `${num(one.missing)} ${one.missing === 1 ? 'part has' : 'parts have'} no mass`;
-    return { key: `limit ${one.ref}`, title: shownName(one.ref, known), value: ofLimit(one), bad: over, open: !over && one.missing > 0, refs,
+    return { key: `limit ${one.ref}`, title: told(one.ref, [], known), value: ofLimit(one), bad: over, open: !over && one.missing > 0, refs,
       text: over ? `Over its limit by ${words(mass(by, digits(n => /[1-9]/.test(mass(by, n)[0]))))}.${one.missing ? ` ${unknown}, not counted.` : ''}`
         : one.missing ? `Not known to be kept: ${unknown}.` : 'Kept.',
       more: without.length ? [`Without a mass: ${names(without)}.`] : [],
@@ -48,15 +70,19 @@ function limited({ limits = [], missing = [], surfaces = [] }) {
 // What there is to show, as groups of entries, the most serious first.
 function found(checks, weighed) {
   const { overlaps = [], loose = [], unclosed = [], motion = [], making = [], strength = [] } = checks ?? {};
-  const name = ref => shownName(ref);
+  const name = (ref, ...others) => told(ref, others);
   const paint = (refs, color) => Object.fromEntries(refs.map(r => [r, color]));
   const overlap = o => {
     const pairs = o.pairs?.length ? o.pairs : [[o.a, o.b]], a = pairs.map(p => p[0]), b = pairs.map(p => p[1]);
     const count = o.count ?? pairs.length, fit = o.kind === 'fit';
+    // One finding holds all pairs of the same two shapes, also of parts with another name or number.
+    const [red, blue] = [a, b].map(refs => [...Map.groupBy(refs, copyOf).values()].map(([first]) => first));
+    const [reds, blues] = [red, blue].map(refs => refs.map(r => name(r, ...red, ...blue)));
+    const times = count === 1 ? '' : red.length + blue.length === 2 ? ` × ${num(count)}` : `, and ${num(count - 1)} more`;
     return {
-      key: `overlap ${o.a} ${o.b} ${o.kind}`, title: `${name(o.a)} and ${name(o.b)}${count > 1 ? ` × ${num(count)}` : ''}`,
+      key: `overlap ${o.a} ${o.b} ${o.kind}`, title: `${reds[0]} and ${blues[0]}${times}`,
       value: words(length(o.depth)), text: `${fit ? 'Fit or thread' : 'Take the same space'}, ${words(volume(o.volume))}`,
-      more: [`Red: ${name(o.a)}. Blue: ${name(o.b)}.`], refs: [...a, ...b], highlight: { ...paint(a, FIRST), ...paint(b, SECOND) },
+      more: [`Red: ${reds.join(', ')}. Blue: ${blues.join(', ')}.`], refs: [...a, ...b], highlight: { ...paint(a, FIRST), ...paint(b, SECOND) },
     };
   };
   const byVolume = [...overlaps].sort((a, b) => b.volume - a.volume);
@@ -64,7 +90,7 @@ function found(checks, weighed) {
   // Whose joint is gone by now is of a build that is being replaced.
   const moving = motion.filter(m => app.viewer?.model?.joints.has(m.joint)).map(m => {
     const at = v => m.kind === 'hinge' ? `${num(v, 1)}°` : words(length(v));
-    return { key: `motion ${m.joint} ${m.a} ${m.b}`, title: `${name(m.a)} and ${name(m.b)}`, value: at(m.worst), text: `Collide as ${m.joint} goes from ${at(m.from)} to ${at(m.to)}`,
+    return { key: `motion ${m.joint} ${m.a} ${m.b}`, title: `${name(m.a, m.b)} and ${name(m.b, m.a)}`, value: at(m.worst), text: `Collide as ${m.joint} goes from ${at(m.from)} to ${at(m.to)}`,
       more: [`Shown where it is worst: ${words(volume(m.volume))}.`], refs: [m.a, m.b], highlight: { [m.a]: FIRST, [m.b]: SECOND }, pose: { [m.joint]: m.worst } };
   });
   // One loose item is a part, or a group of parts that hang together.

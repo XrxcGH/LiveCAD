@@ -1453,6 +1453,11 @@ class Units(unittest.TestCase):
         checks = {**app.checks, "build": 1, "running": False, "seconds": 1, "error": None}
         app.checks = checks
         self.assertEqual([app.checked()[k] for k in ("limits", "over", "open", "unclosed")], [2, 1, 0, ["Skin"]])
+        # one finding can hold pairs of parts with other numbers, and lists only the first 50
+        app.checks["overlaps"] = [{"kind": "overlap", "a": "M/T-1 Bar", "b": "M/Base", "count": 60, "volume": 5, "depth": 1,
+                                   "pairs": [["M/T-1 Bar", "M/Base"]] * 49 + [["M/T-2 Bar~2", "M/Base"]]}]
+        self.assertEqual([(o["a"], o["b"], o["count"]) for o in app.checked()["overlaps"]], [("T-1 Bar", "Base", 59), ("T-2 Bar", "Base", 1)])
+        app.checks["overlaps"] = []
         app.checks, app.weighed = None, {"limits": [{"mass": 5, "max": 5, "missing": 1}]}
         with mock.patch.object(app, "fit_and_making"), mock.patch.object(app, "studies"):
             self.show(1)
@@ -1502,6 +1507,47 @@ class Units(unittest.TestCase):
             self.until(lambda: len(solved) == 3 and self.checked(1)())
         self.assertEqual(solved, [None, "steel", None])
         self.until(lambda: not app.workers)
+
+    def test_a_density_set_in_the_window_counts_in_a_study(self):
+        import checker
+        app, solved = self.app, []
+        app.catalog = {"aliases": {"petg": "petg", "steel": "steel"}, "density": {"petg": 1.27, "steel": 7.85}}
+        study = {"fixed": [1], "loads": [{"acceleration": [0, 0, -1]}], "E": 2000, "nu": 0.4, "yield": 40, "density": 1.25, "safety": 2}
+        app.parts = {ref: {"label": "Bar", "mesh": "a", "matrix": None, "center": [0] * 3, "material": "petg", "density": 1.27,
+                           "study": study} for ref in ("a", "b")}
+
+        def solve(solver, part, field, answer):
+            solved.append(part["study"]["density"])
+            safety = None if solved[-1] == 4 else 3
+            answer.write_text(json.dumps({"ok": bool(safety), "safety": safety, "where": None, "notes": ["Solved" if safety else "Nothing holds the part"]}), "utf-8")
+
+        def shown(**look):
+            first = app.checks
+            app.set_look(["a"], look)
+            self.until(lambda: app.checks is not first and self.checked(1)())
+            self.assertIsNone(app.checks["error"])
+            return [(s["refs"], s["ok"], s["notes"][:-1]) for s in app.checks["strength"]]
+
+        mesh, plain = {"volume": 1000, "area": 600, "bbox": [[0] * 3, [1] * 3], "faces": []}, (["b"], True, [])
+        with (mock.patch.object(app, "mesh", return_value=mesh), mock.patch.object(app, "solve", solve),
+              mock.patch.object(checker, "Worker", FakeWorker)):
+            self.show(1)
+            self.until(self.checked(1))
+            said = "Solved with 9 g/cm³, the density set in the window."
+            self.assertEqual(shown(density=9), [(["a"], True, [said]), plain])
+            [(_, ok, [note]), other] = shown(material="petg", density=0.508)  # as the window sets an infill of 40 percent
+            self.assertEqual((ok, other), (True, plain))
+            self.assertRegex(note, r"^Solved with 0\.508 g/cm³.* Stiffness and strength are still those of the solid material")
+            self.assertEqual(shown(material=None), [(["a"], True, [note]), plain])  # and as `look` may set it
+            [(_, ok, [note]), other] = shown(material="steel", density=3)
+            self.assertEqual((ok, other), (False, plain))
+            self.assertRegex(note, "^The window shows steel, and this was solved for petg")
+            self.assertEqual(shown(material=None, density=None), [(["a", "b"], True, [])])
+            self.assertEqual(shown(density=4), [(["a"], False, []), plain])  # the reason comes first when it was not solved
+            app.parts["a"]["density"] = 0.3  # the script has its own infill, and the study the solid material
+            [(_, _, [note]), _] = shown(density=0.6)
+            self.assertIn("still those of the solid material", note)
+        self.assertEqual(solved, [1.25, 9, 0.508, 4, 0.6])  # what was kept counts again
 
     def test_limits_of_units_shortened_refs_and_surfaces(self):
         app, plain = self.app, {"material": None, "density": 1, "mesh": "a", "matrix": None, "center": [0] * 3}
@@ -1688,6 +1734,32 @@ class Units(unittest.TestCase):
                      "M/Post~2": {**plain, "matrix": None}}
         with mock.patch.object(app, "mesh", return_value={"volume": 1, "bbox": [[0] * 3, [1] * 3]}):
             self.assertEqual([r["quantity"] for r in app.parts_list()[0]], [2])
+
+    def test_a_file_for_each_row_of_the_parts_list(self):
+        app = self.app
+        self.show(1)
+        plain = {"material": "alu", "density": 2.7, "process": "laser", "mesh": "bar", "matrix": None}
+        app.parts = {"M/1": {**plain, "label": "TST-101 Bar"}, "M/2": {**plain, "label": "TST-102 Bar", "material": "steel", "density": 7.85},
+                     "M/3": {**plain, "label": "TST-101 Bar"}, "M/4": {**plain, "label": "TST-103 Bör"}, "M/5": {**plain, "label": "TST-103 Bär"},
+                     **{f"M/Screw~{n}": {**plain, "label": "Screw", "process": "bought", "mesh": "screw"} for n in range(200)}}
+        made = [("TST-101_Bar", ["M/1", "M/3"]), ("TST-102_Bar", ["M/2"]), ("TST-103_B_r", ["M/4"]), ("TST-103_B_r_2", ["M/5"])]
+        with mock.patch.object(app, "mesh", return_value={"volume": 1000, "bbox": [[0] * 3, [1] * 3]}):
+            def files(kind):
+                return [(Path(path).stem, refs) for path, _, refs in app.per_part("out", list(app.parts), kind)]
+
+            self.assertEqual(files("stl"), [*made, ("Screw", [f"M/Screw~{n}" for n in range(200)])])
+            self.assertEqual((files("pdf"), files("dxf")), (made, made))
+            with mock.patch.object(app, "shown", return_value={}), mock.patch.object(app, "look", return_value={}):
+                app.exporting([("a.dxf", "dxf", ["M/1", "M/3"])], False)
+                self.assertRaisesRegex(Exception, "one part", app.exporting, [("a.dxf", "dxf", ["M/4", "M/5"])], False)  # only the name differs
+            sheets = [[(i["number"], i["material"], i["mass"], i["quantity"]) for i in app.drawing(refs)["items"]] for _, refs in made]
+            self.assertEqual(sheets[:2], [[("TST-101", "alu", 2.7, 2)], [("TST-102", "steel", 7.85, 1)]])
+            app.part_looks = {"M/3": {"density": 1}}  # one with infill
+            self.assertEqual([name for name, _ in files("step")], ["TST-101_Bar", "TST-102_Bar", "TST-101_Bar_2", "TST-103_B_r", "TST-103_B_r_2", "Screw"])
+            with mock.patch.object(app, "materials"), mock.patch.object(app, "shown", return_value={}), \
+                    mock.patch.object(app, "query", return_value={"left": ["none"], "files": []}) as laid:
+                self.assertRaisesRegex(Exception, "nothing here", app.nest, "out", ["M/1", "M/2", "M/3", "M/4"], False)
+        self.assertEqual(laid.call_args[0][0]["parts"], [["M/1", "M/3", "M/4"], ["M/2"]])  # equal ones together, for the layout
 
     def test_sheet_layouts_by_stock(self):
         from checks import Bad

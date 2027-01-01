@@ -200,6 +200,56 @@ SEEN = """async rev => {
     await new Promise(done => setTimeout(done, 50));
   }
 }"""
+# The least contrast of the letters on the view cube, seen from every side: a name on its face, also the one under the
+# mouse, and an axis letter on its outline, or without one on all that can be behind it.
+CONTRAST = """async () => {
+  const [{ createCube }, { STUDIO }] = await Promise.all(['cube', 'viewer'].map(m => import(`/static/${m}.js`)));
+  const ctx = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true }), known = {}, least = {};
+  const light = color => known[color] ??= (() => {
+    ctx.fillStyle = color;
+    ctx.fillRect(0, 0, 1, 1);
+    const [r, g, b] = [...ctx.getImageData(0, 0, 1, 1).data].map(v => v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  })();
+  const see = (what, letter, behind) => {
+    const [a, b] = [light(letter), light(behind)].sort((x, y) => y - x);
+    least[what] = Math.min(least[what] ?? 99, (a + 0.05) / (b + 0.05));
+  };
+  const fill = node => getComputedStyle(node).fill, root = document.documentElement;
+  const over = document.querySelector('#cube .side:hover');
+  see('under the mouse', fill(over.querySelector('text')), fill(over.querySelector('rect')));
+  const view = [getComputedStyle(root).getPropertyValue('--canvas').trim(), ...STUDIO[root.dataset.theme]];
+  const host = document.createElement('div');
+  document.querySelector('#navigator').append(host);
+  const turn = createCube(host, () => {}), at = d => d * Math.PI / 180;
+  for (let up = -90; up <= 90; up += 15) for (let round = 0; round < 360; round += 15) {
+    turn({ position: [Math.cos(at(up)) * Math.cos(at(round)), Math.cos(at(up)) * Math.sin(at(round)), Math.sin(at(up))], target: [0, 0, 0], up: [0, 0, 1] });
+    const sides = [...host.querySelectorAll('.side')].filter(s => s.style.display !== 'none');
+    for (const side of sides) see(side.querySelector('text').textContent, fill(side.querySelector('text')), fill(side.querySelector('rect')));
+    for (const text of host.querySelectorAll('text.axis')) {
+      const { stroke, strokeWidth, paintOrder } = getComputedStyle(text), lined = stroke !== 'none' && parseFloat(strokeWidth) >= 3 && paintOrder.startsWith('stroke');
+      for (const behind of lined ? [stroke] : [...view, ...sides.map(s => fill(s.querySelector('rect')))]) see(text.textContent, fill(text), behind);
+    }
+  }
+  host.remove();
+  return least;
+}"""
+# Each font sits at its own height in a line, and the browser rounds that for each size, so texts of two sizes can part by
+# a pixel. The spacing is the page's own, so it is measured with every font at one height: that of Segoe UI. Normal and bold
+# text keep a face each, so that their widths stay what they are.
+WEIGHTS = """() => document.body.append(...[400, 600].map(weight => {
+  const text = Object.assign(document.createElement('p'), { id: `w${weight}`, textContent: 'Text' });
+  text.style.fontWeight = weight;
+  return text;
+}))"""
+STEADY = """async ([normal, bold]) => {
+  document.querySelectorAll('#w400, #w600').forEach(text => text.remove());
+  for (const [weight, font, other] of [['400', normal, 'Arial'], ['600 900', bold, 'Arial Bold']]) document.styleSheets[0].insertRule(
+    `@font-face { font-family: Steady; font-weight: ${weight}; src: local("${font}"), local("${other}");
+      ascent-override: 108%; descent-override: 23%; line-gap-override: 0%; }`);
+  document.body.style.fontFamily = 'Steady';
+  await Promise.all([400, 600].map(weight => document.fonts.load(`${weight} 13px Steady`)));
+}"""
 PLAY = """data => new Promise((done, fail) => {
     const video = document.querySelector('video');
     video.onloadeddata = () => done([video.duration, video.videoWidth, video.videoHeight]);
@@ -237,6 +287,23 @@ def wait_until(page, what, seconds=60):
             return
         page.wait_for_timeout(100)
     raise AssertionError(f"still not so after {seconds} s: {what}")
+
+
+def readable(page):
+    page.locator("#cube").get_by_role("button", name="View from top", exact=True).hover()
+    least = page.evaluate(CONTRAST)
+    assert min(least.values()) >= 4.5, f"letters on the view cube are hard to read: {least}"
+
+
+def steady(page):
+    page.evaluate(WEIGHTS)
+    tools = page.context.new_cdp_session(page)
+    for domain in "DOM", "CSS":
+        tools.send(f"{domain}.enable")
+    root = tools.send("DOM.getDocument")["root"]["nodeId"]
+    texts = [tools.send("DOM.querySelector", {"nodeId": root, "selector": f"#w{weight}"}) for weight in (400, 600)]
+    page.evaluate(STEADY, [tools.send("CSS.getPlatformFontsForNode", text)["fonts"][0]["postScriptName"] for text in texts])
+    tools.detach()
 
 
 def screens(page):
@@ -288,6 +355,12 @@ def fixed(page, api, load, picture, folder, errors):
     page.evaluate(LOSE)
     assert picture() == before, "a lost graphics context does not come back"
 
+    twist = page.locator("#tree .node[aria-expanded] .twist").first
+    for name in "Collapse", "Expand":
+        assert {twist.get_attribute("aria-label"), twist.get_attribute("title")} == {name}, f"a row of the tree does not say {name}"
+        twist.click()
+    assert page.locator("nav:not([aria-label])").count() == 0, "a region of the window has no name"
+
     page.get_by_role("tab", name="Gearbox").click()
     assert settle()["view"]["hidden"] == ["machine/plate"]
     assert page.get_by_role("tab", name="Gearbox").get_attribute("aria-selected") == "true", "the one tab is not selected"
@@ -315,8 +388,9 @@ def fixed(page, api, load, picture, folder, errors):
     page.unroute("**/api/field?*")
     assert seen["visible"] and "10 MPa" in seen["legend"] and "Bent" in seen["legend"], seen
 
-    assert page.evaluate("import('/static/checksui.js').then(m => [m.names(['a/pin', 'a/pin~2']), m.names(['a/Block', 'a/Base'])])") == [
-        "pin × 2", "Block and 1 more"]
+    told = [page.evaluate("refs => import('/static/checksui.js').then(m => m.names(refs))", [f"a/{label}" for label in labels]) for labels in (
+        ("pin", "pin~2"), ("Block", "Base"), ("TST-101 Bar", "TST-101 Bar~2"), ("TST-101 Bar", "TST-102 Bar"))]
+    assert told == ["pin × 2", "Block and 1 more", "Bar × 2", "Bar TST-101 and 1 more"], told
 
     run_tool(page, "Export")
     one_each = page.get_by_label("One file per part")
@@ -502,6 +576,38 @@ def fixed(page, api, load, picture, folder, errors):
             assert page.locator("#partsCount").inner_text() == f"({own})", "the tree lists parts that the build no longer has"
     assert taken, "no build that took a part out was played"
     page.locator("#bLive").click()
+
+    # Parts of one name are told apart by their numbers: in a limit, in an overlap that two pairs have, and alone.
+    run_tool(page, "Checks panel")
+    machine.write_text(MACHINE.replace("(0, 20)", "(0, 20, 60)").replace("plate = Pos", '''bases = [Pos(x, -8, 0) * Box(4, 10, 4) for x in (0, 20)]
+for number, pin in enumerate(pins, 101):
+    pin.label = f"TST-{number} Bar"
+for base in bases:
+    base.label = "Base"
+pins[0].max_mass = 1
+pins += bases
+plate = Pos'''), "utf-8")
+    twice = page.locator(".check-row.entry", has_text="Take the same space")
+    twice.wait_for(timeout=240_000)
+    page.locator(".check-row.entry", has_text="Touches nothing else.").first.wait_for(timeout=240_000)
+    told = page.locator(".check-row.entry .what").all_inner_texts()
+    assert {"Bar TST-101", "Bar TST-103", "plate"} <= set(told), told
+    both = twice.locator(".what").inner_text()
+    bar, base = r"Bar TST-10[12]", "Base <[12]>"  # which comes first is up to the shapes
+    assert re.fullmatch(f"({bar} and {base}|{base} and {bar}), and 1 more", both), both
+    twice.click()
+    assert re.search(f"{bar}, {bar}", page.locator(".checks-detail").inner_text()), "the second part of an overlap is not named"
+    page.keyboard.press("Escape")
+    page.locator("#dockClose").click()
+    settle()  # the finding puts the selection back first
+    # Nor do they share one DXF file, whatever they have in common.
+    api("view", {"selection": ["machine/Gearbox/TST-101 Bar", "machine/Gearbox/TST-102 Bar"]})
+    settle()
+    run_tool(page, "Export")
+    page.get_by_label("Format").select_option("dxf")
+    assert page.get_by_label("What to export").input_value() == "some", "the selection is not what is exported"
+    assert one_each.is_checked() and one_each.is_disabled(), "one DXF file for two numbers"
+    page.keyboard.press("Escape")
 
 
 def turned(point, degrees):
@@ -741,6 +847,7 @@ def check(ready, model):
         assert state["build"]["status"] == "ok", state["build"]
         load("light")
         assert page.locator("#tree .part").count() >= 3, "the tree lacks parts"
+        readable(page)
 
         run_tool(page, "Properties panel")
         box = page.locator("#gl").bounding_box()
@@ -760,6 +867,7 @@ def check(ready, model):
         assert cut != whole, "the section does not draw"
         load("dark")
         assert picture() != cut, "the dark theme does not draw"
+        readable(page)
         api("view", {"section": None, "by": "claude"})
 
         page.evaluate(NOTE_TEXT)
@@ -829,6 +937,7 @@ def check(ready, model):
         for (width, height), theme in itertools.product([(850, 1290), (420, 800)], ["light", "dark"]):
             page.set_viewport_size({"width": width, "height": height})
             load(theme)
+            steady(page)
             api("view", {"selection": [POST]})
             for name in screens(page):
                 measure(f"{width} {theme}, {name}")

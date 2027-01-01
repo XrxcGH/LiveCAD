@@ -43,6 +43,12 @@ What changed for you in each version.
 - An assembly that is there more than once has the same number, such as "Lift <1>", in the mass limits as in the tree.
 - The report lists an assembly with a mass limit once, also when it is nested very deep.
 - Long material names, such as "Alloy Steel 4140, Quenched and Tempered", are no longer cut in the title block of a drawing.
+- A density or an infill that you set in the window now counts in the strength study too, at once, and the result says so. Before, the study kept the density of the script without a word, so a part under its own weight could pass that should have failed. For an infill, stiffness and strength are still those of the solid material, and the result says that as well.
+- One file for each part no longer puts parts of the same shape with another number, material, or mass into one file. Before, two such parts gave one drawing with a wrong mass. The Export window gives each of them a DXF file of its own too.
+- A label, material, mass limit, or anything else that a script sets on a builder, such as `p.label` after `with BuildPart() as p:`, is no longer lost.
+- Words in the heads of the report's tables, such as "Number", no longer break in two.
+- The Checks panel shows the numbers of parts that have the same name and are not copies, such as "TST-101 Bracket" and "TST-102 Bracket". Before, it counted them as "Bracket × 2". An overlap between several pairs now names every part, in the report too.
+- The window is easier to read and to use with a screen reader: more contrast for the letters of the view cube and the axes, a name for the tabs, and "Collapse" on a row of the tree that is open.
 
 ## 0.5.0
 

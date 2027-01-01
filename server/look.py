@@ -344,9 +344,9 @@ class Looks:
                 raise Bad(f"could not save the look file: {e}")
             self.part_looks, self.face_looks = parts, records
             self.weigh()
-            # check again: strength is for the material of the script, and loads from a run for the masses of then
-            if self.checks and ("material" in values and any(self.parts.get(ref, {}).get("study") for ref in refs)
-                                or {"material", "density"} & set(values) and studied_runs(self.parts)):
+            # check again: strength counts the density and tells of the material, and loads from a run are for the masses of then
+            if self.checks and {"material", "density"} & set(values) and (
+                    any(self.parts.get(ref, {}).get("study") for ref in refs) or studied_runs(self.parts)):
                 self.checks["build"] = None
                 self.resting = False
             # A change right after one by the same person on the same parts is one line with it, and no line when
