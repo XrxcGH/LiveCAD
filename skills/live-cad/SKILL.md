@@ -72,7 +72,7 @@ Build with the modules below. They come with the plugin, a script imports them b
 | What moves | `motion`: hinges, slides, and joints that follow others, such as gears, belts, and racks |
 | What must hold | `require`: a size, gap, mass, or number that every build measures |
 | Wires and cables | `wiring`: routes with real bends, harnesses, cut lengths |
-| Ball bearings, retaining rings, dowel pins | `bought`: sizes by name or bore, rings as they sit, and the grooves for them |
+| Ball bearings, retaining rings, dowel pins, motor mounts | `bought`: sizes by name or bore, rings as they sit, the grooves for them, and `nema_mount(17)` (17, 23, 34) |
 | Screws, nuts, washers, keys, bushings, sprockets | `bd_warehouse`: `fastener`, `shaft_key`, `bushing`, `sprocket` |
 
 The check looks at every screw of `bd_warehouse`: it must pass its holes and hold in a tapped hole, a nut, or an insert with enough thread. Pick its length with `machining.screw_length`.
