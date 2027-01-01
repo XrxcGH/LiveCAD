@@ -104,6 +104,9 @@ class Checker:
     def warmed(self):
         """Is a warm worker idle, or one that died? That one makes way for the next, and if that dies too, the check says why.
         One is started when none is there or coming. Call with the lock held."""
+        if self.tracer and not any(w.pid and not w.dead for w in self.idle):
+            self.tracer.stop()  # it is free sooner than a cold one starts
+            return False
         if not self.idle:
             worker = self.spawn()
             self.idle.append(worker)

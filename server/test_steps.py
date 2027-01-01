@@ -481,6 +481,48 @@ class Builds(Case):
             clean.restore()
         self.assertEqual((len(told), reply), (1, {"made": 1, "left": 0}))
 
+    def test_a_stop_ends_the_telling_within_a_part(self):
+        clean, told, meshed = worker.Clean(), [], []  # the script runs in its folder
+        model, _ = self.build(TWO)
+        real = cad_steps.mesh_of
+
+        def one(state, data):
+            meshed.append(state)
+            return real(state, data)
+
+        try:
+            with cad_steps.watched():
+                parts = worker.parts_of(worker.collect(worker.run_script(self.script(TWO))))[0]
+                # nothing is compared first: that would take every part before a stop is looked at
+                with mock.patch.object(cad_steps, "mesh_of", one), mock.patch.object(cad_steps, "fits") as compared:
+                    reply = cad_steps.make(self.data, parts, self.job(model)["parts"], 60, told.append, lambda: bool(meshed))
+        finally:
+            clean.restore()
+        self.assertEqual((len(meshed), told, reply, compared.call_count), (1, [], {"made": 0, "left": 1}, 0))
+        self.assertEqual(list(self.meshes.glob("*.steps")), [])
+
+    def test_a_prism_that_was_read_from_the_disk_has_steps(self):
+        """What the changelog says of a `@kept` part that was not made again."""
+        path = self.script(KEPT)
+        for found in (self.start(), self.start()):  # the second reads both parts from the disk
+            out = self.out()
+            self.ask(found, {"job": "build", "path": path, "data": self.data, "out": out, "id": 1,
+                             "materials": False, "log": os.path.join(out, "log.txt")})
+        model = Path(out, "model.json").read_bytes()
+        self.ask(found, {**self.job(model, 5), "job": "traced"})
+        self.assertEqual([part is not None for part in self.found(model)], [False, True])  # the pocket, the plate
+
+    def test_a_part_that_there_was_no_time_for_is_not_told(self):
+        clean, told = worker.Clean(), []  # the script runs in its folder
+        model, _ = self.build(TWO)
+        try:
+            with cad_steps.watched():
+                parts = worker.parts_of(worker.collect(worker.run_script(self.script(TWO))))[0]
+                reply = cad_steps.make(self.data, parts, self.job(model)["parts"], 0, told.append)
+        finally:
+            clean.restore()
+        self.assertEqual((told, reply), ([], {"made": 0, "left": 2}))  # so that a later build asks again
+
     def test_a_step_that_raises(self):
         model, _ = self.build(TWO)
         with mock.patch.object(cad_steps, "mesh_of", side_effect=RuntimeError("no")):

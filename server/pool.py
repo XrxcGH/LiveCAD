@@ -28,6 +28,7 @@ class Worker:
     """One `uv run --script`: a warm process that takes one job at a time."""
 
     ever_ready = False  # until then a build waits for `setup`: the CAD kernel may be downloading
+    halt = False  # a stop was asked for, maybe before the thread of the job had written it
 
     def __init__(self, data, script="worker.py"):
         self.script = script
@@ -95,6 +96,8 @@ class Worker:
             self.process.stdin.flush()
         except (OSError, ValueError, AttributeError):
             return None
+        if self.halt:  # the worker forgets a stop that came before the job
+            self.stop()
         deadline, look = time.monotonic() + timeout, time.monotonic() + 1
         while True:
             now = time.monotonic()
@@ -126,6 +129,7 @@ class Worker:
 
     def stop(self):
         """End the job under way at its next step. Only `traced` looks."""
+        self.halt = True
         try:
             self.process.stdin.write(b'{"job": "stop"}\n')
             self.process.stdin.flush()
@@ -191,7 +195,8 @@ class Pool:
         """Keep one waiting, and after a rebuild one that is unused again."""
         first.started.wait()  # two that import at once would each take longer, and the first has work
         with self.cond:
-            if self.closing or self.resting or first.dead or self.idle and not (fresh and all(w.used for w in self.idle)):
+            back = self.idle or self.tracer  # the one that looks for steps comes back
+            if self.closing or self.resting or first.dead or back and not (fresh and all(w.used for w in self.idle)):
                 return
             worker = self.spawn()
             self.idle.append(worker)

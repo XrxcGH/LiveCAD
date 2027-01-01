@@ -1489,6 +1489,7 @@ class Units(unittest.TestCase):
         import pool
         self.folder = Path(tempfile.mkdtemp(prefix="cad-unit-"))
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        self.real = pool.Worker
         patch = mock.patch.object(pool, "Worker", FakeWorker)
         patch.start()
         self.addCleanup(patch.stop)
@@ -1513,6 +1514,118 @@ class Units(unittest.TestCase):
 
     def checked(self, number_):
         return lambda: self.app.checks and self.app.checks["build"] == number_ and not self.app.checks["running"]
+
+    def saves(self, count):
+        """Build `count` saves of one part as the builder does, with a worker that holds each for its steps
+        until the checks have run. Returns every worker that was started."""
+        import pool
+        app, started, release, header = self.app, [], threading.Event(), {"volume": 1000, "area": 600,
+                                                                         "bbox": [[0] * 3, [1] * 3], "faces": []}
+        head = json.dumps(header).encode()
+
+        class Held(FakeWorker):
+            def ask(self, job, timeout, progress=None):
+                if job["job"] == "traced":
+                    release.wait(10)
+                    return {"made": 0, "left": 0}
+                if job["job"] == "check":
+                    time.sleep(0.3)  # what the take of this job starts beside it has time to
+                    return super().ask(job, timeout)
+                mesh = f"m{job['id']}"
+                (app.data / "mesh" / mesh).write_bytes(len(head).to_bytes(4, "little") + head)
+                part = {"ref": "a", "label": "A", "mesh": mesh, "matrix": None, "bbox": header["bbox"], "center": [0] * 3,
+                        "color": None, "material": None, "density": 1}
+                Path(job["out"], "model.json").write_text(json.dumps({"parts": [part], "joints": []}), "utf-8")
+                return {"held": True, "summary": {"parts": 1, "volume": 1000, "area": 600, "bbox": header["bbox"],
+                                                  "warnings": []}}
+
+        def start(*args):
+            started.append(Held(*args))
+            return started[-1]
+
+        path = self.folder / "a.py"
+        path.write_text("", "utf-8")
+        with app.cond:  # the one that waits since the start makes way for one of these
+            app.idle, app.workers = [], set()
+        with mock.patch.object(pool, "Worker", start), mock.patch.object(app, "studies"):
+            with app.cond:
+                app.idle.append(app.spawn())
+            for n in range(1, count + 1):
+                release.clear()
+                app.request(str(path))
+                self.until(self.checked(n))
+                release.set()
+                self.until(lambda: not app.tracer)
+        return started
+
+    def test_live_making_starts_no_more_workers(self):
+        self.assertEqual(len(self.saves(4)), 2)  # one builds and one waits
+
+    def test_a_check_stops_the_search_when_no_worker_is_warm(self):
+        app, stopped = self.app, threading.Event()
+        cold, tracer = FakeWorker(), FakeWorker()
+        cold.pid = None
+        cold.started.clear()
+        tracer.stop = stopped.set
+        with app.cond:
+            app.idle, app.tracer = [cold], tracer
+            app.workers = {cold, tracer}
+        self.show(1)
+        self.assertTrue(stopped.wait(10))
+        with app.cond:  # as the thread of the search gives it back
+            app.tracer = None
+        app.give(tracer)
+        self.until(self.checked(1))
+
+    def test_a_stop_before_its_job_is_said_again(self):
+        import app  # noqa: F401  (pool is patched, so this class is the real one)
+        worker = self.real.__new__(self.real)
+        lines = []
+        worker.process = mock.Mock(stdin=mock.Mock(write=lines.append))
+        worker.replies, worker.pid, worker.halt = queue.Queue(), None, False
+        worker.replies.put({"made": 0, "left": 0})
+        worker.stop()  # before the thread of the search has written its job
+        worker.ask({"job": "traced"}, 10)
+        self.assertEqual([json.loads(line)["job"] for line in lines], ["stop", "traced", "stop"])
+
+    def test_a_part_that_ends_the_search_is_not_tried_again(self):
+        app, worker = self.app, FakeWorker()
+
+        def dies(job, timeout, progress=None):
+            progress({"mesh": "a"})  # done with, and the worker ends in the next one
+
+        worker.ask = dies
+        with app.cond:
+            app.workers.add(worker)
+            app.parts = {ref: {"mesh": ref} for ref in ("a", "b", "c")}
+            app.plan_steps(1, "m.py", None)
+            app.trace(worker, 1)
+        self.until(lambda: not app.tracer)
+        self.assertEqual(app.tracing["ready"], ["a", "b"])
+        with app.cond:  # the next build changed nothing
+            app.plan_steps(2, "m.py", {"added": [], "changed": []})
+        self.assertEqual(list(app.tracing["parts"]), ["c"])  # only the one it never got to
+
+    def test_a_worker_is_given_back_when_its_build_cannot_be_accepted(self):
+        app, traced = self.app, threading.Event()
+
+        class Held(FakeWorker):
+            def ask(self, job, timeout, progress=None):
+                if job["job"] == "traced":
+                    traced.set()
+                    return {"made": 0, "left": 0}
+                return {"held": True, "summary": {}}
+
+        path = self.folder / "a.py"
+        path.write_text("", "utf-8")
+        worker = Held()
+        with app.cond:
+            app.idle, app.workers = [worker], {worker}
+        with mock.patch.object(app, "accept", side_effect=KeyError("gone")):
+            app.request(str(path))
+            self.until(lambda: app.build["status"] == "error")
+        self.assertTrue(traced.wait(10))
+        self.until(lambda: not app.tracer and worker in app.idle)
 
     def test_troubles_counts_mass_limits_that_are_over(self):
         app = self.app
