@@ -34,7 +34,8 @@ from cad_processes import PROCESSES
 H, SMALL, GAP = 3.5, 2.5, 0.9  # ISO 3098 text heights and the least space between texts
 ROW = H + 2 * GAP
 MARGIN = 10  # from the paper edge to the frame
-TITLE_W, TITLE_H = 170, 36
+TITLE_ROW = 11  # a small name over a value, with room for the tails of g and y
+TITLE_W, TITLE_H = 170, 4 * TITLE_ROW
 SCALES = [50, 20, 10, 5, 2, 1, 1 / 2, 1 / 5, 1 / 10, 1 / 20, 1 / 50, 1 / 100, 1 / 200]  # ISO 5455
 PAPER = {"mm": [("A4", 297, 210), ("A3", 420, 297), ("A2", 594, 420)],
          "inch": [("LETTER", 279.4, 215.9), ("B", 431.8, 279.4), ("C", 558.8, 431.8)]}
@@ -2442,26 +2443,26 @@ def _title_block(canvas, x, y, fields, first):
             [("GENERAL TOLERANCE", 85), ("FINISH", 85)],
             [("SCALE", 22), ("SHEET", 22), ("UNITS", 33), ("PROJECTION", 27), ("DATE", 27), ("DRAWN BY", 39)]]
     for n, row in enumerate(rows):
-        bottom = y + TITLE_H - 9 * (n + 1)
+        bottom = y + TITLE_H - TITLE_ROW * (n + 1)
         if n:
-            canvas.line((x, bottom + 9), (x + TITLE_W, bottom + 9), "frame", 0.25)
+            canvas.line((x, bottom + TITLE_ROW), (x + TITLE_W, bottom + TITLE_ROW), "frame", 0.25)
         left = x
         for name, w in row:
             if left > x:
-                canvas.line((left, bottom), (left, bottom + 9), "frame", 0.25)
+                canvas.line((left, bottom), (left, bottom + TITLE_ROW), "frame", 0.25)
             if name != "DRAWN BY" or fields.get(name):
-                canvas.text((left + 1.2, bottom + 5.8), name, SMALL)
+                canvas.text((left + 1.5, bottom + 6.9), name, SMALL)
             if name == "PROJECTION":
-                _projection_symbol(canvas, left + 4.5, bottom + 2.8, first)
+                _projection_symbol(canvas, left + 4.5, bottom + 3.5, first)
             else:
                 value = fields.get(name) or (None if name == "DRAWN BY" else NOT_STATED)
                 if value:
-                    if name in ("GENERAL TOLERANCE", "FINISH") and width_of(value, SMALL) > w - 2.4:
-                        canvas.text((left + 1.2, bottom + 0.9), fit(" ".join(wrap(value, w - 2.4)), w - 2.4, SMALL)[0],
+                    if name in ("GENERAL TOLERANCE", "FINISH") and width_of(value, SMALL) > w - 3:
+                        canvas.text((left + 1.5, bottom + 2.1), fit(" ".join(wrap(value, w - 3)), w - 3, SMALL)[0],
                                     SMALL)
                     else:
                         text, h = fit(value, w - 2.4, H)
-                        canvas.text((left + 1.2, bottom + 1.2), text, h)
+                        canvas.text((left + 1.5, bottom + 2.1), text, h)
             left += w
 
 
@@ -3126,7 +3127,13 @@ def _balloons(canvas, anchors, box, scale):
         canvas.dims.append({"kind": "balloon", "value": item})
 
 
-PARTS_COLUMNS = [("ITEM", 12), ("NUMBER", 34), ("NAME", 66), ("QTY", 12), ("MATERIAL", 46)]
+def _parts_columns(rows):
+    """The material gets the room that the numbers and names leave."""
+    number, name, material = (max(width_of(str(row[i]), SMALL) for row in rows) + 3 for i in (1, 2, 4))
+    number = max(20, min(number, 34))
+    rest = TITLE_W - 24 - number
+    material = max(46, min(material, rest - name))
+    return [("ITEM", 12), ("NUMBER", number), ("NAME", rest - material), ("QTY", 12), ("MATERIAL", material)]
 
 
 def assembly(parts, options=None):
@@ -3163,7 +3170,8 @@ def assembly(parts, options=None):
     first = options.get("projection") == "first"
     paper = _papers(options)[2 if len(rows) > 12 else 1]
     width, height = paper[1], paper[2]
-    table = _table(PARTS_COLUMNS, chunks[0], "PARTS LIST")
+    columns = _parts_columns(rows)
+    table = _table(columns, chunks[0], "PARTS LIST")
     table_top = MARGIN + TITLE_H + table.extents()[3]
     edge = width - MARGIN - TITLE_W  # the left side of the table and the title block
 
@@ -3230,7 +3238,7 @@ def assembly(parts, options=None):
         if n == 0:
             canvas.put(drawn, 0, 0)
         else:
-            table = _table(PARTS_COLUMNS, chunk, "PARTS LIST, CONTINUED")
+            table = _table(columns, chunk, "PARTS LIST, CONTINUED")
         canvas.put(table, edge, MARGIN + TITLE_H)
         canvas.dims += [{"kind": "item", "value": r[0], "count": r[3], "text": r[2]} for r in chunk]
         fields = {**_fields(name, options), "SCALE": _scale_text(scale), "SHEET": f"{n + 1} of {len(chunks)}"}

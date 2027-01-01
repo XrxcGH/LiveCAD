@@ -29,7 +29,8 @@ export type CadState = {
     moves: Record<string, { position: Point; rotation: Point }>
     pose: Record<string, number>
   }
-  mass: { total: number; center: Point; missing: string[] } | null
+  // In grams; `missing` of a limit is how many of its parts have no mass: those in `missing` and in `surfaces`.
+  mass: { total: number; center: Point; missing: string[]; surfaces?: string[]; limits?: { ref: string; mass: number; max: number; missing: number }[] } | null
   checks: Checks | null
   simulation: Simulation | null
   look: Record<string, { material?: string | null; density?: number | null; color?: string | null }>

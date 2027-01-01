@@ -250,6 +250,32 @@ test('a finding comes in full once, then as a number, and all lists it again', a
   expect(await check({ all: true })).toContain('- asm/base and asm/lid')
 })
 
+test('a build, a check, and a look name the mass limits', async ($, on) => {
+  const limits = [
+    { ref: 'ELV-000 Elevator', mass: 8900, max: 8600, missing: 0 },
+    { ref: 'Climber', mass: 4800, max: 5000, missing: 0 },
+    { ref: 'Arm', mass: 1000, max: 2000, missing: 2 },
+    { ref: 'Clip', mass: 1.5, max: 2.4, missing: 0 },
+    { ref: 'Plate', mass: 5000.004, max: 5000, missing: 0 },
+    ...Array.from({ length: 24 }, (_, n) => ({ ref: `Link~${n + 2}`, mass: 2, max: 1, missing: 0 })),
+  ]
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [] }
+  await begin($, on, { state: { ...OK, checks, mass: { ...OK.mass, limits, surfaces: ['Arm/Skin'] } } })
+  const over = 'OVER ITS MASS LIMIT: ELV-000 Elevator, 8.9 of 8.6 kg, 0.3 too much'
+  const built = String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)
+  expect(built).toContain(over)
+  expect(built).toContain('Plate, 5.000004 of 5 kg, 0.000004 too much\n')  // never as if it were kept
+  expect(built).toContain('Link~19, 2 of 1 g, 1 too much\nand 6 more over their mass limits\n')
+  expect(built).toContain('Mass limits kept: Climber 4.8 of 5 kg, Clip 1.5 of 2.4 g\n')
+  expect(built).toContain('not in the mass: Arm/Skin')
+  expect(built).toContain('Mass limits not known to be kept: Arm 1 of 2 kg without 2 parts that have no mass')
+  const checked = String((await $.tool.call({ tool: 'mcp__live-cad__check' })).result)
+  expect(checked).toContain(over)
+  expect(checked).not.toContain('nothing wrong')
+  expect(checked).toContain('Mass limits not known to be kept: Arm 1 of 2 kg without 2 parts that have no mass')
+  expect(String((await $.tool.call({ tool: 'mcp__live-cad__look', refs: ['asm/post'], density: 2 })).result)).toContain(over)
+})
+
 test('a strength study tells buckling and the lowest frequency', async ($, on) => {
   const one = { refs: ['asm/post'], ok: false, safety: 10.8, needs: 2, stress: 25, where: [0, 0, 0], deflection: 0.1, limit: null, buckling: 1.4, frequency: 202.7, above: 250, notes: [] }
   const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [one] }

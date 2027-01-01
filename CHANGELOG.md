@@ -2,6 +2,26 @@
 
 What changed for you in each version.
 
+## 0.5.0
+
+### New
+
+- **Mass limits.** A part or an assembly can have a mass limit in kg, such as `elevator.max_mass = 8.6`, and every build says at once whether it is kept. Claude and the Checks panel name each one that is over and by how much, and say when parts without a mass leave it open: the checks then read "Passed, 1 limit not checked", not "All checks passed". A material set in the window counts at once, and the assembly tree of the project report shows the limits.
+
+### Changed
+
+- A few part sheets come out at a smaller scale or on the next larger paper, because the title block is taller.
+
+### Fixed
+
+- After you set another material in the window, an old strength result no longer stands as passed, also when you worked on another model in between. The check says which material it was solved for and asks you to set the new one in the script.
+- The title block of a drawing has taller rows. Before, letters such as g and y touched the line under them.
+- The parts list of an assembly drawing writes out a long material when the names leave room for it.
+
+### Known problem
+
+- Since 0.2.0, the force and the moment that a simulation gives for a joint act on the part that the joint moves. A strength study of the part that holds the joint can have its load in the wrong direction. Claude's instructions now say so and how to turn the load, but nothing checks it. Check those studies by hand.
+
 ## 0.4.0
 
 ### New

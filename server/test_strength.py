@@ -149,8 +149,9 @@ class Strength(unittest.TestCase):
         self.assertNotIn("at", force(top, (0, 0, -1000)))
         middle = (0, 0, 100)
         same = solve(study(post, base, [force(top, (0, 0, -1000), middle), carried(top, 1, middle)], material=ALU))
-        for key in ("buckling", "stress", "deflection"):
-            self.assertAlmostEqual(getattr(same, key), getattr(answer, key), delta=1e-3 * getattr(answer, key))
+        # netgen meshes on several threads, so the same part gets another mesh each time: the peak stress moves by 0.3 %
+        for key, share in (("buckling", 1e-3), ("stress", 1e-2), ("deflection", 1e-3)):
+            self.assertAlmostEqual(getattr(same, key), getattr(answer, key), delta=share * getattr(answer, key))
         own = 10 * 10 * 200 * RHO * 1e-9                  # tonnes
         first = sqrt(3 * E * inertia / 200**3 / (1e-3 + 0.2427 * own)) / (2 * pi)
         first *= sqrt(1 - 1000 / critical)                # 19.4 Hz

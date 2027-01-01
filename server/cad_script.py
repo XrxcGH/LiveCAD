@@ -2,6 +2,7 @@
 import builtins
 import contextlib
 import json
+import numbers
 import os
 import sys
 import tokenize
@@ -237,10 +238,10 @@ def shown_color(shape, name, color):
 
 
 def parts_of(roots):
-    """Walk the trees. Returns (ref, label, color, material, shape in global position, extra) per part, and the joints."""
-    used, given, parts, joints = set(), set(), [], []
+    """Walk the trees. Returns (ref, label, color, material, shape in global position, extra) per part, the joints, and the mass limits."""
+    used, given, parts, joints, limits = set(), set(), [], [], []
 
-    def walk(shape, parent, fallback, color, forced, unit=None, carrier=None, sold=None):
+    def walk(shape, parent, fallback, color, forced, unit=None, carrier=None, sold=None, counts=()):
         # a name from a file reaches Claude: no line breaks of any kind, and no essay
         label = "".join(c if c.isprintable() else "_" for c in str(shape.label or fallback or "part"))[:80]
         label = label.replace("/", "_").replace("#", "_")
@@ -258,6 +259,12 @@ def parts_of(roots):
             carrier = len(joints)
             trsf = shape.global_location.wrapped.Transformation()
             joints.append((ref, shape.joint, [[trsf.Value(row, column) for column in range(1, 5)] for row in range(1, 4)]))
+        if (most := getattr(shape, "max_mass", None)) is not None:
+            if isinstance(most, bool) or not isinstance(most, numbers.Real) or not 0 < most < 1e300:
+                raise ValueError(f"{ref} has a max_mass of {most!r:.40}. Write its limit in kg, "
+                                 "a number above 0, such as part.max_mass = 2.5.")
+            counts = (*counts, len(limits))  # by index: a part's ref may be shortened
+            limits.append({"ref": ref, "max": round(float(most) * 1000, 6)})
         if shape.children:
             outermost = unit is None and bought(shape)
             if outermost:
@@ -269,7 +276,7 @@ def parts_of(roots):
                 if outermost:
                     sold = checked(order, ref)
             for child in shape.children:
-                walk(child, ref + "/", None, color, forced, unit, carrier, sold)
+                walk(child, ref + "/", None, color, forced, unit, carrier, sold, counts)
         elif shape._wrapped is not None and not shape.wrapped.IsNull():
             placed = shape.wrapped.Located(shape.global_location.wrapped)
             material = material_of(shape)
@@ -290,6 +297,8 @@ def parts_of(roots):
                     extra["order"] = sold
             if carrier is not None:
                 extra["joint"] = carrier
+            if counts:
+                extra["limits"] = list(counts)
             parts.append((short, label, shown_color(shape, material[0], color), material, placed, extra))
 
     # a color given to show() wins over the shapes' own, as in ocp_vscode
@@ -299,7 +308,7 @@ def parts_of(roots):
     for *_, extra in parts:
         if "joint" in extra:
             extra["joint"] = joints[extra["joint"]]["name"]
-    return parts, joints
+    return parts, joints, limits
 
 
 class Empty(Exception):

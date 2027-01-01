@@ -14,7 +14,7 @@ Watch Claude design a part or a whole machine, live, in a 3D window beside the c
 - **Shows what changed.** Fade between the last version and the new one, with the change in volume.
 - **Remembers how it got there.** The activity list says what Claude is doing, and you can play back every build. Save that as a video, in real time or as a timelapse of up to an hour.
 - **Measures the real geometry.** Exact distances, angles, diameters, areas, and volumes, not estimates from the picture.
-- **Knows what parts are made of.** Give a part one of 95 materials or your own density, and read its mass and center of mass. A part takes the real color of its material until you choose another, also for single faces.
+- **Knows what parts are made of.** Give a part one of 95 materials or your own density, and read its mass and center of mass. Set a mass limit for a part or an assembly, and every build says whether it is kept. A part takes the real color of its material until you choose another, also for single faces.
 - **Asks first, and never guesses.** Claude puts all its questions to you at the start, looks up the rest in official sources, and writes down where each number comes from. Then it can work to the end without you.
 - **Builds parts that can be made.** Bent sheet metal with its flat pattern, plates, tubes, milled, turned, and printed parts, wires with real bends, and standard hardware.
 - **Checks each build by itself**: parts that cut into each other or hang loose, holes and walls that a shop cannot make, and the stress in the parts that carry the load, in colors on the model.
@@ -28,6 +28,10 @@ Watch Claude design a part or a whole machine, live, in a 3D window beside the c
 - **Lists what to order.** Say where a bought part comes from, and the cut list and the report group the parts by vendor, with packs, prices, and subtotals.
 - **Draws engineering drawings** as PDF: the assembly with balloons and a parts list, and a dimensioned sheet for each part that is made, with views, hole callouts, bends, fits, and a title block.
 - **Lets Claude work at its own speed.** Claude asks the exact shapes by code instead of looking at pictures, and each edit it makes answers with the build result.
+
+A drawing as it comes out, of the example gearbox:
+
+![The assembly drawing of the example gearbox: a view with numbered balloons, front and side views with sizes, the parts list, and the title block](docs/pictures/drawing.png)
 
 ## Install
 

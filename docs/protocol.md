@@ -71,7 +71,8 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
     "bracket/post": { "material": "petg", "density": null, "color": "#e8a33d", "opacity": 1 },
     "bracket/post#face2": { "color": "#d33" }
   },
-  "mass": { "total": 58.2, "center": [x,y,z], "missing": ["bracket/screw"] },   // grams, moves and pose ignored; null without a model
+  "mass": { "total": 58.2, "center": [x,y,z], "missing": ["bracket/screw"], "surfaces": [],     // grams, moves and pose ignored; null without a model
+            "limits": [ { "ref": "bracket", "mass": 58.2, "max": 50, "missing": 1 } ] },   // see Mass limits
   "checks": null,                  // or what was found in the shown build, see Checks
   "measure": null,                 // or the last answer of /api/measure
   "notes": [ { "id": 3, "ref": "bracket/post#face2", "point": [x,y,z], "text": "too thin", "by": "person", "done": false } ],
@@ -164,6 +165,12 @@ A script gives a part or a labeled Compound a joint with `library/motion.py`; ev
 A part of joint J goes to M(J) times its place as built, where M(J) is M of the joint that carries J, times the turn about its axis or the slide along it, both as built. `server/cad_motion.py` and `server/page/joints.js` hold this. `view.pose` moves the joints that follow none, within their limits; anything else is refused. After a rebuild it keeps the values that still fit. Measuring, exports, and the mass are of the model as built.
 
 After the other checks, each joint goes through its limits while the others stay at 0, a hinge without limits once around, and a slide without limits not at all. `motion` tells where two parts then cut into each other that do not as built. Steps are as small as the parts are close: at least one for each millimeter of motion where they touch, up to 120 for a pair.
+
+### Mass limits
+
+A script gives a part or a labeled Compound a mass limit in kg, `elevator.max_mass = 8.6`; everything in it counts, a bought unit whole. It goes on last: a boolean makes a new shape without it. A limit that is not a finite number above 0 fails the build. `model.json` lists them as `"limits": [ { "ref": "crane/elevator", "max": 8600 } ]`, `max` in grams, and each part that counts has `"limits": [0]`, indexes into that list; a part in none has no such key, and a build of an older version has no list.
+
+The state's `mass.limits` has each with its `mass` in grams, weighed with the materials and densities that the window has, and `missing`, the number of its parts without a mass: for want of a density, which `mass.missing` names, or of a volume, as an open surface, which `mass.surfaces` names. A drawn line or point weighs nothing and does not count. A limit is over when `mass` is above `max` (both are rounded to a microgram). One that is not over while parts are missing is not known to be kept: checks with no finding then read "Passed, 1 limit not checked", and not in green. Each one over counts as a thing to look at, as a finding of a check does.
 
 ### Checks
 
@@ -261,7 +268,7 @@ The server keeps its data in `--data`: every build, the activity, and how the vi
   "summary": {
     "joints": { "Shoulder": {      // degrees or mm, N, N·m, seconds
       "end": 35, "speed": 327,     // where it ends, and its highest speed
-      "force": [[x,y,z], t], "moment": [[x,y,z], t],   // the largest through the joint, in the axes of the model as built, and when;
+      "force": [[x,y,z], t], "moment": [[x,y,z], t],   // the largest on the part that the joint moves, in the axes of the model as built, which turn with that part, and when;
                                    // the moment is about the joint's point, which goes along on a slide
       "drive": [0.5, 1.8],         // of a joint that follows another: the most that it gets from it, N·m or N
       "torque": [1.67, 1.8], "power": 3.5, "stall": 0.93,   // with a motor: the largest at the joint, in W, and its share of the stall torque
@@ -393,10 +400,12 @@ The server keeps `look` in `NAME.look.json` beside the model, written when someo
       "color": "#e8a33d",          // null when neither the script nor its material sets one
       "material": "petg", "density": 1.27,       // from the script, g/cm³; null when it sets none
       "bbox": [[..],[..]], "center": [0,0,24],   // in place
-      "joint": "Shoulder"          // the joint that moves it; left out when none does
+      "joint": "Shoulder",         // the joint that moves it; left out when none does
+      "limits": [0]                // the mass limits it counts for; left out when none
     }
   ],
-  "joints": []                     // see Joints
+  "joints": [],                    // see Joints
+  "limits": []                     // see Mass limits
 }
 ```
 

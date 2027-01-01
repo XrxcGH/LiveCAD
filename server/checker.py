@@ -48,9 +48,10 @@ class Checker:
                 else:
                     self.checks.update(running=False, progress=None, error=error,
                                        seconds=round(time.monotonic() - start, 1))
-                    bad = self.troubles()
+                    bad, open_ = self.troubles(), self.open_limits()
                     self.say("check", "Checks failed" if error else f"Checks found {bad} thing{'s' * (bad != 1)} to look at"
-                             if bad else "All checks passed", ok=not bad and not error, build=number_, detail=error or "")
+                             if bad else f"Passed, {open_} limit{'s' * (open_ != 1)} not checked" if open_
+                             else "All checks passed", ok=not bad and not error, build=number_, detail=error or "")
                     self.touch()
                 resting = self.resting
             if resting:
@@ -79,11 +80,16 @@ class Checker:
     def current_build(self, number_):
         return self.build["shown"] == number_ and self.wanted == self.done
 
+    def open_limits(self):
+        """How many mass limits are not known to be kept, because parts have no mass?"""
+        return sum(one["missing"] > 0 and one["mass"] <= one["max"] for one in (self.weighed or {}).get("limits", []))
+
     def troubles(self):
         c = self.checks
         return (sum(o["kind"] == "overlap" for o in c["overlaps"]) + len(c["loose"]) + len(c["motion"])
                 + sum(len(m["findings"]) for m in c["making"])
-                + sum(not s["ok"] for s in c["strength"]))
+                + sum(not s["ok"] for s in c["strength"])
+                + sum(one["mass"] > one["max"] for one in (self.weighed or {}).get("limits", [])))
 
     def fit_and_making(self, number_, start):
         limits, most = self.shop(), 0
