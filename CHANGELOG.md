@@ -2,6 +2,10 @@
 
 What changed for you in each version.
 
+## Unreleased
+
+- New parts now go in the way they are put together: screws tip first, parts onto a shaft from its free end, and nothing passes through what is already there. A part with no free way fades in at its place.
+
 ## 0.6.0
 
 ### New

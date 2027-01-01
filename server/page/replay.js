@@ -3,22 +3,12 @@ import * as THREE from 'three';
 import { api } from './net.js';
 import { loadBuild } from './meshes.js';
 import { changes } from './timeline.js';
+import { fitOf, offsetAt } from './fitting.js';
 import { made, secondsOf, stageAt, statesSince, tracksOf, sameShape } from './steps.js';
 
 const MAKING = 10; // seconds: the most that making the parts of one build takes
 const AS_BUILT = new THREE.Matrix4();
 const ALONE = new Set(); // while steps play, no part of the model shows
-
-// The axis it would be put in along: its long axis if it is slender, else the one it sits furthest out on.
-export function insertion(box, whole) {
-  const size = box.getSize(new THREE.Vector3()).toArray(), all = whole.getSize(new THREE.Vector3()).toArray();
-  const from = box.getCenter(new THREE.Vector3()).sub(whole.getCenter(new THREE.Vector3())).toArray();
-  const long = size.indexOf(Math.max(...size));
-  const slender = size.every((s, k) => k === long || size[long] > s * 1.3);
-  const out = from.map((d, k) => Math.abs(d) / (all[k] || 1));
-  const k = slender ? long : out.every(o => o < 0.02) ? 2 : out.indexOf(Math.max(...out));
-  return new THREE.Vector3().setComponent(k, from[k] < -0.02 * (all[k] || 1) ? -1 : 1);
-}
 
 // The new and changed parts of a build that have steps, in the order of the script, a turn for each made shape.
 async function turnsOf(before, now) {
@@ -68,54 +58,40 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
       // Without them the parts glide in.
       if (!turns.has(now)) turns.set(now, await turnsOf(got.get(n - 1) ?? (n ? await load(n - 1) : null), now).catch(() => []));
     }
+    // The ways that parts take. A film waits for them; playback goes on, and they fade until then.
+    for (let n = i; n <= last; n++) {
+      const now = got.get(n), before = got.get(n - 1);
+      if (!now || n && !before) continue;
+      const asked = fits(now, before, n ? changes(before, now) : { added: now.parts.map(p => p.ref), removed: [] });
+      if (making) await Promise.all(asked.map(fit => fit?.ready));
+    }
     for (const n of loads.keys()) if (n < first || n > last) { loads.delete(n); got.delete(n); }
     // The step meshes of a build that the film has passed are let go.
     const here = new Set(got.values());
     for (const build of turns.keys()) if (!here.has(build)) { turns.delete(build); pending.delete(build); }
   }
 
-  // Parts that touch travel together: one cluster, one direction. Across sub-assemblies they do not.
-  const grouped = new WeakMap(); // array of parts -> groups
-  function clusters(parts) {
-    if (grouped.has(parts)) return grouped.get(parts);
-    const list = parts.map(part => ({ part, box: part.bbox.clone().expandByScalar(0.3), owner: part.ref.split('/').slice(0, 2).join('/') }))
-      .sort((a, b) => a.box.min.x - b.box.min.x);
-    const up = list.map((_, i) => i);
-    const root = i => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
-    for (let i = 0; i < list.length; i++) {
-      for (let j = i + 1; j < list.length && list[j].box.min.x <= list[i].box.max.x; j++) {
-        if (list[i].owner === list[j].owner && list[i].box.intersectsBox(list[j].box)) up[root(j)] = root(i);
-      }
-    }
-    const groups = new Map();
-    list.forEach(({ part }, i) => {
-      const group = groups.get(root(i)) ?? groups.set(root(i), { parts: [], box: new THREE.Box3() }).get(root(i));
-      group.parts.push(part);
-      group.box.union(part.bbox);
-    });
-    const out = [...groups.values()];
-    grouped.set(parts, out);
-    return out;
-  }
-
-  // New parts glide in along the way they are put in, one group a little after the other, and removed
-  // ones leave the same way. Changed parts keep an accent edge for a moment.
+  // New parts come in along the way they are put in, one wave a little after the other, and removed ones leave the same
+  // way. Changed parts keep an accent edge for a moment.
   const moving = new WeakMap(); // build -> { added, removed }
-  function motion(now, diff, age, next) {
-    const reach = now.box.getSize(new THREE.Vector3()).length() * 0.15;
-    const spread = Math.min(0.35, next * 0.3), long = Math.max(1e-3, Math.min(0.9, next - spread));
+  const fits = (now, before, diff) => [fitOf(now, diff.added), before && fitOf(before, diff.removed.map(p => p.ref))];
+  function motion(now, before, diff, age, next) {
     const effects = new Map();
     if (!moving.has(now)) moving.set(now, { added: diff.added.map(ref => now.byRef.get(ref)), removed: [...diff.removed] });
-    const move = (parts, leaving) => clusters(parts).forEach((group, n, all) => {
-      const k = Math.min(1, Math.max(0, (age - spread * n / Math.max(1, all.length - 1)) / long));
-      if (k === 1 && !leaving) return;
-      const far = leaving ? k * k : (1 - k) ** 3;
-      const offset = insertion(group.box, now.box).multiplyScalar(reach * far);
-      const effect = { offset, opacity: leaving ? 1 - k : Math.min(1, k * 3), hidden: leaving ? k === 1 : k === 0 };
-      for (const part of group.parts) effects.set(part.ref, effect);
-    });
-    move(moving.get(now).added, false);
-    move(moving.get(now).removed, true);
+    const [into, away] = fits(now, before, diff);
+    const move = (parts, leaving, fit) => {
+      if (!parts.length) return;
+      const long = Math.max(1e-3, Math.min(0.9, Math.min(next, 4) / (1 + 0.6 * (fit.waves - 1))));
+      for (const part of parts) {
+        const way = fit.paths[part.ref], wave = !way ? 0 : leaving ? fit.waves - 1 - way.wave : way.wave;
+        const k = Math.min(1, Math.max(0, (age - 0.6 * long * wave) / long));
+        if (k === 1 && !leaving) continue;
+        const offset = new THREE.Vector3(...offsetAt(fit, part.ref, leaving ? k * k : (1 - k) ** 3));
+        effects.set(part.ref, { offset, opacity: leaving ? 1 - k : Math.min(1, k * (way?.legs.length ? 3 : 1)), hidden: leaving ? k === 1 : k === 0 });
+      }
+    };
+    move(moving.get(now).added, false, into);
+    move(moving.get(now).removed, true, away);
     if (age < Math.min(1.2, next)) for (const ref of diff.changed) effects.set(ref, { glow: 1 });
     return effects;
   }
@@ -141,7 +117,7 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
     const age = t - timeline.starts[i];
     const next = (timeline.starts[i + 1] ?? timeline.seconds) - timeline.starts[i];
     const diff = i ? changes(before, now) : { added: now.parts.map(p => p.ref), changed: [], removed: [] };
-    const effects = motion(now, diff, age, next);
+    const effects = motion(now, before, diff, age, next);
     const leaving = diff.removed.filter(p => effects.get(p.ref)?.hidden === false);
     const parts = leaving.length ? [...now.parts, ...leaving] : now.parts;
 

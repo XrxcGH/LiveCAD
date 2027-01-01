@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { api } from './net.js';
 import { basis, frame, vec } from './camera.js';
 import { keyCamera } from './nav.js';
-import { insertion } from './replay.js';
+import { fitOf, offsetAt } from './fitting.js';
 import { made, secondsOf, stateAt, statesSince, tracksOf, newFacesOf, sameShape } from './steps.js';
 import { changes } from './timeline.js';
 import { $, store } from './ui.js';
@@ -109,7 +109,8 @@ export function startMaking(model, before, change, left) {
     if (was?.mesh === item.lead.mesh.hash) [item.states, item.from] = [was.states, was.done];
   }
   items.sort((a, b) => a.deadline - b.deadline);
-  queue = { build: model.id, items, at: 0, held: new Set(parts.map(p => p.ref)), saved: left.camera ?? app.heading(), moved: !!left.camera, size: 0 };
+  queue = { build: model.id, items, at: 0, held: new Set(parts.map(p => p.ref)), saved: left.camera ?? app.heading(), moved: !!left.camera, size: 0,
+    fit: fitOf(model, parts.filter(p => !old.get(p.ref)).map(p => p.ref)) };
   // Whatever goes wrong or stops drawing, nothing stays hidden.
   queue.watchdog = setTimeout(finishMaking, items.at(-1).deadline - at + 2000);
   draw(queue, waiting(queue, items));
@@ -128,6 +129,8 @@ function stepsFor(me, mesh) {
 
 // What is to be seen of an item: its states when its steps are there, false while they are being found.
 function prepare(me, item) {
+  // what glides in waits for its way, which takes a few seconds at most
+  if (!me.fit.done && (item.parts.length > 1 || !made(item.lead))) return false;
   if (item.states !== undefined) return true;
   const part = item.lead, mesh = part.mesh.hash, was = item.old.get(part.ref);
   const none = () => { item.states = null; };
@@ -153,10 +156,10 @@ function natural(item, still) {
   return still ? STILL : item.old.size ? LIT : GLIDE;
 }
 
-// Where a new part glides in from, k of the way there: along the way it is put in.
-function gliding(part, model, k) {
-  const reach = model.box.getSize(new THREE.Vector3()).length() * 0.15;
-  const matrix = new THREE.Matrix4().makeTranslation(insertion(part.bbox, model.box).multiplyScalar(reach * (1 - k) ** 3));
+// Where a new part glides in from, k of the way there: along the way it is put in, after the waves before its own.
+function gliding(part, fit, k) {
+  const wave = fit.paths[part.ref]?.wave ?? 0, own = Math.max(0, Math.min(1, k * (1 + 0.6 * (fit.waves - 1)) - 0.6 * wave));
+  const matrix = new THREE.Matrix4().makeTranslation(...offsetAt(fit, part.ref, (1 - own) ** 3));
   return part.inverse.clone().multiply(matrix.multiply(part.world));
 }
 
@@ -169,7 +172,7 @@ function say(line, phase = '') {
 
 // The stage s seconds of its own pace into an item that takes `whole`.
 function scene(me, item, s, whole, still) {
-  const model = app.viewer.model, shown = [];
+  const shown = [];
   const add = (...what) => shown.push(entry(...what));
   let phase = '';
   const lead = item.lead, was = item.old.get(lead.ref);
@@ -187,7 +190,7 @@ function scene(me, item, s, whole, still) {
     } else if (!still && (part.mesh === lead.mesh && item.states ? s > whole - GLIDE : true)) {
       // Copies and bought parts come in as the part that they belong to is finished.
       const long = Math.min(GLIDE, whole);
-      if (!item.states || s > whole - long) add(part, part.mesh, gliding(part, model, Math.max(0, Math.min(1, (s - whole + long) / long))));
+      if (!item.states || s > whole - long) add(part, part.mesh, gliding(part, me.fit, Math.max(0, Math.min(1, (s - whole + long) / long))));
     }
   }
   return { shown, phase: was ? '' : phase };

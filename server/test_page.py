@@ -61,6 +61,13 @@ block = Pos(230, 200, 50) * Box(SIZE, 10, 10)
 block.label = "block"
 show(Compound(label="loaded", children=[arm, block]))
 """
+WAYS = """async () => {
+  const [{ fitOf }, { app }] = await Promise.all(['fitting', 'store'].map(m => import(`/static/${m}.js`))), { model } = app.viewer;
+  const fit = fitOf(model, model.parts.map(p => p.ref));
+  await fit.ready;
+  const ways = Object.values(fit.paths ?? {});
+  return { parts: model.parts.length, found: ways.length, moving: ways.filter(w => w.legs.length).length };
+}"""
 # Where a point is in the window: of a part as it was built, or without a part, of the model as it is seen.
 WHERE = """([ref, point]) => {
   const { viewer } = app, box = document.querySelector('#gl').getBoundingClientRect();
@@ -1560,6 +1567,10 @@ def basics(page, api, load, picture, model):
     assert picture() != cut, "the dark theme does not draw"
     readable(page)
     api("view", {"section": None, "by": "claude"})
+
+    # The way each part takes in, which the window and films share, is worked out beside the page.
+    ways = page.evaluate(WAYS)
+    assert ways["parts"] >= 3 and ways["found"] == ways["parts"] and ways["moving"], f"no ways in: {ways}"
 
     page.evaluate(NOTE_TEXT)
     film = model.with_name("film.mp4")
