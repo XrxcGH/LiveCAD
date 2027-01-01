@@ -198,5 +198,18 @@ class TitleBlock(unittest.TestCase):
         self.assertEqual((one["rule"], len(one["parts"])), ("tolerance", 6))
 
 
+class Sizes(unittest.TestCase):
+    def test_a_drawing_that_failed(self):
+        with mock.patch.object(cad_drawing, "_one", side_effect=RuntimeError("no")):
+            _, said = drawn(block())
+        self.assertIn("Only the overall sizes", str(said))
+
+    def test_a_cone_on_a_milled_part(self):
+        shape = block() + b.Cone(10, 4, 12, align=(b.Align.CENTER, b.Align.CENTER, b.Align.MIN))
+        _, said = drawn(shape, process="mill")
+        self.assertEqual([name for name, _ in said], ["sizes"], said)
+        self.assertEqual(drawn(shape, process="print")[1], [])
+
+
 if __name__ == "__main__":
     unittest.main()

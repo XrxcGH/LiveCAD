@@ -173,6 +173,12 @@ def part_gaps(item, sheets):
         yield "tolerance", "The title block states no general tolerance, so each shop takes its own."
     if not item.get("material") and not said(notes, "material"):
         yield "material", "The title block states no material."
+    if not printed and first.get("open") == "sizes":
+        yield "sizes", "Some sizes are left to the CAD model. Send the CAD file with the drawing."
+    if not printed and first.get("open") == "overall":
+        yield "sizes", "Only the overall sizes could be drawn. Send the CAD file with the drawing."
+
+
 def gaps(pages):
     """[{"rule", "text", "parts"}] of [(item, sheets)] of all made parts of an export, the worst first. `unseen`: the
     screws were not looked at."""
