@@ -1063,6 +1063,22 @@ def a_reset_under_a_finding_without_colors(page, api, load, folder, errors):
     assert (view["pose"], view["selection"]) == ({}, []), f"the old view is over Claude's reset: {view}"
 
 
+def the_camera_after_the_window_changed_its_size(page, api, load, folder, errors):
+    """A finding that goes out takes the camera back also after the window changed its size."""
+    text = window_text()
+    file = opened(page, api, load, folder, "sized.py", text)
+    before = settled(page, api)["view"]["camera"] or page.evaluate("app.viewer.cam")
+    finding(page, "Take the same space")
+    assert settled(page, api)["view"]["highlight"], "no finding is lit"
+    page.set_viewport_size({"width": 700, "height": 1290})
+    page.wait_for_timeout(700)
+    file.write_text(text.replace("Pos(-45, 0, 0)", "Pos(-30, 0, 0)"), "utf-8")
+    wait_until(page, "!Object.keys(app.view.highlight).length", 240)
+    page.wait_for_timeout(700)
+    after = settled(page, api)["view"]["camera"]
+    assert math.dist(after["target"], before["target"]) < 1, f"the camera stayed at the finding: {after['target']} from {before['target']}"
+
+
 def faults(page, api, load, folder, errors, each):
     for fault in each:
         page.set_viewport_size({"width": 850, "height": 1290})
@@ -1517,7 +1533,8 @@ def check(ready, model):
                 film_of_an_encoder_that_fails_or_stalls,
                 a_tab_shown_all_while_an_older_build_is_looked_at,
                 escape_after_a_build_that_takes_a_part_and_lowers_a_limit,
-                a_reset_under_a_finding_without_colors)),
+                a_reset_under_a_finding_without_colors,
+                the_camera_after_the_window_changed_its_size)),
             "spaced": lambda: spaced(page, api, load, model),
         }.items():
             if name in (sys.argv[1:] or [name]):

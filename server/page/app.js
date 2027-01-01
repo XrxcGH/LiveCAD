@@ -135,8 +135,9 @@ function resized() {
   const shape = viewer.size[0] / viewer.size[1];
   viewer.resize();
   if (viewer.size[0] / viewer.size[1] !== shape && follow && viewer.model && !goto && !nav.busy()) {
-    const to = fitted(animation?.to ?? viewer.cam, follow);
+    const to = fitted(animation?.to ?? viewer.cam, follow), was = view.camera;
     stopAnimation();
+    app.refitted?.(was, to);
     view.camera = viewer.cam = to;
     shareCamera({ camera: viewer.cam });
   }

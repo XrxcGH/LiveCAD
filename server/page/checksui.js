@@ -216,6 +216,9 @@ function release(stay = false) {
   if (!stay || same(app.view.camera, camera)) app.go(before.camera, null);
 }
 
+// A view that changed its size aims the camera anew: it is still where a finding put it.
+app.refitted = (was, to) => { if (lit && same(was, lit.camera)) lit.camera = to; };
+
 // Before playback, which shows other builds and sends nothing: later the colors would have no finding.
 export function unlight() { if (lit) release(); }
 
