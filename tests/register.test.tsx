@@ -45,12 +45,13 @@ const PANE = {
 } as const
 
 // Stands for the engine and the server. Answers the requests the plugin sent.
-async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', exported = EXPORTED as any, clock = {} as any, stopped = new Promise<void>(() => {}) } = {}) {
+async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', exported = EXPORTED as any, clock = {} as any, ran = () => {}, report = {} as any, stopped = new Promise<void>(() => {}) } = {}) {
   const sent: { path: string; port: number; token: string; body: any }[] = []
   Object.assign(clock, { advance: mock.clock(on).advance })
   on('command.register', () => ({ value: { command: 'cad' } }))
   on('tool.register', (_: unknown, e: any) => ({ value: { tool: `mcp__live-cad__${e.name}` } }))
   on('tool.call', { tool: 'Edit' }, () => ({ result: 'edited' }))
+  on('tool.call', { tool: ['Bash', 'PowerShell'] }, (_: unknown, e: any) => (ran(), e.command.startsWith('false') ? { isError: true, result: 'exit 1', text: 'exit 1' } : { result: 'ran' }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('env.get', () => ({ value: '/root' }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
@@ -74,7 +75,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
     const port = Number(host.split(':').at(-1))
     sent.push({ path, port, token: e.init.headers['X-Token'], body: e.init.body && JSON.parse(e.init.body) })
     const own = port === 5 ? state : { ...state, model: { path: '/work/arm.py', name: 'arm.py', files: ['/work/arm.py', '/work/sizes.py'] } }
-    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'export' ? sent.at(-1)!.body?.sheets ? LAID : exported : own)
+    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'report' ? report : path === 'export' ? sent.at(-1)!.body?.sheets ? LAID : exported : own)
     if (path === refused) return { value: { status: 400, ok: false, headers: {}, text: '{"error":"no such part: asm/bolt"}' } }
     return { value: { status: 200, ok: true, headers: {}, text } }
   })
@@ -229,6 +230,69 @@ test('an edit of a watched file answers with its build, and another file does no
   expect(sent.filter(one => one.path === 'saved')).toHaveLength(1)
 })
 
+test('a shell command that names a watched file answers with its new build, also when it failed', async ($, on) => {
+  const state: any = { ...OK, build: { ...OK.build, id: 1 } }
+  let next = 1
+  const sent = await begin($, on, { state, ran: () => { state.build = { ...state.build, id: next }; state.rev++ } })
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+  const shell = (command: string, tool = 'Bash', more = {}) => $.tool.call({ tool, command, ...more } as any)
+  const states = () => sent.filter(one => one.path === 'state?wait=20').length
+  expect((await shell('touch sizes.py')).context).toBeUndefined() // the same build
+  expect(states()).toBe(1)
+  next = 2
+  expect(String((await shell('python gen.py > Sizes.py', 'PowerShell')).context)).toContain('Live CAD, after this command:\n/work/bracket.py: ok')
+  next = 3
+  const failed = await shell('false; sed -i s/1/2/ /work/bracket.py')
+  expect(String(failed.context)).toContain('/work/bracket.py: ok')
+  expect(failed.isError).toBe(true)
+  next = 4
+  const asked = sent.length
+  for (const answer of [await shell('cat readme.md'), await shell('python sizes.py', 'Bash', { run_in_background: true })]) {
+    expect(answer.result).toBe('ran')
+    expect(answer.context).toBeUndefined()
+  }
+  expect(sent).toHaveLength(asked)
+})
+
+test('a shell command answers with a build that kept its id, and waits only when it saved a file', async ($, on) => {
+  const state: any = { ...OK, build: { ...OK.build, id: 1, status: 'setup' } }
+  let saves = false
+  let mtimeMs = 1
+  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs, isLink: false } }))
+  const sent = await begin($, on, { state, ran: () => { if (saves) { mtimeMs++; state.build = { ...state.build, status: 'error', error: { message: 'bad line', line: 1 } }; state.rev++ } } })
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+  const shell = (command: string) => $.tool.call({ tool: 'Bash', command } as any)
+  expect((await shell('git diff bracket.py')).context).toBeUndefined()
+  expect(sent.filter(one => one.path === 'state?wait=20')).toHaveLength(0)
+  saves = true
+  expect(String((await shell('cat > bracket.py <<EOF')).context)).toContain('bad line')
+})
+
+test('a shell command finds a name with an escaped space', async ($, on) => {
+  const state: any = { ...OK, model: { path: '/work/my part.py', name: 'my part.py', files: ['/work/my part.py'] }, build: { ...OK.build, id: 1 } }
+  await begin($, on, { state, ran: () => { state.build = { ...state.build, id: 2 }; state.rev++ } })
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: 'my part.py' })
+  expect(String((await $.tool.call({ tool: 'Bash', command: 'sed -i s/1/2/ my\\ part.py' } as any)).context)).toContain('/work/my part.py: ok')
+})
+
+test('a shell command with no running model asks nothing', async ($, on) => {
+  const started: any[] = []
+  const sent = await begin($, on, { started })
+  expect((await $.tool.call({ tool: 'Bash', command: 'python bracket.py' } as any)).result).toBe('ran')
+  expect([started, sent]).toEqual([[], []])
+})
+
+test('a server error leaves the shell command its own answer', async ($, on) => {
+  let runs = 0
+  const sent = await begin($, on, { state: OK, refused: 'state?wait=20', ran: () => { runs++ } })
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+  const answer = await $.tool.call({ tool: 'Bash', command: 'touch bracket.py' } as any)
+  expect(answer.result).toBe('ran')
+  expect(answer.context).toBeUndefined()
+  expect(runs).toBe(1)
+  expect(sent.filter(one => one.path === 'state?wait=20')).toHaveLength(1)
+})
+
 test('inspect lists copies once, and run answers with what the code printed', async ($, on) => {
   await begin($, on, { state: OK })
   expect(String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)).toContain('Parts:\nasm/{base, screw (2 of these)}')
@@ -336,6 +400,16 @@ test('export says how many of each to make, and what could not be drawn', async 
   expect(String(answer.result)).toContain('/work/out/Plate.pdf (2 KB), make 4\nNot drawn: Gear: too small')
 })
 
+test('a PDF export counts and names its sheets, the first 20', async ($, on) => {
+  const exported: any = { ...EXPORTED, titles: ['Gearbox', 'Plate'] }
+  await begin($, on, { exported })
+  const answer = async () => String((await $.tool.call({ tool: 'mcp__live-cad__export', path: 'a.pdf', agentId: 'a1' } as any)).result)
+  expect(await answer()).toContain('2 sheets: Gearbox, Plate\n')
+  exported.titles = Array.from({ length: 23 }, (_, i) => `P${i + 1}`)
+  expect(await answer()).toContain('23 sheets: P1, P2, ')
+  expect(await answer()).toContain('P20, and 3 more')
+})
+
 test('a cut list says how many bought parts have no vendor', async ($, on) => {
   await begin($, on, { exported: { files: [{ path: '/work/parts.csv', refs: [], count: 2, size: 1500 }], left: [], unsourced: 3 } })
   const answer = await $.tool.call({ tool: 'mcp__live-cad__export', path: 'parts.csv', agentId: 'a1' } as any)
@@ -348,11 +422,23 @@ test('a sheet of small parts is not told as one part to make', async ($, on) => 
   expect(String(answer.result)).toContain('Laser_Sheet_1.dxf (2 KB), 4 parts, 0% of the sheet')
 })
 
-test('film sends an absolute path and says that it goes on', async ($, on) => {
+test('film asks for a short wait, and says that it goes on and where it will be', async ($, on) => {
   const sent = await begin($, on)
   const answer = await $.tool.call({ tool: 'mcp__live-cad__film', path: 'machine.mp4', seconds: 45, agentId: 'a1' } as any)
-  expect(sent.find(one => one.path === 'film')?.body).toEqual({ path: '/work/machine.mp4', seconds: 45, wait: 120 })
-  expect(String(answer.result)).toContain('40% done')
+  expect(sent.find(one => one.path === 'film')?.body).toEqual({ path: '/work/machine.mp4', seconds: 45, wait: 5 })
+  expect(String(answer.result)).toContain('40% done. The film goes on in the window while the page stays open, and will be /work/machine.mp4.')
+})
+
+test('a report says when its film failed or is not done', async ($, on) => {
+  const exported: any = {}
+  await begin($, on, { state: OK, report: exported })
+  const report = async (film: string | null) => {
+    Object.assign(exported, { path: '/work/r.pdf', pages: 3, missing: [], film })
+    return String((await $.tool.call({ tool: 'mcp__live-cad__report', path: 'r.pdf', purpose: 'p', result: 'r', agentId: 'a1' } as any)).result)
+  }
+  expect(await report(null)).toBe('Saved /work/r.pdf, 3 pages.')
+  expect(await report('still running')).toContain('The film is still being made, so it is not in it.')
+  expect(await report('the page was closed')).toContain('The film failed: the page was closed.')
 })
 
 test('a measurement is a few short lines, without the mesh', async ($, on) => {

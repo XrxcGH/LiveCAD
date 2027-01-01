@@ -382,7 +382,7 @@ def drawn(folder, item, make):
 
 def drawing(model, work, path, folder):
     """The sheets of a drawing as JSON for drawing.py: the assembly when there is more than one kind of part, then each
-    part that is made. The answer names what could not be drawn, or not all of it, and why."""
+    part that is made. The answer names what could not be drawn, or not all of it, and why, and the titles of the sheets."""
     from cad_drawing import assembly, sheets  # only drawings need it
 
     items, left, out = [], [], []
@@ -408,7 +408,8 @@ def drawing(model, work, path, folder):
     if not out:
         raise ValueError("nothing here can be drawn: " + "; ".join(left or ["it is all bought"]))
     write(path, json.dumps(out, allow_nan=False).encode())
-    return left + list(dict.fromkeys(text for sheet in out for text in sheet.get("left", [])))
+    return (left + list(dict.fromkeys(text for sheet in out for text in sheet.get("left", []))),
+            [sheet["title"] for sheet in out])
 
 
 def standing(shape, limits):
@@ -421,7 +422,7 @@ def standing(shape, limits):
 
 
 def export(job):
-    model, left = titled(job), []
+    model, left, titles = titled(job), [], []
 
     copies = {}  # parts that share a mesh but not a name or color need a shape each, or the file mixes them up
 
@@ -469,7 +470,8 @@ def export(job):
             elif kind == "csv":
                 table(model, refs, path, job["supplies"])
             elif kind == "pdf":
-                left += drawing(model, item["drawing"], path, job["data"])
+                lacking, named = drawing(model, item["drawing"], path, job["data"])
+                left, titles = left + lacking, titles + named
             else:
                 shapes_ = [node(ref, own) for ref in (refs[:1] if own else refs)]
                 if own and kind in ("stl", "3mf") and model.part(refs[0]).get("process") == "print":
@@ -490,7 +492,7 @@ def export(job):
                         b.export_brep(whole, path)
             if not os.path.isfile(path) or not os.path.getsize(path):
                 raise ValueError(f"the {kind} export wrote nothing")
-    return {"left": left}
+    return {"left": left, "titles": titles}
 
 
 def cut(a, b_):

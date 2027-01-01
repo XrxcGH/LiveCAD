@@ -11,6 +11,16 @@ What changed for you in each version.
 - **Loads from a simulation.** Claude can give a simulation a name, such as "Lift", and the strength study of a part then takes its loads from that run. They are the forces and moments in the joints of the part, and its own weight and acceleration, at the moment when they are largest. The Checks panel says when the run is out of date, such as after a part got heavier or a joint moved. The loads are in `NAME.loads.json` beside the model.
 - **Your last model again.** When you come back to a conversation, the CAD panel offers the model that was open last. Nothing runs until you click it.
 
+### Changed
+
+- Claude opens a new design without waiting for the first build, and reads only the pages it needs of a long PDF.
+- `film` answers after a few seconds while the film goes on in the window.
+- `report` waits for a film that is still being made, and says when it failed or is not done.
+- A shell command that names a watched file and saves it answers with the build, as an edit does.
+- A PDF export lists the titles of its sheets.
+- Claude knows how to estimate how warm a part gets, and what to ask of a part that is shaken.
+- Claude keeps labels, materials, and studies outside `@kept` functions, so that changing one builds no shape again.
+
 ### Fixed
 
 - Claude was told to use the forces in a joint for the parts on both sides of it. They are right for the part that the joint moves. The part that holds the joint gets the opposite, turned with the joint. When a strength study in your model has loads that were copied from a simulation, ask Claude to take them from a run with a name instead.

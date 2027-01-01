@@ -139,16 +139,16 @@ class Queries:
 
     def export(self, targets, job):
         """Do the job of `exporting`. Each file appears whole, under its final name, or not at all. The answer names what
-        a drawing lacks."""
+        a drawing lacks, and the titles of its sheets."""
         temporary = [Path(f["path"]) for f in job["files"]]
         try:
-            left = self.query(job, 600)["left"]
+            answer = self.query(job, 600)
             for source, (path, kind, _) in zip(temporary, targets):
                 if kind == "pdf":  # the worker wrote the sheets
                     self.printed("drawing.py", source, path)
                 else:
                     os.replace(source, path)
-            return left
+            return answer
         except OSError as e:
             raise Bad(f"could not write the file: {e}")
         finally:
@@ -259,12 +259,14 @@ class Queries:
                 os.makedirs(path, exist_ok=True)
         except OSError as e:
             raise Bad(f"could not make the folder: {e}")
-        left += self.export(targets, job)
+        answer = self.export(targets, job)
+        left += answer["left"]
         files = [{"path": t, "refs": r, "count": len(r), "size": os.path.getsize(t)} for t, _, r in targets]
         with self.cond:
             self.say("export", f"Exported {os.path.basename(path)}", by, refs, detail=few(refs, 20))
             self.touch()
-        return {"files": files, "left": left} | ({"unsourced": unsourced} if unsourced else {})
+        return ({"files": files, "left": left} | ({"unsourced": unsourced} if unsourced else {})
+                | ({"titles": answer["titles"]} if answer.get("titles") else {}))
 
     def diff(self, build):
         """diff.json of a kept build, made at the first request."""
