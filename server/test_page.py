@@ -734,6 +734,106 @@ def turned(point, degrees):
     return [x, y * math.cos(a) - z * math.sin(a), y * math.sin(a) + z * math.cos(a)]
 
 
+# What a second look at the window found, each on a page of its own: a plate on a hinge, two boxes that overlap, and one
+# above the hinge that the plate swings into.
+WINDOW = """from build123d import *
+from motion import hinge
+plate = Pos(0, 30, 0) * Box(30, 40, HIGH)
+plate.label = "plate"
+hinge(plate, Axis.X, "Swing", limits=(0, LIMIT))
+a, b = Pos(-60, 0, 0) * Box(20, 20, 20), Pos(-45, 0, 0) * Box(20, 20, 20)
+a.label, b.label = "a", "b"
+stop = Pos(0, 25, 30) * Box(10, 10, 10)
+stop.label = "stop"
+for part in plate, a, b, stop:
+    part.material = "alu_g6061_t6"
+show(Compound(label="win", children=[plate, a, b, stop]))
+"""
+
+
+def window_text(high=5, limit=90):
+    return WINDOW.replace("HIGH", str(high)).replace("LIMIT", str(limit))
+
+
+def settled(page, api):
+    page.wait_for_timeout(700)
+    while True:  # a page on a slow machine hears of a change later
+        state = api("state")
+        page.evaluate(SEEN, state["rev"])
+        if api("state")["rev"] == state["rev"]:
+            return state
+
+
+def checked(page, api):
+    for _ in range(480):
+        state = api("state")
+        if (state["checks"] or {}).get("build") == state["build"]["shown"] and not state["checks"]["running"]:
+            return state
+        page.wait_for_timeout(500)
+    raise AssertionError("the checks do not end")
+
+
+def opened(page, api, load, folder, name, text):
+    """A model in a page that was just loaded, with a plain view and no panel."""
+    file = folder / name
+    file.write_text(text, "utf-8")
+    assert api("open", {"path": str(file), "wait": 240})["build"]["status"] == "ok"
+    checked(page, api)
+    api("view", {"pose": {}, "selection": [], "highlight": {}, "ghost": [], "hidden": [], "section": None, "stress": None, "by": "claude"})
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    wait_until(page, "app.viewer.model && app.viewer.model.id === app.state.build.shown")
+    if page.locator("#dock").is_visible():
+        page.locator("#dockClose").click()
+    return file
+
+
+def finding(page, text):
+    run_tool(page, "Checks panel")
+    page.locator(".check-row.entry:visible", has_text=text).first.click(timeout=240_000)
+
+
+def window_faults(page, api, load, folder, errors):
+    for fault in FAULTS:
+        page.set_viewport_size({"width": 850, "height": 1290})
+        fault(page, api, load, folder, errors)
+    page.set_viewport_size({"width": 850, "height": 1290})
+
+
+FAULTS = []
+
+
+def reset_under_a_finding(page, api, load, folder, errors):
+    """Claude resets the view while a strength finding is lit: the page must not put its own old view over that."""
+    text = LOADED.replace("SIZE", "10").replace("show(", 'hinge(block, Axis((230, 200, 50), (0, 0, 1)), "Swing", limits=(0, 90))\nshow(')
+    opened(page, api, load, folder, "reset.py", text)
+    drawn = "!!app.view.stress && !!document.querySelector('.stress-legend')?.getClientRects().length"
+    own = {"pose": {"Swing": 40}, "selection": ["loaded/block"]}
+
+    def view():
+        seen = settled(page, api)["view"]
+        return {"pose": seen["pose"], "selection": seen["selection"]}
+
+    # The page's own picture fails: what the finding changed is put back.
+    assert not errors, errors
+    api("view", {**own, "by": "claude"})
+    settled(page, api)
+    page.route("**/api/field?*", lambda route: route.abort())
+    finding(page, "arm")
+    page.wait_for_timeout(1500)
+    assert view() == own, f"a stress picture that fails leaves the view of its finding: {view()}"
+    page.unroute("**/api/field?*")
+    errors.clear()  # of the fetch that was cut on purpose
+    page.locator(".check-row.entry:visible", has_text="arm").first.click()
+    wait_until(page, drawn)
+    api("view", {"pose": {}, "selection": [], "stress": None, "by": "claude"})
+    page.wait_for_timeout(1500)
+    assert view() == {"pose": {}, "selection": []}, f"the page puts its old view over Claude's reset: {view()}"
+
+
+FAULTS.append(reset_under_a_finding)
+
+
 def stressed(page, api, load, folder):
     """A strength finding keeps its picture through a build, with the arrow of a section in the middle of the part."""
     loaded = folder / "loaded.py"
@@ -1139,6 +1239,7 @@ def check(ready, model):
         fixed(page, api, load, picture, model.parent, errors)
         by_hand(page, api, load, model.parent, errors)
         stressed(page, api, load, model.parent)
+        window_faults(page, api, load, model.parent, errors)
         assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
 
         spacing, faults = (HERE / "test_spacing.js").read_text("utf-8"), []

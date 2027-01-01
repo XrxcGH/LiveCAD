@@ -339,7 +339,8 @@ function drawStress() {
   showStress(viewer, entry.refs, entry).catch(error => {
     stressed = null;
     complain(error.message);
-    update({ stress: null });
+    unlight();  // what the finding changed is put back
+    if (view.stress) update({ stress: null });
   });
 }
 

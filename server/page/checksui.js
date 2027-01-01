@@ -246,8 +246,8 @@ function relight(entry) {
 // At every change of the page, also while the panel is closed: what is lit stays as the checks have it, or goes.
 export function follow() {
   if (!lit) return;
-  // The stress picture could not be drawn, or someone else changed it; or another model was opened.
-  if (lit.set.stress && app.view.stress !== lit.set.stress && lit.build === app.state.build.shown || lit.path !== app.state.model?.path) return release();
+  // Someone else changed the stress picture, or opened another model: the view is theirs, and nothing is put back.
+  if (lit.set.stress && app.view.stress !== lit.set.stress && lit.build === app.state.build.shown || lit.path !== app.state.model?.path) return void (lit = null);
   settle();
   const { checks, mass, build } = app.state, measured = build.summary?.requirements;
   const seen = JSON.stringify([checks, mass, measured, app.viewer.model?.id]);
