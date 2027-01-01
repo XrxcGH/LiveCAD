@@ -1625,9 +1625,18 @@ STEPS = """async () => {
     steps.push(sum / (now.length / 4));
     before = now;
   }
+  // One second and more after the post has come, nothing moves: the frame as the video reaches it, and drawn alone.
+  const late = Math.round(timeline.starts[2] * 15) / 15 - 0.2, frames = [];
+  for (const from of [timeline.starts[1] - 0.2, late]) {
+    for (let t = from; t < late - 1e-9; t += 1 / 15) await drawFrame(studio, replay, t, options, size, app.viewer.cam, ctx);
+    await drawFrame(studio, replay, late, options, size, app.viewer.cam, ctx);
+    frames.push(ctx.getImageData(0, 0, ...size).data);
+  }
+  let short = 0;
+  for (let k = 0; k < frames[0].length; k += 4) short += Math.abs(frames[0][k] - frames[1][k]);
   replay.forget();
   disposeStudio(studio);
-  return { steps, starts: timeline.starts };
+  return { steps, starts: timeline.starts, short: short / (frames[0].length / 4), after: late - timeline.starts[1] };
 }"""
 
 
@@ -1645,6 +1654,8 @@ def filmed_shading(page, api, folder):
     second, third = (round(s * 15) for s in starts[1:3])
     jump, moved = max(steps[second - 3:third - 3]), max(steps[third - 3:third + 12])
     print(f"video: largest step as the post comes {jump:.2f}, as it changes its group {moved:.2f} of 255", flush=True)
+    print(f"video: {seen['after']:.1f} s after the post came, {seen['short']:.2f} from where it comes to rest", flush=True)
+    assert seen["after"] > 1 and seen["short"] < 0.1, f"the floor stops partway: {seen['short']:.2f}"
     assert moved < 0.1, f"a part that changed its group leaves and comes again: {moved:.2f}"
     assert jump < JUMP, f"the floor or its shadow jumps: {jump:.2f}"
 
