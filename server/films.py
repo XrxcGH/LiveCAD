@@ -97,6 +97,10 @@ class Films:
         except (queue.Empty, Bad) as e:  # too slow or too much memory: the parts show without their steps
             print(f"could not find the steps: {e}", file=sys.stderr)
         finally:
+            if reply is None:  # it ended the worker: a later build must not try the same part again
+                under_way = next((m for m in job["parts"].values() if m not in run["ready"]), None)
+                if under_way:
+                    told({"mesh": under_way})
             self.done_with(worker, reply)  # first, so that a job that waits for it finds it
             with self.cond:
                 if self.tracer is worker:

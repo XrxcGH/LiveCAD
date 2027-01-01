@@ -1583,6 +1583,24 @@ class Units(unittest.TestCase):
         worker.ask({"job": "traced"}, 10)
         self.assertEqual([json.loads(line)["job"] for line in lines], ["stop", "traced", "stop"])
 
+    def test_a_part_that_ends_the_search_is_not_tried_again(self):
+        app, worker = self.app, FakeWorker()
+
+        def dies(job, timeout, progress=None):
+            progress({"mesh": "a"})  # done with, and the worker ends in the next one
+
+        worker.ask = dies
+        with app.cond:
+            app.workers.add(worker)
+            app.parts = {ref: {"mesh": ref} for ref in ("a", "b", "c")}
+            app.plan_steps(1, "m.py", None)
+            app.trace(worker, 1)
+        self.until(lambda: not app.tracer)
+        self.assertEqual(app.tracing["ready"], ["a", "b"])
+        with app.cond:  # the next build changed nothing
+            app.plan_steps(2, "m.py", {"added": [], "changed": []})
+        self.assertEqual(list(app.tracing["parts"]), ["c"])  # only the one it never got to
+
     def test_troubles_counts_mass_limits_that_are_over(self):
         app = self.app
         app.checks = {"overlaps": [], "loose": [], "motion": [], "making": [], "strength": [], "unclosed": ["M/Skin~2"]}
