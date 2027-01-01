@@ -169,6 +169,14 @@ STRESS = """async ref => {
   clearStress(app.viewer);
   return seen;
 }"""
+# Comes back once the page has the state with this number.
+SEEN = """async rev => {
+  const { app } = await import('/static/store.js');
+  for (let i = 0; app.state.rev < rev; i++) {
+    if (i > 600) throw Error('the page does not get the state');
+    await new Promise(done => setTimeout(done, 50));
+  }
+}"""
 PLAY = """data => new Promise((done, fail) => {
     const video = document.querySelector('video');
     video.onloadeddata = () => done([video.duration, video.videoWidth, video.videoHeight]);
@@ -238,7 +246,11 @@ def fixed(page, api, load, picture, folder, errors):
 
     def settle():
         page.wait_for_timeout(700)
-        return api("state")
+        while True:  # a page on a slow machine hears of a change later
+            state = api("state")
+            page.evaluate(SEEN, state["rev"])
+            if api("state")["rev"] == state["rev"]:
+                return state
 
     before = picture()
     page.evaluate(LOSE)
