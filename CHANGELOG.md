@@ -31,6 +31,7 @@ What changed for you in each version.
 - A file that Claude wrote no longer shows as what the next build was for, nor as a caption in a film.
 - A report made while the checks still run says so, and one during which a save failed is not written as if all were well.
 - Access keys with a number in their name, and passwords with a suffix, no longer reach the model script.
+- A tab picked while an older build is on screen no longer hides every part when you go back to Live.
 - A nut on a rod thicker than its thread is an overlap.
 - The shaft of a stepper motor on a joint of its own no longer overlaps the motor's body.
 - A film whose encoder fails gives its reason also while a build loads, and one whose encoder stalls can be canceled, also at its last step.
