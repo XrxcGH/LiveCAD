@@ -38,6 +38,7 @@ With several models open, name the one you mean with `model`.
 The person opened this window to watch each part being made, not to see finished pieces appear. So:
 
 - **One made part, one save.** Never write a whole sub-assembly, or several files, and then save. Write the first part and save it before you think about the second, also in a design you already have in your head.
+- **Save in the order in which one would assemble:** what goes on a shaft before the retaining ring that holds it, and the cover last. The window shows each new part going in, and one that the part before it has shut out only fades in.
 - **A part with more than a few features comes in several saves:** the blank, then its bores and pockets, then holes, ribs, and broken edges. Show a change as a change: edit the part that is there.
 - Equal copies come with their part. Bought parts come with the part that holds them: a bearing with its housing, screws with their plate.
 - Before each one, say in `view` what comes now: "Front plate: bearing bores next."
