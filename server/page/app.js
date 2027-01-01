@@ -239,6 +239,8 @@ function loadModel() {
     modelPath = path;
     liveModel = model;
     if (app.past) return;
+    // These keep what was there before them, which was of the other model.
+    if (opened && ['section', 'explode', 'compare', 'move'].includes(dialogId())) closeDialog(true);
     leave();
     const was = viewer.boxOf([]);
     show(model);

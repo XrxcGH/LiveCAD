@@ -910,6 +910,26 @@ def worst_position_under_a_simulation(page, api, load, folder, errors):
 FAULTS.append(worst_position_under_a_simulation)
 
 
+def section_of_another_model(page, api, load, folder, errors):
+    """Escape after another model was opened does not cut the new model where the old one was cut."""
+    opened(page, api, load, folder, "cut.py", window_text())
+    api("view", {"section": {"axis": "x", "offset": 5, "flip": False}, "by": "claude"})
+    settled(page, api)
+    run_tool(page, "Section view")
+    page.locator("#dialog").wait_for()
+    other = folder / "uncut.py"
+    other.write_text(MACHINE, "utf-8")
+    assert api("open", {"path": str(other), "wait": 240})["build"]["status"] == "ok"
+    wait_until(page, "app.viewer.model.id === app.state.build.shown && app.viewer.model.parts.length === 3", 240)
+    settled(page, api)
+    page.keyboard.press("Escape")
+    view = settled(page, api)["view"]
+    assert view["section"] is None, f"the new model is cut as the old one was: {view['section']}"
+
+
+FAULTS.append(section_of_another_model)
+
+
 def stressed(page, api, load, folder):
     """A strength finding keeps its picture through a build, with the arrow of a section in the middle of the part."""
     loaded = folder / "loaded.py"
