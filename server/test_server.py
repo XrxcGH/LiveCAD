@@ -1470,7 +1470,7 @@ class Units(unittest.TestCase):
         from unittest import mock
         app = self.app
         self.show()
-        app.parts, app.weighed = {"M/a": {"ref": "M/a"}}, {"total": 1, "missing": [], "surfaces": []}
+        app.parts, app.weighed = {"M/a": {"ref": "M/a"}}, {"total": 1, "missing": [], "surfaces": [], "limits": []}
         stand_ins = {"materials": lambda: None, "parts_list": lambda: ([], [], [], []), "supplies": lambda: {},
                      "pictured": pictured, "printed": lambda *a: {"pages": 1}}
         with mock.patch.multiple(app, **stand_ins), mock.patch("binder.listed", lambda *a: []):
