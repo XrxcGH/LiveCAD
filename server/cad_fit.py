@@ -408,6 +408,8 @@ def fit(build, kept, seconds, told=()):
     # except what moves on a joint of its own in an assembly of open_builds
     joint = np.array([p.get("kit") and p.get("joint") or "" for p in parts])
     apart = (unit[first] != unit[second]) | (joint[first] != joint[second])
+    drawn = np.array([units.setdefault(p.get("drawn") or -i, i) for i, p in enumerate(parts, 1)])  # never held against itself
+    apart &= drawn[first] != drawn[second]
     first, second = first[apart], second[apart]
     own = np.array([build.header(r)["bbox"] for r in refs], float)
     near_ = meet(own[:, 0], own[:, 1], matrices, first, second)

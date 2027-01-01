@@ -27,6 +27,7 @@ What changed for you in each version.
 - A report made while the checks still run says so, and one during which a save failed is not written as if all were well.
 - Access keys with a number in their name, and passwords with a suffix, no longer reach the model script.
 - A nut on a rod thicker than its thread is an overlap.
+- The shaft of a stepper motor on a joint of its own no longer overlaps the motor's body.
 
 ## 0.6.0
 

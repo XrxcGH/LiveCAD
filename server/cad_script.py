@@ -371,8 +371,12 @@ def parts_of(roots):
                 if outermost:
                     sold = checked(order, ref)
             modeled = fastener_of(shape)  # with a modeled thread it is a body and a thread: the body stands for it
+            first = len(parts)
             for i, child in enumerate(shape.children):
                 walk(child, ref + "/", None, color, forced, unit, carrier, sold, counts, kit, None if i else modeled, needs)
+            if type(shape).__name__ == "StepperMotor":  # its shaft is drawn into its body, which has no bore for it
+                for *_, extra in parts[first:]:
+                    extra["drawn"] = ref
         elif shape._wrapped is not None and not shape.wrapped.IsNull():
             placed = shape.wrapped.Located(shape.global_location.wrapped)
             material = material_of(shape)
