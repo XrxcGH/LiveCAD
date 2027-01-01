@@ -24,7 +24,7 @@ const HEAVY = 600_000;
 export const STUDIO = { light: ['#f2f5f8', '#c2ccd8'], dark: ['#4b5561', '#22272d'] };
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
-export function createViewer(canvas, onRender, onGizmo) {
+export function createViewer(canvas, onRender, onGizmo, onCut) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false });
   renderer.localClippingEnabled = true;
   renderer.setClearColor('#000000', 0);
@@ -409,6 +409,12 @@ export function createViewer(canvas, onRender, onGizmo) {
     part.worldBox.copy(part.bbox).applyMatrix4(part.pose);
   }
 
+  // Where a point of a part lands with the joints in another pose. The part is left there until the next apply().
+  v.landing = (point, part, joints) => {
+    pose(part, v.view, v.model.box.getCenter(new THREE.Vector3()), placer(v.model.joints, { pose: joints })(part.ref, part.info.joint));
+    return v.project(point, part);
+  };
+
   function styleDiff(assembly, view, center, color, opacity, clip) {
     const edge = new THREE.Color(color).multiplyScalar(0.55).getStyle();
     assembly.material({ opacity, clip });
@@ -561,7 +567,7 @@ export function createViewer(canvas, onRender, onGizmo) {
     v.request();
   };
 
-  // ---- Move gizmo: a stand-in object at the part's center carries the drag ----
+  // ---- Handles: a stand-in object at the center of the part to move, or on the cut, carries the drag ----
 
   const proxy = new THREE.Object3D();
   scene.add(proxy);
@@ -572,8 +578,12 @@ export function createViewer(canvas, onRender, onGizmo) {
   let moving = null;
   gizmo.addEventListener('change', () => v.request());
   gizmo.addEventListener('objectChange', () => {
-    const position = proxy.position.clone().sub(moving.center).sub(moving.offset);
     const round = x => Math.round(x * 100) / 100 || 0;
+    if (!moving) {
+      const { axis } = v.view.section, [min, max] = v.cutRange();
+      return onCut(proxy.position[axis] = Math.min(max, Math.max(min, round(proxy.position[axis]))));
+    }
+    const position = proxy.position.clone().sub(moving.center).sub(moving.offset);
     onGizmo(moving.ref, {
       position: position.toArray().map(round),
       rotation: [proxy.rotation.x, proxy.rotation.y, proxy.rotation.z].map(r => round(r / DEG)),
@@ -581,15 +591,23 @@ export function createViewer(canvas, onRender, onGizmo) {
   });
   v.gizmo = gizmo;
   v.gizmoRef = null;
+  v.cutRange = () => null; // app.js answers [min, max] while an arrow pulls the section along its axis
   function syncGizmo() {
-    const part = v.gizmoRef && v.model?.byRef.get(v.gizmoRef);
-    if (!part || !part.visible) { gizmo.detach(); moving = null; return; }
-    moving = part;
+    const part = v.gizmoRef && v.model?.byRef.get(v.gizmoRef), cut = v.cutRange() && v.model && v.view.section;
+    moving = part?.visible ? part : null;
+    if (!moving && !cut) { gizmo.detach(); return; }
+    for (const axis of 'XYZ') gizmo[`show${axis}`] = !!moving || axis.toLowerCase() === cut.axis;
+    if (!moving) gizmo.setMode('translate');
     if (!gizmo.dragging) {
-      const move = moveOf(v.view, part.ref);
-      proxy.position.copy(part.center).add(part.offset);
-      if (move) proxy.position.add(vec(move.position));
-      proxy.quaternion.setFromRotationMatrix(part.pose);
+      if (moving) {
+        const move = moveOf(v.view, part.ref);
+        proxy.position.copy(part.center).add(part.offset);
+        if (move) proxy.position.add(vec(move.position));
+        proxy.quaternion.setFromRotationMatrix(part.pose);
+      } else {
+        v.boxOf([]).getCenter(proxy.position)[cut.axis] = cut.offset;
+        proxy.quaternion.identity();
+      }
       proxy.updateMatrixWorld();
     }
     if (gizmo.object !== proxy) gizmo.attach(proxy);

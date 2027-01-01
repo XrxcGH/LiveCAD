@@ -11,7 +11,7 @@ The person watches the model in a 3D window while you edit its source. Work so t
 
 Each model file has its own window and its own history. So give every new design its own folder and file, and never build it in the file of another.
 
-1. **Open the window first**, before any research or planning. Write the script with only its name, and `open` it:
+1. **Open the window first.** Write the script with only its name, `open` it with `wait: 0`, then research:
 
    ```python
    from build123d import *
@@ -22,7 +22,7 @@ Each model file has its own window and its own history. So give every new design
    The person sees a new, empty window with that name. What you `say` in `view` shows in it, so say each thing you look up as you start it.
 2. **Ask everything at once**, within the first minutes, so that the person can leave and nothing waits for them later. See Ask first.
 3. **Look up the rest** at the same time as you ask. See Requirements.
-4. **Lay it out.** Put each sub-assembly in as a simple block of the right size in the right place, and check reach, clearance, and mass while a change is still cheap. Give each sub-assembly its share of the total that the requirements allow, less a reserve of 10 percent, as `assembly.max_mass` in kg: every build then says which one is over. Weigh the fasteners too.
+4. **Lay it out.** Put each sub-assembly in as a simple block of the right size in the right place, and check reach, clearance, and mass while a change is still cheap. Give each sub-assembly its share of the total that the requirements allow, less a reserve of 10 percent, as `assembly.max_mass` in kg, set last, as a cut drops it: every build then says which one is over. Weigh the fasteners too.
 5. **Write the interfaces down** in one module, `layout.py`, before you draw a part: for every place where two sub-assemblies or two parts of different files meet, the plane, the origin, the bolt pattern, the bore, and the gap, each as a named constant or a `Plane`. Both sides import it, so they cannot disagree.
 6. **Build one sub-assembly at a time**, each in its own file that the main script imports. The person watches every part arrive. With the interfaces fixed, agents can build large ones side by side, one file each: give each agent its rows of `layout.py` and `requirements.md`.
 
@@ -32,7 +32,7 @@ With several models open, name the one you mean with `model`.
 
 1. Write a build123d script (`from build123d import *`) with its dimensions as named constants at the top, in millimeters. Give each part a `label` (see Names and numbers) and a `material`, such as `bd_materials.resolve("petg")` (`import bd_materials`), which sets its mass and its color. Assign the whole model to `result`, as one shape or as `Compound(label="name", children=[...])`. With hundreds of parts, group them into labeled sub-Compounds of about 50: one flat Compound gets much slower as it grows.
 2. Call `open` once with the script's path. The script runs then, and again each time it or a local module it imports is saved.
-3. Each `Edit` or `Write` of such a file answers with its build: the error and its line, or the size, the volume, and what changed. Read it before the next step. After a change made another way, such as by a shell command, call `inspect`.
+3. Each `Edit` or `Write` of such a file, or shell command that names and saves it, answers with its build: error and line, or size, volume, and what changed. Read it first. No build in the answer: call `inspect`.
 4. Compare the numbers with what you meant. A volume that did not change means the feature did not happen.
 
 Save after each part, or after each feature of a complex one, so that the person sees each step. Small parts that belong together, such as spacers and screws, come in one save. Tell them what you are doing with a short `say` in `view`, at each new part and each finding.
@@ -100,7 +100,7 @@ When something new comes up later, do not fill it in. Put the question to the pe
 Limits of a field, a client, or a competition are not built in. Never fill one in from memory. They come from the person, from a document they give you, or from the official source that their request points to.
 
 - **Look things up at the same time.** One or two facts you look up yourself. For more, give each topic to its own `live-cad:researcher` agent, all in one message: two or three for a mechanism, about six for a whole machine. Tell each one the exact facts you need, where to look first, and what the others look up, so that no two read the same pages. Each one brings back the number, its unit, and where it stands: the document, its version, and the page or section. What it did not find, it says so, and that is a question for the person.
-- **Use the official document**: the manual, the standard, the drawing, or the maker's data sheet, in its newest version with its corrections. Other pages only help to find it. Confirm a number that the whole design rests on in a second place, such as the drawing.
+- **Use the official document**: manual, standard, drawing, or data sheet, newest version and corrections. Other pages only help find it. Of a long PDF read only the pages needed, never convert it whole. Confirm a number the design rests on in a second place.
 - **Have it read twice** for a whole machine: when the answers are in, one more researcher opens the documents again for the numbers that set the main sizes, limits, and loads, and tries to prove each one wrong. Lay out meanwhile, and build on them once they are confirmed.
 - **Write them down** in `requirements.md` beside the model, in these three tables, and the numbers also as named constants in a module that the parts import. The project report reads the tables, so keep the heads as they are. The source is a document and its page, "the person" with the date, or the calculation. A line without a source is an open question. `Result` is `met`, `not met`, or `not checked`.
 
@@ -153,14 +153,14 @@ hinge(gear, Axis((36, 0, 0), (0, 0, 1)), "Second Gear", follows=("Motor", -18 / 
 - Nest the tree as the machine moves: the forearm inside the upper arm, so that the shoulder carries the elbow. `on="Shoulder"` says it when the tree does not.
 - Build the model where every joint is at 0. The checks then move each joint through its limits, the others at 0, and name what collides and where.
 - Two joints that can collide with each other only in some poses need your own look: `pose({"Shoulder": 90, "Elbow": -120})` in `run`, then `measure`. Go through every pose the machine will really use.
-- `view(pose={...})` shows a pose to the person, who has a slider for each joint in the Motion panel.
+- `view(pose={...})` shows a pose to the person, who can also drag a part that a joint moves, or use its slider in the Motion panel.
 
 ## Run it by real physics
 
 `simulate` answers what a pose cannot: does the motor lift it, how fast, does it stop in time, does it tip, does the grip hold. It needs the joints, and a material or density on every part.
 
 ```python
-motor("Shoulder", torque=2.6, speed=5880, ratio=48)   # one motor, from its data sheet
+motor("Shoulder", torque=2.6, speed=5676, ratio=48)   # one motor, from its data sheet
 friction("Shoulder", 0.5)
 load("ARM-000 Arm/ARM-301 Gripper", 2.0)               # kg that it carries
 goal("Shoulder", 90, at=0.2); goal("Shoulder", 0, at=2)
@@ -168,15 +168,15 @@ goal("Shoulder", 90, at=0.2); goal("Shoulder", 0, at=2)
 
 - Take torque and speed from the data sheet of the part, never from memory. Friction and efficiency are rarely known: ask, or try the best and the worst case and say so.
 - A motor that needs over half of its stall torque for longer than a moment gets hot. Change the ratio or the motor, and simulate again.
-- Use the largest `force` and `moment` through a joint as the loads of the `strength` study of the parts around it. They already include the speed at which things start and stop. The moment is about the joint's point, and the sideways push of gear teeth or a belt is not in them: add it yourself, torque divided by the pitch radius, times 1.06 for teeth of 20°.
+- For the `strength` study of a part on either side of a joint, give the run a `name` first, then take its loads in the script with `from_run("Lift", "Shoulder", {"Elbow": faces})`: the joint that holds the part, and the joints that it carries. The check says when the run is out of date. By hand: the `force` and `moment` in the answer act on the part that the joint moves, in the axes of the model as built, which turn with that part, the moment about the joint's point. The part that holds the joint gets the opposite, turned by the joint's value at that time (print `joints["Shoulder"].value` in `control`; on a slide, the point has also moved along by it), less what the teeth or the belt take of the moment about the axis of a joint with `follows`. Both include the speed at which things start and stop. What gear teeth or a belt push is not in the loads, also not in those of `from_run`: add it yourself, torque divided by the pitch radius, times 1.06 for teeth of 20°.
 - Loose things (`free`), a `floor`, and `touching()` cost time: use them only for what you ask. One of these runs takes the most time the first time.
 - The person sees each run play. `film` with `motion: "simulation"` ends the video with it.
 
 ## Large models
 
-- Give every part its own function or file, and build an assembly from them, so that one part can change alone.
+- Give every part its own function or file, so that one can change alone.
 - Place copies with `part.moved(Location(...))`. It keeps the part's own place, which some bought parts have, such as bearings. Copies share one mesh, so hundreds of screws cost as much as one.
-- Put `@kept` (`from keep import kept`) before each function that builds a part. A save then builds only the parts whose code or numbers changed.
+- Put `@kept` (`from keep import kept`) before each function that makes a shape, and set labels, materials, and studies on what it returns: only changed shapes build.
 - Work on a part in its own file, then open the assembly.
 - `film` saves the history as a video, as a timelapse or in real time. Its `camera` can turn around the model, follow the parts being added, zoom out as the model grows, stand still, or turn as the window did. For the ones that keep an angle, set that angle first with `view`. When the model has joints, add `motion`: at the end the machine runs, through each joint or through the poses of its real work. The captions are what you said with `say`, so say what a person would want to read there.
 
@@ -186,7 +186,7 @@ When a design is done, or the person asks for a summary, write the project repor
 
 1. Run `check`, and fix or explain what it finds.
 2. Bring `Result` in `requirements.md` up to date.
-3. `export` the files to hand over: `.step`, the flat patterns, the drawings, the cut list, and the video with `film`. Ask for all of them in one message: the video is made in the window while the rest is written.
+3. `export` the files to hand over: `.step`, the flat patterns, the drawings, and the cut list. In one message send `film` first, then these, then `report`: the film goes on in the window, and `report` waits for it.
 
 Say plainly in `result` what falls short. Read its answer: it names what was missing.
 
@@ -215,7 +215,8 @@ What the person selects, moves, or notes arrives with their next message, and in
 ## Check before you say it is right
 
 - Call `check` after each sub-assembly and at the end. It lists a finding in full once, and later only what is new. It answers with the parts that cut into each other or touch nothing, the parts that cannot be made as they are, and the stress studies. Do not write such checks yourself. Fix what it finds, or say why it is meant to be so.
-- Give the parts that carry the load a study, with the real loads and where they come from. A study is of one part, fixed and loaded by hand. It gives stress, bending, buckling under those loads, and the lowest natural frequency, and says nothing about fatigue or impact. When something shakes the part, such as a motor, give `above=` in Hz, and what the part carries with `carried(faces, kg)`: without that mass the frequency comes out far too high. When a force acts, or the center of such a mass stands, away from the faces that hold it, give that point as `at=(x, y, z)`: its moment often counts for more than the force.
+- Give the parts that carry the load a study, with the real loads and where they come from. A study is of one part, fixed by hand, with loads by hand or from a simulation. It gives stress, bending, buckling under those loads, and the lowest natural frequency, and says nothing about fatigue or impact. When something shakes the part, such as a motor, give `above=` in Hz (shaken at up to F Hz with A g: `above=2*F`, and a load `acceleration` of 1.33 × A along the shaking, or along each axis in turn when the direction is not known, with the weight on top; not for random vibration), and what the part carries with `carried(faces, kg)`: without that mass the frequency comes out far too high. When a force acts, or the center of such a mass stands, away from the faces that hold it, give that point as `at=(x, y, z)`: its moment often counts for more than the force.
+- Heat: in still air a part about as warm everywhere gets watts / (h × outer area in m²) warmer than the room. h is 5 to 10 W/m²K: judge with 5. `inspect` gives the area of all faces, also those inside. Ask for the watts: room temperature plus that rise must stay under `bd_materials.resolve(name).material.max_service_temp.min`, in °C (wood, paper, and textile have none). This leaves out hot spots, sun, a closed case, and heat that flows into other parts.
 - Measure the rest with `run`: clearances of moving parts, hole spacing, and what the requirements ask for. Move a mechanism through its positions there.
 - For standard parts use `bought` and `bd_warehouse`, not a shape of your own. For what they lack, take the part from McMaster-Carr unless the person names another supplier, and use its STEP file: from the part's own page, one part at a time, only those the design needs, once the person allows the download. If the page does not let you, ask the person for the file. Keep these files in the project folder: they are the supplier's, so do not publish them or put them in a public repository. From other suppliers take files only where their terms allow it.
 - Say what you did not check.

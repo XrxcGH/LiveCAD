@@ -29,8 +29,8 @@ export type CadState = {
     moves: Record<string, { position: Point; rotation: Point }>
     pose: Record<string, number>
   }
-  // In grams; `missing` of a limit is how many of its parts have no mass.
-  mass: { total: number; center: Point; missing: string[]; limits?: { ref: string; mass: number; max: number; missing: number }[] } | null
+  // In grams; `missing` of a limit is how many of its parts have no mass: those in `missing` and in `surfaces`.
+  mass: { total: number; center: Point; missing: string[]; surfaces?: string[]; limits?: { ref: string; mass: number; max: number; missing: number }[] } | null
   checks: Checks | null
   simulation: Simulation | null
   look: Record<string, { material?: string | null; density?: number | null; color?: string | null }>
@@ -47,6 +47,7 @@ export type Simulation = {
   done: number
   error: string | null
   output: string
+  name?: string | null  // under which its loads were kept
   summary: {
     joints: Record<string, {
       end: number; speed: number; force: [number[], number]; moment: [number[], number]
@@ -133,6 +134,7 @@ declare module 'claude-code' {
     'live-cad': {
       models: Shaped<Record<string, Model>>
       current: Shaped<string>
+      last: Shaped<string>
       entries: Shaped<Entry[]>
       limits: Shaped<Limits>
     }

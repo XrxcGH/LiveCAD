@@ -16,7 +16,7 @@ Units are millimeters, degrees, mm³, and mm². Z is up.
 
 The server listens on `127.0.0.1` only, on `--port` or a free port; when the port given stays taken for 5 s, it takes a free one and makes a new random token, because an open page would still send the old one to the old port. It prints one JSON line on stdout when it is ready: `{"url": "http://127.0.0.1:PORT/?t=TOKEN", "port": PORT, "token": "TOKEN"}`.
 
-- The token comes from the environment variable `LIVE_CAD_TOKEN`, or is random. It is not taken from the command line, which other users of the machine can read.
+- The token comes from the environment variable `LIVE_CAD_TOKEN`, or is random. It is not taken from the command line, which other users of the machine can read. Model scripts get neither it nor any other variable whose name looks like a key, token, or password, except those of `uv`.
 - Every `/api/` request needs it, as an `X-Token` header or a `t` query value. Otherwise: 403.
 - A request whose `Host` is not `127.0.0.1:PORT` or `localhost:PORT` gets 403.
 - `/` and `/static/` need no token. They hold no private data.
@@ -71,7 +71,7 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
     "bracket/post": { "material": "petg", "density": null, "color": "#e8a33d", "opacity": 1 },
     "bracket/post#face2": { "color": "#d33" }
   },
-  "mass": { "total": 58.2, "center": [x,y,z], "missing": ["bracket/screw"],     // grams, moves and pose ignored; null without a model
+  "mass": { "total": 58.2, "center": [x,y,z], "missing": ["bracket/screw"], "surfaces": [],     // grams, moves and pose ignored; null without a model
             "limits": [ { "ref": "bracket", "mass": 58.2, "max": 50, "missing": 1 } ] },   // see Mass limits
   "checks": null,                  // or what was found in the shown build, see Checks
   "measure": null,                 // or the last answer of /api/measure
@@ -99,11 +99,11 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `GET /api/state?wait=60` | | The state, after waiting up to `wait` seconds for a running build to end. With a wait above 0, the watched files are looked at first, so that a save just made is built before the answer. |
 | `POST /api/open` | `{ "path": "...", "wait": 60 }` | Opens a `.py`, `.step`, `.stp` or `.brep` file, builds it and watches it. Waits up to `wait` seconds for the build to end, then answers the state. |
 | `POST /api/saved` | `{ "path": "...", "wait": 20 }` | Says that a file was just saved. When it is watched, builds at once instead of waiting for the watcher, then answers the state. Otherwise answers `null`. |
-| `POST /api/rest` | `{}` | Stops the idle workers, because the work went on in another model, or a session starts again and nobody may use this one. A check under way finishes and then lets its worker go too. The next job starts one again. |
+| `POST /api/rest` | `{}` | Stops the idle workers, because the work went on in another model. A build under way is still made and checked, and then its workers go too. The next job starts one again, except the list of materials, which a window asks for by itself: its worker goes as soon as it has answered. |
 | `POST /api/rebuild` | `{ "wait": 60 }` | Builds again in a new process, then answers the state. |
 | `POST /api/check` | `{ "wait": 60 }` | Waits up to `wait` seconds for the checks of the newest build, then answers the state. |
 | `POST /api/run` | `{ "code": "...", "timeout": 30 }` | Runs Python on the shown shapes, see Asking by code. |
-| `POST /api/simulate` | `{ "code": "...", "seconds": 3, "wait": 60 }` | Runs the shown build by real physics, then answers the state, see Simulation. It takes the place of one that still runs. |
+| `POST /api/simulate` | `{ "code": "...", "seconds": 3, "name"?: "Lift", "wait": 60 }` | Runs the shown build by real physics, then answers the state, see Simulation. It takes the place of one that still runs. With `name`, its loads are kept beside the script. |
 | `GET /api/simulation?id=ID` | | How everything moved, see Simulation. |
 | `POST /api/export` | `{ "path", "refs"?, "each"?, "format"?, "sheets"?, "overwrite"? }` | Writes a file, see Exporting. |
 | `GET /api/export?format=step&ref=..` | | The same as a download. `ref` may repeat; none means everything. With `each=1`, one `.zip` with a file per different part, named as `each` names them, and with `sheets=1` as well, a file per stock sheet. The header `X-Left` names what a file lacks. |
@@ -121,7 +121,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `GET /api/diff.json?b=6` | | What build 6 added and removed, see Compare. |
 | `POST /api/shot` | `{ "width": 1200, "height": 800, "scene"?, "path"?, "overwrite"? }` | Asks the newest page for a picture, answers `{ "png": "base64" }`, or `{ "path", "size" }` when it is written to a `.png`. 409 when no page is open, 504 after 10 s without an answer. |
 | `POST /api/record` | `{ "entries": [...] }` | Adds to the project record, see Report. |
-| `POST /api/report` | See Report | Writes the project report, answers `{ "path", "pages", "missing": [...], "undrawn": [...] }`: sections with nothing to say, and what the drawings lack. |
+| `POST /api/report` | See Report | Writes the project report, answers `{ "path", "pages", "missing": [...], "undrawn": [...], "film" }`: sections with nothing to say, and what the drawings lack. It first waits up to 180 s for a film that is being made, which the report then lists, and then up to 60 s for a build and its checks. `film` is `null`, the last film's error, or `"still running"`. |
 | `GET /api/model.json?b=6` | | The build's parts, see Build files. 404 when it is gone. |
 | `POST /api/steps` | `{}` | Starts the job that finds how the parts of the shown build were made, and answers the state at once, see Steps. 400 without a build of a script, 409 while one runs. |
 | `GET /api/steps?b=6` | | `{ MESH: [ { "mesh", "matrix" } ] }` for the parts of build 6 that have steps, see Steps. 404 when the build is gone. |
@@ -171,9 +171,9 @@ After the other checks, each joint goes through its limits while the others stay
 
 ### Mass limits
 
-A script gives a part or a labeled Compound a mass limit in kg, `elevator.max_mass = 8.6`; everything in it counts, a bought unit whole. A limit that is not a finite number above 0 fails the build. `model.json` lists them as `"limits": [ { "ref": "crane/elevator", "max": 8600 } ]`, `max` in grams, and each part that counts has `"limits": [0]`, indexes into that list; a part in none has no such key, and a build of an older version has no list.
+A script gives a part or a labeled Compound a mass limit in kg, `elevator.max_mass = 8.6`; everything in it counts, a bought unit whole. It goes on last: a boolean makes a new shape without it. A limit that is not a finite number above 0 fails the build. `model.json` lists them as `"limits": [ { "ref": "crane/elevator", "max": 8600 } ]`, `max` in grams, and each part that counts has `"limits": [0]`, indexes into that list; a part in none has no such key, and a build of an older version has no list.
 
-The state's `mass.limits` has each with its `mass` in grams, weighed with the materials and densities that the window has, and `missing`, the number of its parts without a mass, for want of a density or, as an open surface, of a volume. A limit is over when `mass` is above `max` (both are rounded to a microgram). One that is not over while parts are missing is not known to be kept. Each one over counts as a thing to look at, as a finding of a check does.
+The state's `mass.limits` has each with its `mass` in grams, weighed with the materials and densities that the window has, and `missing`, the number of its parts without a mass: for want of a density, which `mass.missing` names, or of a volume, as an open surface, which `mass.surfaces` names. A drawn line or point weighs nothing and does not count. A limit is over when `mass` is above `max` (both are rounded to a microgram). One that is not over while parts are missing is not known to be kept: checks with no finding then read "Passed, 1 limit not checked", and not in green. Each one over counts as a thing to look at, as a finding of a check does.
 
 ### Checks
 
@@ -206,7 +206,7 @@ A script says on the part itself how it is made and loaded. Set these last: a bo
 | `part.k` | The K-factor of a bent part, for its flat pattern, 0.44 when it sets none. `library/sheet_metal.py` sets it. |
 | `part.wire` | From `library/wiring.py`: name, gauge, color, ends, and cut length, for the cut list. |
 | `part.order` | Where a bought part comes from: `{ "vendor", "number", "price", "pack", "currency", "link" }`, of which only `vendor` is needed. `price` is for one pack, in `currency` (three capital letters, `USD` when not given), `pack` is a whole number of at least 1 (1 when not given), no number is above a billion, and `link` starts with `https://`. `name` is what the line of the order list is called, else the label of its first part. For material cut from a length, `stock` (the length that is sold, mm) and `cut` (the length this part takes, mm, not longer than `stock`) come together: `price` is then for one length, and there is no `pack`. Such an order may stand on a part that is made, for its raw material. Any other key, or an order without `stock` on a part that is not bought, fails the build. |
-| `part.study` | From `strength.study(...)` in `library/`. Solved by `server/strength.py`, in a process of its own. A load with `force` or `mass` may have `at`, the point where it acts, in the part's own frame like every vector there: its faces then hold it as the end of a rigid arm without weight, which turns with them. Without `at` it is spread over the faces. |
+| `part.study` | From `strength.study(...)` in `library/`. Solved by `server/strength.py`, in a process of its own. A load with `force` or `mass` may have `at`, the point where it acts, in the part's own frame like every vector there: its faces then hold it as the end of a rigid arm without weight, which turns with them. Without `at` it is spread over the faces. A load from `strength.from_run(...)` also has `from`: the `run` and its `id`, the `holder` and the `carried` joints, `raw`, `held` (the force in N through the holder), and the `place` of the part in the whole model when `study` was called. `from` changes nothing in the answer. Its `acceleration` is at the point `about` of a part that turns with `turning` (rad/s) and `speeding` (rad/s²): away from that point the solver adds what these two do. The checks compare it with `NAME.loads.json` and the joints and masses of now, and the study fails with a note when they no longer agree. |
 | `part.drawing` | What its drawing says that no shape shows, see Drawings. |
 
 They stand in `model.json` as `process`, `study`, `wire`, and `order`. An assembly that is `bought`, such as a bearing, comes in one piece: its parts carry `unit`, the ref of that assembly, and count as one in lists and checks; the assembly carries their `order`, and an order inside it while it has none fails the build. Screws, nuts, washers, and bearings of `bd_warehouse` are `bought` by themselves. Your own shop's limits go into `shop.json` beside the model, by process: `{ "laser": { "max_thickness": 10 } }`.
@@ -217,7 +217,7 @@ What is ordered and not drawn, such as sheets, wire, connectors, glue, or tape, 
 
 ### Exporting
 
-`path` is absolute, and its ending gives the format: `.step`, `.stl`, `.3mf`, `.glb`, `.brep`, `.dxf`, `.csv`, or `.pdf`. A `.dxf` is the flat pattern of one part whose process starts from a sheet, in mm, with the layers `CUT`, `BEND`, and `MARK`. A `.csv` is the cut list: what to make, buy, and wire. After the parts and before the wires comes what to order, by vendor: the parts needed, the packs to order, and a subtotal for each currency over the lines that have a price, then the bought parts with no vendor yet. Parts with the same vendor and number are one line, which takes its name and link from the first that gives one, and without a `name` the label of the first part. Its price and pack come from the first that gives both, and when none does, each from the first that gives it. Without a number, only parts with the same name and order are one line, whatever their `cut`. Lengths of `stock` that differ are lines of their own. The line of a length shows it as its pack, such as `914.4 mm`, and the lengths to order as its packs: each piece, the longest first, goes into the first length that still has room for it, with 3 mm for each saw cut. What `supplies.json` lists stands under its vendor too, all of it whatever `refs` says, on the line of a part with the same number and no `stock` when there is one, so a spare length is a line of its own and needs its own price. The answer to a `.csv` export counts the different ones with no vendor in `unsourced`, when there are any. A `.pdf` holds the drawings, see Drawings. With `each`, `path` is a folder, `format` is needed, and every different part becomes one file. Printed parts go into those `.stl` and `.3mf` files as they lie on the printer: on the side that leaves the least hanging, on z = 0, in the middle. With `sheets` as well, and the format `dxf`, all flat parts are laid out on stock sheets, for each process, material, and thickness, and every sheet becomes one file, with its outline on the layer `SHEET`. The size of a sheet is the `sheet` of the process, which `shop.json` can set. Parts keep 5 mm, their thickness, or two cutters between them, whichever is most, and 10 mm to the border. Each of those files also says how much of the sheet is `used`, `left` names what does not fit on one, and `old` the sheets of an earlier layout that still lie in the folder. The answer is `{ "files": [ { "path", "refs", "count", "size" } ], "left": [text] }`, where `left` names what a drawing lacks and why. A file that exists answers 400 without `overwrite`.
+`path` is absolute, and its ending gives the format: `.step`, `.stl`, `.3mf`, `.glb`, `.brep`, `.dxf`, `.csv`, or `.pdf`. A `.dxf` is the flat pattern of one part whose process starts from a sheet, in mm, with the layers `CUT`, `BEND`, and `MARK`. A `.csv` is the cut list: what to make, buy, and wire. After the parts and before the wires comes what to order, by vendor: the parts needed, the packs to order, and a subtotal for each currency over the lines that have a price, then the bought parts with no vendor yet. Parts with the same vendor and number are one line, which takes its name and link from the first that gives one, and without a `name` the label of the first part. Its price and pack come from the first that gives both, and when none does, each from the first that gives it. Without a number, only parts with the same name and order are one line, whatever their `cut`. Lengths of `stock` that differ are lines of their own. The line of a length shows it as its pack, such as `914.4 mm`, and the lengths to order as its packs: each piece, the longest first, goes into the first length that still has room for it, with 3 mm for each saw cut. What `supplies.json` lists stands under its vendor too, all of it whatever `refs` says, on the line of a part with the same number and no `stock` when there is one, so a spare length is a line of its own and needs its own price. The answer to a `.csv` export counts the different ones with no vendor in `unsourced`, when there are any. A `.pdf` holds the drawings, see Drawings. With `each`, `path` is a folder, `format` is needed, and every different part becomes one file. Printed parts go into those `.stl` and `.3mf` files as they lie on the printer: on the side that leaves the least hanging, on z = 0, in the middle. With `sheets` as well, and the format `dxf`, all flat parts are laid out on stock sheets, for each process, material, and thickness, and every sheet becomes one file, with its outline on the layer `SHEET`. The size of a sheet is the `sheet` of the process, which `shop.json` can set. Parts keep 5 mm, their thickness, or two cutters between them, whichever is most, and 10 mm to the border. Each of those files also says how much of the sheet is `used`, `left` names what does not fit on one, and `old` the sheets of an earlier layout that still lie in the folder. The answer is `{ "files": [ { "path", "refs", "count", "size" } ], "left": [text] }`, where `left` names what a drawing lacks and why. A `.pdf` also answers `titles`, the title of each sheet in order, of all its files. A file that exists answers 400 without `overwrite`.
 
 ### Drawings
 
@@ -268,11 +268,14 @@ The server keeps its data in `--data`: every build, the activity, and how the vi
   "id": "9f2c…", "build": 7, "seconds": 3, "running": false, "done": 1,
   "error": null,                   // or why it stopped, with the line of the code
   "output": "",                    // what the code printed, the last 4,000 characters
+  "name": null,                    // or the name under which its loads were kept
   "summary": {
     "joints": { "Shoulder": {      // degrees or mm, N, N·m, seconds
       "end": 35, "speed": 327,     // where it ends, and its highest speed
-      "force": [[x,y,z], t], "moment": [[x,y,z], t],   // the largest through the joint, in the axes of the model as built, and when;
-                                   // the moment is about the joint's point, which goes along on a slide
+      "force": [[x,y,z], t], "moment": [[x,y,z], t],   // the largest through the joint, and when: what acts ON the part that the joint moves,
+                                   // in the axes of the model as built, as that part stood then. The part that holds the joint
+                                   // gets the opposite, turned by the joint's value at that time.
+                                   // The moment is about the joint's point, which goes along on a slide
       "drive": [0.5, 1.8],         // of a joint that follows another: the most that it gets from it, N·m or N
       "torque": [1.67, 1.8], "power": 3.5, "stall": 0.93,   // with a motor: the largest at the joint, in W, and its share of the stall torque
       "goals": [ { "target": 35, "settled": 0.47, "overshoot": 0.66 } ] } },   // settled: seconds to within 2%, or "never"
@@ -284,6 +287,27 @@ The server keeps its data in `--data`: every build, the activity, and how the vi
 ```
 
 `GET /api/simulation?id=ID` answers `{ "seconds", "fps": 60, "joints": { "Shoulder": [0, …] }, "free": { ref: [[16 numbers], …] }, "base": [[16 numbers], …] or null, "torque": { "Shoulder": [0, …] } }`, one value per frame. The matrices are column-major and multiply the place as built from the left. The page plays a new run once, and the **Motion** panel plays it again. It never changes `view.pose`. The last 20 runs are kept.
+
+A run with a `name` (1 to 60 letters, digits, spaces, `-`, or `_`) also writes its loads to `NAME.loads.json` beside the script, for `strength.from_run` in `library/`. Only a script can have one. A run with the same name takes the place of the one before, and the file keeps 20: the oldest that no study uses goes first. It is part of the project: **Clear history** leaves it, and writing it starts no build. When it cannot be written, `summary.notes` says why, and `name` stays `null`.
+
+```jsonc
+{ "Lift": {
+  "id": "9f2c…", "build": 7, "seconds": 3, "standing": false,   // standing: with stand()
+  "gravity": [0, 0, -1],           // the pull in g on what stands still
+  "mass": { "Shoulder": 3.2 },     // kg of everything that the joint moves, also through other joints
+  "joints": { "Shoulder": { "kind": "hinge", "point": [x,y,z], "direction": [x,y,z], "on": null } },   // as they were
+  "loads": { "Shoulder": {         // for each joint, the instant when the most goes through it
+    "moment": { "t": 0.41, "raw": 1.1,   // raw: the peak of a single step, divided by the mean over 10 ms that is given here,
+                                   // which is taken in the axes of the part that holds the joint
+      "center": [x,y,z],           // the center of mass of what the joint moves, without what it carries, mm, as built
+      "pull": [x,y,z],             // in g at that center, in the axes of that part, like the vector of strength.acceleration
+      "turning": [x,y,z], "speeding": [x,y,z],   // how fast it turns, in rad/s, and how that changes, in rad/s²
+      "joints": { "Shoulder": {    // the joint itself and those it carries, and for one on the fixed frame the others there
+        "value": 35, "force": [x,y,z], "moment": [x,y,z],   // degrees (-180 to 180) or mm, N, and N·m, as in the summary
+        "drive": 0 } } },          // what gears, belts, or others that follow give it along its axis, N·m or N: in force and
+                                   // moment too, but the part that holds the joint does not feel it
+    "force": { … } } } } }         // the same for the largest force
+```
 
 ### Films
 

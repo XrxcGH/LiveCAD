@@ -2,20 +2,56 @@
 
 What changed for you in each version.
 
+## 0.6.0
+
+### New
+
+- **Drag a part that moves.** A part on a hinge or a slide follows the mouse in the view, stops at its limits, and takes along what hangs on it. Escape puts it back. The right-click menu has "Turn or slide…" for the same by slider and number.
+- **Cut where you point.** The section goes through the face, edge, or part that is selected, and through the center of a hole. While the Section dialog is open, an arrow in the view pulls the cut.
+- **Loads from a simulation.** Claude can give a simulation a name, such as "Lift", and the strength study of a part then takes its loads from that run. They are the forces and moments in the joints of the part, and its own weight and acceleration, at the moment when they are largest. The Checks panel says when the run is out of date, such as after a part got heavier or a joint moved. The loads are in `NAME.loads.json` beside the model.
+- **Your last model again.** When you come back to a conversation, the CAD panel offers the model that was open last. Nothing runs until you click it.
+
+### Changed
+
+- Claude opens a new design without waiting for the first build, and reads only the pages it needs of a long PDF.
+- `film` answers after a few seconds while the film goes on in the window.
+- `report` waits for a film that is still being made, and says when it failed or is not done.
+- A shell command that names a watched file and saves it answers with the build, as an edit does.
+- A PDF export lists the titles of its sheets.
+- A model script no longer sees environment variables of your session that are named like keys, tokens, or passwords.
+- Claude knows how to estimate how warm a part gets, and what to ask of a part that is shaken.
+- Claude keeps labels, materials, and studies outside `@kept` functions, so that changing one builds no shape again.
+
+### Fixed
+
+- Claude was told to use the forces in a joint for the parts on both sides of it. They are right for the part that the joint moves. The part that holds the joint gets the opposite, turned with the joint. When a strength study in your model has loads that were copied from a simulation, ask Claude to take them from a run with a name instead.
+- Playing back earlier builds while a finding of the checks is lit no longer leaves its colors on the model.
+- A model that rests while you work on another one is still checked when its build used a lot of memory or left something running, and no longer holds on to memory after a failed build or when its window loads again.
+- While an earlier build plays back, the part list no longer shows parts that the build took out.
+- Keys, retaining rings, sprockets, O-rings, and the rails and motors of `bd_warehouse` count as bought without a word in the script. Before, the checks for making parts ran on them, and the cut list had them as parts to make.
+- An assembly that is there more than once has the same number, such as "Lift <1>", in the mass limits as in the tree.
+- The report lists an assembly with a mass limit once, also when it is nested very deep.
+- Long material names, such as "Alloy Steel 4140, Quenched and Tempered", are no longer cut in the title block of a drawing.
+
 ## 0.5.0
 
 ### New
 
-- **Mass limits.** A part or an assembly can have a mass limit in kg, such as `elevator.max_mass = 8.6`, and every build says at once whether it is kept. Claude and the Checks panel name each one that is over and by how much, and say when parts without a mass leave it open. A material set in the window counts at once, and the assembly tree of the project report shows the limits.
+- **Mass limits.** A part or an assembly can have a mass limit in kg, such as `elevator.max_mass = 8.6`, and every build says at once whether it is kept. Claude and the Checks panel name each one that is over and by how much, and say when parts without a mass leave it open: the checks then read "Passed, 1 limit not checked", not "All checks passed". A material set in the window counts at once, and the assembly tree of the project report shows the limits.
 
 ### Changed
 
-- A session that you open again brings its last model back without keeping CAD processes waiting, which frees about 1.7 GB until you use it.
+- A few part sheets come out at a smaller scale or on the next larger paper, because the title block is taller.
 
 ### Fixed
 
+- After you set another material in the window, an old strength result no longer stands as passed, also when you worked on another model in between. The check says which material it was solved for and asks you to set the new one in the script.
 - The title block of a drawing has taller rows. Before, letters such as g and y touched the line under them.
 - The parts list of an assembly drawing writes out a long material when the names leave room for it.
+
+### Known problem
+
+- Since 0.2.0, the force and the moment that a simulation gives for a joint act on the part that the joint moves. A strength study of the part that holds the joint can have its load in the wrong direction. Claude's instructions now say so and how to turn the load, but nothing checks it. Check those studies by hand.
 
 ## 0.4.0
 

@@ -24,6 +24,7 @@ KINDS = {"request": ("text",), "question": ("question", "answer"), "opened": ("h
          "tokens": ("model", "category", "input", "output", "cache_read", "cache_write")}
 COUNTS = ("input", "output", "cache_read", "cache_write")
 ASSEMBLIES = 12  # pictures of them at most
+FILM_WAIT = 180  # seconds a report waits for a film that is being made: a request may end after 300 without an answer
 IDENTITY = [float(i % 5 == 0) for i in range(16)]
 WAITING = "Waiting for the person"
 METHOD = [
@@ -155,7 +156,10 @@ class Binder:
             inside = part["unit"].count("/") + 1 if part.get("unit") else len(steps)
             rows = {"/".join(steps[:n]): None for n in range(1, inside)}
             # a part or a unit has a row only for its limit; by index, as the ref of a part may be shortened
-            rows |= {one["ref"]: one for one in (self.weighed["limits"][i] for i in part.get("limits", ()))}
+            for one in (self.weighed["limits"][i] for i in part.get("limits", ())):
+                if not ref.startswith(one["ref"]):  # shortened: its row stands under the end of the whole path
+                    rows.pop(next((path for path in rows if one["ref"].endswith(f"/{path}")), None), None)
+                rows[one["ref"]] = one
             for path, one in rows.items():
                 group = groups.setdefault(path, {"name": path.split("/")[-1], "level": path.count("/"), "parts": 0, "mass": 0})
                 group["parts"] += 1
@@ -264,7 +268,9 @@ class Binder:
                 row = cuts.setdefault((name(o["a"]), name(o["b"])), {"a": name(o["a"]), "b": name(o["b"]), "count": 0, "volume": 0, "depth": 0})
                 row["count"] += o["count"]
                 row |= {k: max(row[k], o[k]) for k in ("volume", "depth")}
+        limits = self.weighed["limits"]
         return {"build": c["build"], "seconds": c["seconds"], "error": c["error"],
+                "limits": len(limits), "over": sum(one["mass"] > one["max"] for one in limits), "open": self.open_limits(),
                 "fits": sum(o["kind"] == "fit" for o in c["overlaps"]),
                 "overlaps": list(cuts.values()),
                 "motion": [{**m, "a": name(m["a"]), "b": name(m["b"])} for m in c["motion"]],
@@ -277,9 +283,14 @@ class Binder:
 
     def report(self, path, body, by):
         """Write the report to `path`; the answer says how long it is."""
+        with self.cond:  # the page draws the pictures, and the report lists the film
+            self.cond.wait_for(lambda: self.closing or not self.filming, FILM_WAIT)
+            film = "still running" if self.filming else self.film and self.film["error"]  # it may have failed before this
+        self.wait(lambda: self.closing or self.settled(), 60)  # a save or a new material during the film starts the build or its checks again
         self.materials()  # for their names
         with self.cond:
             need(self.build["shown"] is not None, "nothing is built yet")
+            need(self.done >= self.wanted, "the model is still building: ask for the report again")
             need(self.current_build(self.build["shown"]), "the model does not build now: fix it, then make the report")
             label = next(iter(self.parts)).split("/")[0]
             code, title = parted(label)
@@ -326,7 +337,8 @@ class Binder:
         lost = [what for what, there in (("requirements", notes["requirement"]), ("documents", notes["document"]),
                                          ("decisions", notes["decision"]), ("pictures", facts["pictures"]),
                                          ("checks of this build", facts["checks"]), ("requests", told["requests"])) if not there]
-        return {"path": path, "pages": answer["pages"], "missing": lost, "undrawn": undrawn}
+        return {"path": path, "pages": answer["pages"], "missing": lost, "undrawn": undrawn,
+                "film": film}
 
 
 def check_report(body):

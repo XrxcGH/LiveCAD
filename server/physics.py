@@ -7,7 +7,7 @@
 MuJoCo simulates one rigid body per joint, from the bodies file that cad_bodies.py writes. The job's code says what
 drives it:
 
-    motor("Shoulder", torque=2.6, speed=5880, ratio=48, count=1, efficiency=0.9, inertia=0)
+    motor("Shoulder", torque=2.6, speed=5676, ratio=48, count=1, efficiency=0.9, inertia=0)
         A DC motor: stall torque in N·m and free speed in rpm at the motor, then the gearing. A slide also takes
         radius=15 (mm of the drum or pinion) or lead=8 (mm per turn of a screw). inertia is in kg·m² at the motor.
     goal("Shoulder", 90, at=0.5, kp=None, kd=None)   go there from 0.5 s on; kp in N·m per degree (or N per mm)
@@ -57,6 +57,8 @@ NEAR = 2.0                # degrees or mm: how far off a stuck motor pushes with
 STUCK = 0.1               # s that a goal is held back before the motor pushes harder
 FAST = 500.0              # m/s: beyond this the numbers are nonsense
 GRIP = 0.5
+G = 9.80665
+MEAN = 0.01               # s: a raw peak at a stop or a contact depends on the time step, the mean over this does not
 
 
 class BlewUp(ValueError):
@@ -514,7 +516,8 @@ def simulate(machine, control, seconds, last):
             for key in machine.bodies if key[0] in ("free", "base")}
 
     q = np.zeros((count + 1, len(names)))
-    speed, force, moment = q.copy(), np.zeros((count + 1, len(names), 3)), np.zeros((count + 1, len(names), 3))
+    speed = q.copy()
+    force, moment, pull, turning, speeding = (np.zeros((count + 1, len(names), 3)) for _ in range(5))
     torque = np.zeros((count + 1, len(motored)))
     frames = [min(count, round(n / FPS / step)) for n in range(int(seconds * FPS + 1e-9) + 1)]
     poses, contacts = {key: [] for key in free}, {}
@@ -649,6 +652,11 @@ def simulate(machine, control, seconds, last):
             # into the frame of the carried part, which is the model's as built
             force[i + 1] = np.einsum("nji,nj->ni", turn, through[:, 3:])
             moment[i + 1] = np.einsum("nji,nj->ni", turn, through[:, :3] + np.cross(arm, through[:, 3:]))
+            turning[i + 1] = np.einsum("nji,nj->ni", turn, state.cvel[moving, :3])
+            for n, body in enumerate(moving):
+                # with gravity in it, as an accelerometer reads it: what the mass feels is the opposite
+                mujoco.mj_objectAcceleration(model, state, mujoco.mjtObj.mjOBJ_BODY, body, six, 0)
+                pull[i + 1, n], speeding[i + 1, n] = -(six[3:] @ turn[n]) / G, six[:3] @ turn[n]
         totals = {}
         for c in range(state.ncon):
             touch = state.contact[c]
@@ -661,19 +669,19 @@ def simulate(machine, control, seconds, last):
         if i % max(1, count // 8) == 0:
             send({"progress": round(0.2 + 0.8 * i / count, 3)})
     return SimpleNamespace(step=step, names=names, motored=motored, q=q, speed=speed, torque=torque, force=force,
-                           moment=moment, frames=frames, poses=poses, contacts=contacts, state=state, free=free,
-                           follows=follows, drive=drive, passed=passed)
+                           moment=moment, pull=pull, turning=turning, speeding=speeding, frames=frames, poses=poses,
+                           contacts=contacts, state=state, free=free, follows=follows, drive=drive, passed=passed)
 
 
-def rounded(value):
+def rounded(value, digits=3):
     """Three digits: a reader pays for each."""
     if isinstance(value, dict):
-        return {k: rounded(v) for k, v in value.items()}
+        return {k: rounded(v, digits) for k, v in value.items()}
     if isinstance(value, (list, tuple, np.ndarray)):
-        return [rounded(v) for v in value]
+        return [rounded(v, digits) for v in value]
     if isinstance(value, (bool, str, np.bool_)) or value is None:
         return bool(value) if isinstance(value, np.bool_) else value
-    value = float(f"{float(value):.3g}")
+    value = float(f"{float(value):.{digits}g}")
     return int(value) if value == int(value) else value
 
 
@@ -747,6 +755,59 @@ def summary(machine, run):
     return result
 
 
+def turned(vectors, axis, angle):
+    """The vectors turned about the axis by an angle in rad, or each by its own."""
+    angle = np.expand_dims(angle, -1)
+    return (np.cos(angle) * vectors + np.sin(angle) * np.cross(axis, vectors)
+            + (1 - np.cos(angle)) * np.expand_dims(vectors @ axis, -1) * axis)
+
+
+def loads(machine, run):
+    """{joint: {"moment": instant, "force": instant}}: what goes through a joint when the most does, and through those that
+    strength.from_run reads with it: the joints that it carries, and for one on the fixed frame the others there.
+
+    All of it is the mean over MEAN around that instant, and `raw` is how many times higher the peak of a single step is.
+    """
+    names, joints = run.names, [machine.script.joints[n] for n in run.names]
+    axes, units = [np.array(j["direction"]) for j in joints], [machine.unit(n) for n in names]
+    # the forces of a step belong to where the joints stood before it
+    value, steps = run.q[:-1], np.arange(len(run.q) - 1)
+    angle = value * [j["kind"] == "hinge" for j in joints]
+    drive = np.zeros_like(value)  # what the ties of follows give each joint, along its axis
+    for name, got in zip(run.follows, run.drive[1:].T):
+        n, (driver, ratio) = names.index(name), machine.script.joints[name]["follows"]
+        d = names.index(driver)
+        drive[:, n] += got
+        drive[:, d] -= got * ratio * units[n] / units[d]
+
+    def held(n, what, span=slice(None)):
+        """In the axes of the part that holds the joint: a steady push is steady there, however fast the joint spins."""
+        return turned(getattr(run, what)[1:][span, n], axes[n], angle[span, n])
+
+    def means(n, span):
+        at = value[span, n].mean() / units[n]
+        return {"value": math.remainder(at, 360) if joints[n]["kind"] == "hinge" else at,  # many turns take up the digits
+                **{what: turned(held(n, what, span).mean(0), axes[n], -angle[span, n].mean()) for what in ("force", "moment")},
+                "drive": drive[span, n].mean()}
+
+    half, found = round(MEAN / 2 / run.step), {}
+    low, high = np.maximum(steps - half, 0), np.minimum(steps + half + 1, len(steps))
+    for k, name in enumerate(names):
+        found[name], body = {}, machine.bodies["joint", name]
+        read = [n for n, j in enumerate(joints) if n == k or j["on"] == name or not (j["on"] or joints[k]["on"])]
+        for what in ("moment", "force"):
+            total = np.vstack([np.zeros(3), held(k, what).cumsum(0)])
+            sizes = np.linalg.norm(total[high] - total[low], axis=1) / (high - low)
+            i = int(np.argmax(sizes))
+            raw, span = np.linalg.norm(getattr(run, what)[:, k], axis=1).max(), slice(low[i], high[i])
+            found[name][what] = {
+                "t": i * run.step, "raw": raw / sizes[i] if sizes[i] > 1e-9 else 1,
+                "center": (machine.model.body_ipos[body] + machine.origin["joint", name]) * 1000,
+                **{key: getattr(run, key)[1:][span, k].mean(0) for key in ("pull", "turning", "speeding")},
+                "joints": {names[n]: means(n, span) for n in read}}
+    return rounded(found, 6)
+
+
 def described_error(error):
     """One plain sentence, with the line of the code that failed."""
     line = None
@@ -799,7 +860,9 @@ def answer(job):
                "torque": {n: np.round(run.torque[run.frames, k], 4).tolist() for k, n in enumerate(run.motored)}}
         with open(job["out"], "w", encoding="utf-8") as f:
             json.dump(out, f, allow_nan=False)
-        return {"summary": summary(machine, run), "output": printed.getvalue()[-20_000:]}
+        kept = {"loads": loads(machine, run), "standing": script.standing,
+                "gravity": rounded(script.pull / 1000 / G, 6)} if job.get("loads") else {}
+        return {"summary": summary(machine, run), "output": printed.getvalue()[-20_000:], **kept}
     except (Exception, SystemExit, KeyboardInterrupt) as e:  # the code's sys.exit() must not end the solver
         return {"error": described_error(e), "output": printed.getvalue()[-20_000:]}
     finally:

@@ -45,17 +45,19 @@ const PANE = {
 } as const
 
 // Stands for the engine and the server. Answers the requests the plugin sent.
-async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', exported = EXPORTED as any, clock = {} as any, stopped = new Promise<void>(() => {}) } = {}) {
+async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', exported = EXPORTED as any, clock = {} as any, ran = () => {}, report = {} as any, saved = { at: 1 }, stopped = new Promise<void>(() => {}) } = {}) {
   const sent: { path: string; port: number; token: string; body: any }[] = []
   Object.assign(clock, { advance: mock.clock(on).advance })
   on('command.register', () => ({ value: { command: 'cad' } }))
   on('tool.register', (_: unknown, e: any) => ({ value: { tool: `mcp__live-cad__${e.name}` } }))
   on('tool.call', { tool: 'Edit' }, () => ({ result: 'edited' }))
+  on('tool.call', { tool: ['Bash', 'PowerShell'] }, (_: unknown, e: any) => (ran(), e.command.startsWith('false') ? { isError: true, result: 'exit 1', text: 'exit 1' } : { result: 'ran' }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('env.get', () => ({ value: '/root' }))
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   const said = new Set()
   on('fs.exists', (_: unknown, e: any) => ({ value: !missing || !e.path.endsWith(missing) }))
+  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: saved.at, isLink: false } }))
   on('process.open', (_: unknown, e: any) => {
     started.push(e)
     if (!isRunning) throw new Error('not found')
@@ -74,7 +76,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
     const port = Number(host.split(':').at(-1))
     sent.push({ path, port, token: e.init.headers['X-Token'], body: e.init.body && JSON.parse(e.init.body) })
     const own = port === 5 ? state : { ...state, model: { path: '/work/arm.py', name: 'arm.py', files: ['/work/arm.py', '/work/sizes.py'] } }
-    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'export' ? sent.at(-1)!.body?.sheets ? LAID : exported : own)
+    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'report' ? report : path === 'export' ? sent.at(-1)!.body?.sheets ? LAID : exported : own)
     if (path === refused) return { value: { status: 400, ok: false, headers: {}, text: '{"error":"no such part: asm/bolt"}' } }
     return { value: { status: 200, ok: true, headers: {}, text } }
   })
@@ -103,20 +105,6 @@ test('a build result names copies once and a single part as one', async ($, on) 
   const answer = String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)
   expect(answer).toContain('added asm/nut (3 of these), asm/pin; changed asm/base~2')
   expect(answer).toContain('1 part, ')
-})
-
-test('after a restart the last model is back, with no worker kept waiting', async ($, on) => {
-  let exit = () => {}
-  const clock = {} as any
-  const sent = await begin($, on, { state: OK, clock, stopped: new Promise<void>(done => { exit = done }) })
-  await show($, 'bracket.py')
-  exit()
-  await clock.advance(1)
-  const before = sent.length
-  await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
-  for (let n = 0; n < 20 && sent.at(-1)?.path !== 'rest'; n++) await clock.advance(1) // the start does not wait for it
-  const again = sent.slice(before).filter(one => one.port === 6 && one.body)
-  expect(again.map(one => [one.path, one.body])).toEqual([['open', { path: '/work/bracket.py', wait: 0 }], ['rest', {}]])
 })
 
 test('open resolves a relative path and reports a failed build as failed', async ($, on) => {
@@ -186,6 +174,21 @@ test('the panel switches between the open models', async ($, on) => {
   await ui.unmount()
 })
 
+test('a session that is opened again offers its last model and runs nothing by itself', async ($, on) => {
+  const started: any[] = [], kept: any[] = []
+  const LAST = { plugin: 'live-cad', key: 'last' } as const
+  on('state.get', LAST, () => ({ value: { value: { shape: 'last-1', value: '/work/bracket.py' }, version: 1 } })) // as the engine brings it back
+  on('state.set', LAST, (_: unknown, e: any) => (kept.push(e), { value: { isSet: true, version: 2 } }))
+  await begin($, on, { started, state: OK })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(started).toEqual([])
+  await ui.press({ key: 'again' })
+  expect(await ui.find({ type: 'Text', text: 'bracket.py' })).toBeDefined()
+  expect(started.length).toBe(1)
+  expect(kept).toMatchObject([{ value: { value: '/work/bracket.py' }, lasts: 'transcript' }])
+  await ui.unmount()
+})
+
 test('view sends only what was asked, and reset clears the rest', async ($, on) => {
   const sent = await begin($, on)
   await $.tool.call({ tool: 'mcp__live-cad__view', explode: 0.5, nonsense: 1 })
@@ -226,6 +229,86 @@ test('an edit of a watched file answers with its build, and another file does no
   expect(sent.find(one => one.path === 'saved')?.body.path).toBe('/work/sizes.py')
   expect((await edit('/work/readme.md')).context).toBeUndefined()
   expect(sent.filter(one => one.path === 'saved')).toHaveLength(1)
+})
+
+test('a shell command that names a watched file answers with its new build, also when it failed', async ($, on) => {
+  const state: any = { ...OK, build: { ...OK.build, id: 1 } }
+  const saved = { at: 1 }
+  let next = 1
+  const sent = await begin($, on, { state, saved, ran: () => { saved.at = next; state.build = { ...state.build, id: next }; state.rev++ } })
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+  const shell = (command: string, tool = 'Bash', more = {}) => $.tool.call({ tool, command, ...more } as any)
+  const states = () => sent.filter(one => one.path === 'state?wait=20').length
+  expect((await shell('wc sizes.py')).context).toBeUndefined() // nothing saved
+  expect(states()).toBe(0)
+  next = 2
+  expect(String((await shell('python gen.py > Sizes.py', 'PowerShell')).context)).toContain('Live CAD, after this command:\n/work/bracket.py: ok')
+  next = 3
+  const failed = await shell('false; sed -i s/1/2/ /work/bracket.py')
+  expect(String(failed.context)).toContain('/work/bracket.py: ok')
+  expect(failed.isError).toBe(true)
+  next = 4
+  const asked = sent.length
+  for (const answer of [await shell('cat readme.md'), await shell('python sizes.py', 'Bash', { run_in_background: true })]) {
+    expect(answer.result).toBe('ran')
+    expect(answer.context).toBeUndefined()
+  }
+  expect(sent).toHaveLength(asked)
+})
+
+// 'error': the CAD kernel did not start, and the next try has the same id.
+for (const status of ['setup', 'error'])
+  test(`a shell command answers with a build that kept its id, after ${status}`, async ($, on) => {
+    const state: any = { ...OK, build: { ...OK.build, id: 1, status } }
+    const saved = { at: 1 }
+    await begin($, on, { state, saved, ran: () => { saved.at++; state.build = { ...state.build, status: 'error', error: { message: 'bad line', line: 1 } }; state.rev++ } })
+    await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+    expect(String((await $.tool.call({ tool: 'Bash', command: 'cat > bracket.py <<EOF' } as any)).context)).toContain('bad line')
+  })
+
+test('a shell command that only reads a file says nothing of a build that ends meanwhile', async ($, on) => {
+  const state: any = { ...OK, build: { ...OK.build, id: 1 } }
+  const sent = await begin($, on, { state, ran: () => { state.build = { ...state.build, id: 2 }; state.rev++ } })
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+  expect((await $.tool.call({ tool: 'Bash', command: 'grep WIDTH bracket.py' } as any)).context).toBeUndefined()
+  expect(sent.filter(one => one.path === 'state?wait=20')).toHaveLength(0)
+})
+
+test('a shell command that ends the server does not start it again', async ($, on) => {
+  const [started, saved]: [any[], { at: number }] = [[], { at: 1 }]
+  let stop = () => {}
+  const stopped = new Promise<void>(resolve => { stop = resolve })
+  await begin($, on, { state: OK, started, stopped, saved, ran: () => { saved.at++; stop() } })
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+  const answer = await $.tool.call({ tool: 'Bash', command: 'pkill python; touch bracket.py' } as any)
+  expect([answer.result, answer.context, started.length]).toEqual(['ran', undefined, 1])
+})
+
+test('a shell command finds a name with an escaped space', async ($, on) => {
+  const state: any = { ...OK, model: { path: '/work/my part.py', name: 'my part.py', files: ['/work/my part.py'] }, build: { ...OK.build, id: 1 } }
+  const saved = { at: 1 }
+  await begin($, on, { state, saved, ran: () => { saved.at++; state.build = { ...state.build, id: 2 }; state.rev++ } })
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: 'my part.py' })
+  expect(String((await $.tool.call({ tool: 'Bash', command: 'sed -i s/1/2/ my\\ part.py' } as any)).context)).toContain('/work/my part.py: ok')
+})
+
+test('a shell command with no running model asks nothing', async ($, on) => {
+  const started: any[] = []
+  const sent = await begin($, on, { started })
+  expect((await $.tool.call({ tool: 'Bash', command: 'python bracket.py' } as any)).result).toBe('ran')
+  expect([started, sent]).toEqual([[], []])
+})
+
+test('a server error leaves the shell command its own answer', async ($, on) => {
+  let runs = 0
+  const saved = { at: 1 }
+  const sent = await begin($, on, { state: OK, saved, refused: 'state?wait=20', ran: () => { runs++; saved.at++ } })
+  await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
+  const answer = await $.tool.call({ tool: 'Bash', command: 'touch bracket.py' } as any)
+  expect(answer.result).toBe('ran')
+  expect(answer.context).toBeUndefined()
+  expect(runs).toBe(1)
+  expect(sent.filter(one => one.path === 'state?wait=20')).toHaveLength(1)
 })
 
 test('inspect lists copies once, and run answers with what the code printed', async ($, on) => {
@@ -269,19 +352,24 @@ test('a build, a check, and a look name the mass limits', async ($, on) => {
     { ref: 'ELV-000 Elevator', mass: 8900, max: 8600, missing: 0 },
     { ref: 'Climber', mass: 4800, max: 5000, missing: 0 },
     { ref: 'Arm', mass: 1000, max: 2000, missing: 2 },
+    { ref: 'Clip', mass: 1.5, max: 2.4, missing: 0 },
+    { ref: 'Plate', mass: 5000.004, max: 5000, missing: 0 },
     ...Array.from({ length: 24 }, (_, n) => ({ ref: `Link~${n + 2}`, mass: 2, max: 1, missing: 0 })),
   ]
   const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [] }
-  await begin($, on, { state: { ...OK, checks, mass: { ...OK.mass, limits } } })
+  await begin($, on, { state: { ...OK, checks, mass: { ...OK.mass, limits, surfaces: ['Arm/Skin'] } } })
   const over = 'OVER ITS MASS LIMIT: ELV-000 Elevator, 8.9 of 8.6 kg, 0.3 too much'
   const built = String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)
   expect(built).toContain(over)
-  expect(built).toContain('Link~20, 0.002 of 0.001 kg, 0.001 too much\nand 5 more over their mass limits\n')
-  expect(built).toContain('Mass limits kept: Climber 4.8 of 5 kg\n')
+  expect(built).toContain('Plate, 5.000004 of 5 kg, 0.000004 too much\n')  // never as if it were kept
+  expect(built).toContain('Link~19, 2 of 1 g, 1 too much\nand 6 more over their mass limits\n')
+  expect(built).toContain('Mass limits kept: Climber 4.8 of 5 kg, Clip 1.5 of 2.4 g\n')
+  expect(built).toContain('not in the mass: Arm/Skin')
   expect(built).toContain('Mass limits not known to be kept: Arm 1 of 2 kg without 2 parts that have no mass')
   const checked = String((await $.tool.call({ tool: 'mcp__live-cad__check' })).result)
   expect(checked).toContain(over)
   expect(checked).not.toContain('nothing wrong')
+  expect(checked).toContain('Mass limits not known to be kept: Arm 1 of 2 kg without 2 parts that have no mass')
   expect(String((await $.tool.call({ tool: 'mcp__live-cad__look', refs: ['asm/post'], density: 2 })).result)).toContain(over)
 })
 
@@ -314,6 +402,11 @@ test('simulate runs the code and says what each joint did, or why it stopped', a
   expect(said).toContain('goal 120 NEVER REACHED')
   expect(said).toContain('- line/box and floor press with at most 20 N, at 1 s\n- line/box ends at (1, 2, 3), STILL MOVING\nThe pull of the belt is not in it.\nnote')
   expect(said).toContain('- Gear: ends at 45, fastest 100/s; driven with at most 0.5 at 1.8 s; force')
+  expect(said).not.toContain('Loads kept')
+  simulation.name = 'Lift 2'
+  const named = await $.tool.call({ tool: 'mcp__live-cad__simulate', code: '', name: 'Lift 2', agentId: 'a1' } as any)
+  expect(sent.filter(one => one.path === 'simulate')[1]?.body).toEqual({ code: '', seconds: 3, name: 'Lift 2', wait: 570 })
+  expect(String(named.result)).toContain('Loads kept as "Lift 2" for from_run.')
   Object.assign(simulation, { error: 'Line 1: There is no joint Lift.', summary: null })
   expect(JSON.stringify(await simulate())).toContain('Line 1: There is no joint Lift.')
 })
@@ -323,6 +416,16 @@ test('export says how many of each to make, and what could not be drawn', async 
   const answer = await $.tool.call({ tool: 'mcp__live-cad__export', path: 'out', each: true, format: 'pdf', agentId: 'a1' } as any)
   expect(sent.find(one => one.path === 'export')?.body).toEqual({ path: '/work/out', each: true, format: 'pdf' })
   expect(String(answer.result)).toContain('/work/out/Plate.pdf (2 KB), make 4\nNot drawn: Gear: too small')
+})
+
+test('a PDF export counts and names its sheets, the first 20', async ($, on) => {
+  const exported: any = { ...EXPORTED, titles: ['Gearbox', 'Plate'] }
+  await begin($, on, { exported })
+  const answer = async () => String((await $.tool.call({ tool: 'mcp__live-cad__export', path: 'a.pdf', agentId: 'a1' } as any)).result)
+  expect(await answer()).toContain('2 sheets: Gearbox, Plate\n')
+  exported.titles = Array.from({ length: 23 }, (_, i) => `P${i + 1}`)
+  expect(await answer()).toContain('23 sheets: P1, P2, ')
+  expect(await answer()).toContain('P20, and 3 more')
 })
 
 test('a cut list says how many bought parts have no vendor', async ($, on) => {
@@ -337,11 +440,23 @@ test('a sheet of small parts is not told as one part to make', async ($, on) => 
   expect(String(answer.result)).toContain('Laser_Sheet_1.dxf (2 KB), 4 parts, 0% of the sheet')
 })
 
-test('film sends an absolute path and says that it goes on', async ($, on) => {
+test('film asks for a short wait, and says that it goes on and where it will be', async ($, on) => {
   const sent = await begin($, on)
   const answer = await $.tool.call({ tool: 'mcp__live-cad__film', path: 'machine.mp4', seconds: 45, agentId: 'a1' } as any)
-  expect(sent.find(one => one.path === 'film')?.body).toEqual({ path: '/work/machine.mp4', seconds: 45, wait: 120 })
-  expect(String(answer.result)).toContain('40% done')
+  expect(sent.find(one => one.path === 'film')?.body).toEqual({ path: '/work/machine.mp4', seconds: 45, wait: 5 })
+  expect(String(answer.result)).toContain('40% done. The film goes on in the window while the page stays open, and will be /work/machine.mp4.')
+})
+
+test('a report says when its film failed or is not done', async ($, on) => {
+  const exported: any = {}
+  await begin($, on, { state: OK, report: exported })
+  const report = async (film: string | null) => {
+    Object.assign(exported, { path: '/work/r.pdf', pages: 3, missing: [], film })
+    return String((await $.tool.call({ tool: 'mcp__live-cad__report', path: 'r.pdf', purpose: 'p', result: 'r', agentId: 'a1' } as any)).result)
+  }
+  expect(await report(null)).toBe('Saved /work/r.pdf, 3 pages.')
+  expect(await report('still running')).toContain('The film is still being made, so it is not in it.')
+  expect(await report('the page was closed')).toContain('The film failed: the page was closed.')
 })
 
 test('a measurement is a few short lines, without the mesh', async ($, on) => {

@@ -69,7 +69,7 @@ The view behind the model is plain white in light and an even `#2b3138` in dark.
 - **Toolbar:** one row of icons, thin separators between groups, a tooltip with name and key on each. Tools with variants have a small arrow. A "Search tools" box at the end finds any command by name (Alt C). When the width shrinks, groups move into "More" from the right.
 - **Tree:** filter on top, then "Instances (64)" in bold, then the origin and planes in `--quiet` (each can be shown), then sub-assemblies and parts, each with an icon. Copies group under one row with a count. A row reads name first, then the part number in `--quiet`; copies end in <1>, <2>. The convention for names is in the skill. The eye shows only on hover or when hidden.
 - **Rail** at the right edge: tabs that open a docked panel beside it, one at a time: Properties, Appearance and material, Parts table with quantities and mass, Activity, and Notes. Properties is an aligned table with edits in place. With nothing selected it shows the whole model.
-- **View:** the cube at the top right has rounded edges, arrows around it, and the three colored axes with letters at its corner. Below it is one menu for display mode, projection, and named views. Mass, angle, and length sit at the bottom right. A star on the mass means that parts without a material are left out of it; its tooltip says how many. One calm status line sits at the bottom left ("Building, 12 of 64 parts").
+- **View:** the cube at the top right has rounded edges, arrows around it, and the three colored axes with letters at its corner. Below it is one menu for display mode, projection, and named views. Mass, angle, and length sit at the bottom right. A star on the mass means that parts without a material are left out of it; its tooltip says how many. One calm status line sits at the bottom left ("Building, 12 of 64 parts"). A part that a joint moves shows an open hand and follows a left drag. It moves only with the hand, without easing. While the Section dialog is open, one arrow on the cut pulls it.
 - **Timeline** is always there. Each build is a small mark whose shape says what happened: opened, parts added, changed, removed, or failed. Runs of close builds group together. Hover tells what and when, and a click shows that build.
 - **Tabs** at the bottom: the whole model, then one per top-level sub-assembly. A tab shows that one alone and fits it.
 - **Dialogs** are compact panels at the top left of the view, with keep and cancel in their header.
@@ -81,7 +81,7 @@ Plain rows of 24 px, hairlines between groups, an icon only where it helps. Item
 
 1. Properties…, Assign material…, Edit appearance…
 2. Copy reference, Export…
-3. Hide, Hide other parts, Show all, Isolate, Make transparent…
+3. Hide, Hide other parts, Show all, Isolate, Make transparent…, Move…, and for a part that a joint moves, Turn or slide…, which opens the Motion panel at its joint
 4. Add a note for Claude
 5. Zoom to selection, Select copies
 

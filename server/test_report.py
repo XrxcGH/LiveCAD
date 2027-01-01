@@ -306,11 +306,15 @@ class Report(unittest.TestCase):
     def test_mass_limits_of_assemblies(self):
         source, target = self.folder / "limits.json", self.folder / "limits.pdf"
         row = {"level": 1, "parts": 2, "mass": 8900.0, "max": 8600.0, "over": True, "unknown": 0}
-        source.write_text(json.dumps({"assemblies": [{**row, "name": "Lift"}, {**row, "name": "Lift~2", "over": False, "unknown": 1}]}), "utf-8")
+        source.write_text(json.dumps({"assemblies": [{**row, "name": "Lift"}, {**row, "name": "Lift~2", "over": False, "unknown": 1},
+                                                     {**row, "name": "Clip", "mass": 12.34, "max": 12.3}],
+                                      "checks": {"build": 1, "seconds": 2, "limits": 3, "over": 2, "open": 1, "loose": [["Pin"]]}}), "utf-8")
         subprocess.run([sys.executable, str(SCRIPT), str(source), str(target)], capture_output=True, check=True)
         flat = " ".join("\n".join(p.extract_text() for p in PdfReader(target).pages).split())
-        for said in ("Limit (g)", "8,600.0, over", "8,600.0, not known if kept", "Lift~2"):
+        for said in ("Limit (g)", "8,600.0, over", "8,600.0, not known if kept", "Lift~2", "12.34 12.30, over",
+                     "Over the limit: 2 of 3. Not known if kept: 1."):
             self.assertIn(said, flat)
+        self.assertRegex(flat, "Check findings Time worked Tokens( Not recorded){3} 3 ")  # one of fit, and two over
 
     def test_what_to_order(self):
         link = "https://example.com/91290A140"

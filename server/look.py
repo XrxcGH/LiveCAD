@@ -6,7 +6,7 @@ import os
 import tempfile
 import time
 
-from checks import FACE, LOOK_CHECKS, Bad, keys, need, number, vector
+from checks import FACE, LOOK_CHECKS, Bad, keys, need, number, studied_runs, vector
 from history import few, named
 
 LOOK_LIMIT = 1_000_000
@@ -59,19 +59,31 @@ def read_look(path, catalog):
     return parts, records
 
 
+def write_whole(path, text):
+    """Write a file beside the model, all of it or nothing."""
+    handle, temporary = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as f:
+            f.write(text)
+        for left in (2, 1, 0):
+            try:
+                os.replace(temporary, path)
+                break
+            except PermissionError:  # on Windows, while a build reads it
+                if not left:
+                    raise
+                time.sleep(0.05)
+    finally:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+
+
 def write_look(path, parts, records):
     data = {"parts": parts, "faces": [{k: r[k] for k in FACE_KEYS} for r in records]}
     text = json.dumps(data, indent=1)
     if len(text) > LOOK_LIMIT:  # it could not be read back
         raise OSError(f"it would be over {LOOK_LIMIT} bytes")
-    handle, temporary = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.remove(temporary)
+    write_whole(path, text)
 
 
 def middle(mesh):
@@ -244,30 +256,48 @@ class Looks:
         return look.get("density") or (
             self.catalog["density"][look["material"]] if "material" in look else part["density"])
 
+    def moved_mass(self):
+        """{joint: kg of all the parts that it moves}, also through other joints: NaN when one of them has no material.
+        Call with the lock held."""
+        found = dict.fromkeys(self.joints, 0.0)
+        for ref, part in self.parts.items():
+            volume, joint = self.mesh(part["mesh"])["volume"], part.get("joint")
+            kg = volume * (self.density(ref, part) or math.nan) / 1e6 if volume > 0 else 0
+            while joint:
+                found[joint] += kg
+                joint = self.joints[joint]["on"]
+        return found
+
     def weigh(self):
-        total, moment, missing = 0.0, [0.0, 0.0, 0.0], []
+        total, moment, missing, surfaces = 0.0, [0.0, 0.0, 0.0], [], []
         limits = [{**limit, "mass": 0.0, "missing": 0} for limit in self.limits]
         for ref, part in self.parts.items():
-            volume, density = self.mesh(part["mesh"])["volume"], self.density(ref, part)
+            header, density, counts = self.mesh(part["mesh"]), self.density(ref, part), part.get("limits", ())
+            volume = header["volume"]
             if volume <= 0 or not density:
                 if volume > 0:
                     missing.append(ref)
-                for i in part.get("limits", ()):  # also an open surface: no material gives it a mass
+                elif not header["area"]:  # a drawn line weighs nothing
+                    continue
+                elif counts:  # no material gives an open surface a mass
+                    surfaces.append(ref)
+                for i in counts:
                     limits[i]["missing"] += 1
                 continue
             grams = volume * density / 1000
-            for i in part.get("limits", ()):
+            for i in counts:
                 limits[i]["mass"] += grams
             total += grams
             moment = [m + grams * c for m, c in zip(moment, part["center"])]
         for limit in limits:
             limit["mass"] = round(limit["mass"], 6)  # as max is, so that a mass right at its limit is not over it
         self.weighed = {"total": total, "center": [m / total for m in moment] if total else None, "missing": missing,
-                        "limits": limits}
+                        "surfaces": surfaces, "limits": limits}
 
     def materials(self):
         if self.catalog is None:
             self.catalog = self.query({"job": "materials"}, 60)["materials"]
+            self.rest(again=True)
         return self.catalog
 
     def set_look(self, refs, values, by="person"):
@@ -314,8 +344,11 @@ class Looks:
                 raise Bad(f"could not save the look file: {e}")
             self.part_looks, self.face_looks = parts, records
             self.weigh()
-            if self.checks and "material" in values and any(self.parts.get(ref, {}).get("study") for ref in refs):
-                self.checks["build"] = None  # check again: strength is for the material of the script
+            # check again: strength is for the material of the script, and loads from a run for the masses of then
+            if self.checks and ("material" in values and any(self.parts.get(ref, {}).get("study") for ref in refs)
+                                or {"material", "density"} & set(values) and studied_runs(self.parts)):
+                self.checks["build"] = None
+                self.resting = False
             # A change right after one by the same person on the same parts is one line with it, and no line when
             # it puts back what was there: a dialog that is canceled does that, part by part.
             changed, log = dict.fromkeys(values), self.data / "activity.jsonl"

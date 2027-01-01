@@ -13,15 +13,23 @@ The shared 3D window, with failed builds shown in place, compare, exact measurin
 ## 2. Whole machines
 
 - A project of many files. Each part is kept until its own source changes, so editing one plate does not rebuild the machine.
-- Joints with limits, gears, racks, belts, and screws, which you can move with a slider (built), and by dragging a part.
+- Joints with limits, gears, racks, belts, and screws, which you can move with a slider or by dragging a part (built).
 - Standard screws, nuts, washers, bearings, and inserts by size, with matching holes.
+- Belts and chains that exist: whole teeth, the right distance between the shafts, and pulleys in one plane.
+- Bought parts with the mass the maker gives.
 - The steps inside a part, so you can watch a plate go from sketch to finished part.
-- Sliders for the named sizes of a script, and saved sets of values.
+- Sliders for the named sizes of a script, and saved sets of values, each with its own files. One question to Claude compares many values.
+- Several concepts of a design side by side, before the details.
+- The reason for each part, shown on the part.
 
 ## 3. Checks
 
 - Strength: static stress and deflection, shown as colors on the model, with linear buckling and the lowest natural frequency (built).
 - Fit: parts that overlap or are too close, and tolerance stacks.
+- Screwed joints: holes that miss each other, screws that reach no thread or hold too little of it, and the next standard length that fits.
+- Inch threads in `tapped`, `engagement`, and the thread callouts of drawings. So far they take metric sizes only.
+- Motion of several joints at once, and space that has to stay free.
+- Fits from your own machine: print or cut one test piece, measure it, and every fit uses what you measured.
 - Making it: rules for 3D printing, machining, laser cutting, and bending. Selecting a finding lights up its faces and says how to fix it. These run on your computer.
 - Hardware: tap drill and thread engagement, clearance and counterbore sizes, heat-set and pressed-in inserts, with sizes from [bd_warehouse](https://github.com/gumyr/bd_warehouse).
 - Your shop's own limits, such as its tools, sheet sizes, and minimum flanges.
@@ -51,10 +59,14 @@ It covers only the loads you give it. Fatigue, impact, and vibration need a marg
 
 - Dimensioned drawings made from the model, with views, sections, hole callouts, tolerances, balloons, a parts list, and a title block, as PDF (built).
 - Rendered pictures with real materials and light, and the same look for films.
+- Nothing missing and nothing that disagrees: a list for each part of what its drawing does not say, and of callouts that do not match the hole.
+- One release: a folder with every file of the same revision, and a list of the parts that changed since the last one.
+- Assembly in steps, each with a picture and its parts.
+- An order list that leaves out what you already have.
 
 ## 6. Simulation
 
 - Physics with MuJoCo: motors with their real torque and speed, gears, friction, loads, gravity, contact, and loose parts. Each run plays in the window and can end a film (built).
 - Your own control code driving the motors in the simulation (built).
 - Vibration and heat. The strength study already gives the lowest natural frequency, not the response to shaking.
-- Loads from a simulation, used in a stress study or for lightening. Claude does that by hand for now.
+- Loads from a simulation in a stress study, taken by the name of the run (built). For lightening, Claude still copies them by hand.

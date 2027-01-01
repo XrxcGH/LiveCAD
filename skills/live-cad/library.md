@@ -103,10 +103,11 @@ Stress, buckling, and natural frequency of one part for build123d scripts. Milli
     study(part, fixed=part.faces().sort_by(Axis.X)[0], loads=[force(end, (0, 0, -100))])
     print(solve(part).safety)
 
-One part at a time: nothing is assembled, so give what the neighbors do to it as loads by hand. Fixed faces
-are clamped, which is stiffer than any real bolt or weld. Every study also gives the factor on the loads at which
-the part buckles, which must reach safety, and its lowest natural frequency as it is held, with what carried()
-puts on it. Buckling is the linear kind, of a perfect shape: a real part buckles sooner.
+One part at a time: nothing is assembled, so give what the neighbors do to it as loads, by hand or with from_run(),
+which takes them from a simulation. Fixed faces are clamped, which is stiffer than any real bolt or weld. Every study
+also gives the factor on the loads at which the part buckles, which must reach safety, and its lowest natural frequency
+as it is held, with what carried() puts on it. Buckling is the linear kind, of a perfect shape: a real part buckles
+sooner.
 
 E, nu, yield, and density come from material=dict(E=, nu=, yield_=, density=) (MPa, MPa, g/cm3), else from
 the name in material= or part.material. PLA, PETG, ABS, and ASA take the printed strength across layers, the
@@ -118,7 +119,8 @@ is more than a print of it holds.
 - `torque(faces, nmm, axis)`: A torque in N mm about axis, an Axis or (point, direction), right-hand rule. The force on the faces runs around the axis and grows with the distance from it, so faces away from the axis are pushed like a crank. On the bare end of a thin tube that bends the walls: join the plate or hub that brings the torque to the part, and put the torque on that.
 - `acceleration(vector)`: A pull on the whole mass in g, like gravity: (0, 0, -1) is the part's own weight and that of what it carries.
 - `carried(faces, kg, at=None)`: A mass that the part carries on these faces, such as a motor, spread evenly over them. It lowers the natural frequency, often many times, and acceleration() pulls on it too, so do not give its weight as a force as well. Its center counts as on the faces. When it stands away from them, give it as at, a point (x, y, z): the mass then sits on a rigid arm like that of force(). About its own center it turns as if it were spread like the faces. For a body larger than they are the frequency then comes out too high, sometimes far too high: give such a one as four quarters, each 0.29 of its size to either side of its center in both of its two largest directions.
-- `study(part, fixed, loads, safety=2, deflection=None, material=None, above=None)`: Put the study on the part and return it. fixed and the faces of loads are faces of this part. Vectors and points are given as the part stands now. They are kept in the part's own frame, so the study still holds after the part is moved or turned. A boolean makes a new part without a study. safety is also the least buckling factor. above is in Hz: the study fails when the lowest natural frequency is under it. Give the mass of what the part carries with carried(), or the frequency comes out too high.
+- `from_run(name, holder, carried, peak='moment', share=1)`: The loads of a part of a machine that moves, from the run that simulate(name=...) kept: a list for study(), such as study(arm, fixed=shoulder_faces, loads=from_run("Lift", "Shoulder", {"Elbow": pin_faces})). holder is the joint that the fixed faces belong to, or None for a part that stands on the fixed frame. carried is {joint: faces}: each joint on this part, with the faces of this part that take it; {} when there is none. share is the part of what comes through them that this part takes, such as 0.5 for one of two equal plates. All of it is from one instant, as the mean over 10 ms: when the largest moment goes through holder, or through any of carried for None. With peak="force" the largest force counts. The weight of the part, what speeds it up, and what throws it outward as it turns are in it. So add no acceleration(), and call this once for each study. Add what else acts on the part: with carried() a motor on it or a load() of the simulation, with force() a push, a contact, or what gear teeth or a belt do to it. For a joint with follows, or one that is followed, neither their torque nor their sideways push is in it. On a part that itself spins faster than about 1500 rpm, a push from one side goes round and its mean gets lost: give that part its loads by hand. Call study() in the script that was simulated, once the part is in its place there, and outside of @kept, which does not see a new run.
+- `study(part, fixed, loads, safety=2, deflection=None, material=None, above=None)`: Put the study on the part and return it. fixed and the faces of loads are faces of this part. Vectors and points are given as the part stands now, in its group when it is in one. They are kept in the part's own frame, so the study still holds after the part is moved or turned. A boolean makes a new part without a study. safety is also the least buckling factor. above is in Hz: the study fails when the lowest natural frequency is under it. Give the mass of what the part carries with carried(), or the frequency comes out too high.
 - `solve(part)`: The answer for the study on the part: safety, stress, peak, where, deflection, buckling, frequency, ok, notes and more. buckling is the factor on the loads, None when they do not make the part buckle below 1000 times; frequency is in Hz, lowered for loads that press the part. where is in the part's own frame. Answers are kept in the folder LIVE_CAD_KEEP when that is set.
 
 ## lighten
@@ -195,10 +197,10 @@ Keep a part until its own source changes, so that editing one plate does not reb
 
     screw = kept(lambda size, length: SocketHeadCapScrew(size, length))
 
-A call returns a copy of the kept result while its code, the globals it uses, the modules it imports and its
-arguments are unchanged. A kept function must depend on nothing else: what it reads from a file, the clock or a
-random number is not noticed. What it does besides returning (printing, appending to a list) does not happen
-again. Results stay in memory and, when LIVE_CAD_KEEP names a folder, on disk.
+A call returns a copy of the kept result while its code, globals, imports and arguments are unchanged: what it
+reads from a file, the clock or a random number is not noticed, and its side effects do not happen again.
+Make only the shape in it. Set label, material, process, drawing, order, mass limit and study on what
+it returns: changing one then builds no shape. Results stay in memory and on disk.
 
 - `kept(function)`: Call `function` again only when something it depends on has changed. See the module's docstring.
 

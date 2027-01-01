@@ -197,7 +197,7 @@ class Handler(Routes, BaseHTTPRequestHandler):
                 laid = app.nest(folder, asked, False)
                 left, targets = laid["left"], [(f["path"], kind, f["refs"]) for f in laid["files"]]
             else:
-                left += app.export(targets, job)
+                left += app.export(targets, job)["left"]
             if each == "1":
                 name, pack = f"{stem}.zip", io.BytesIO()
                 with zipfile.ZipFile(pack, "w", zipfile.ZIP_DEFLATED) as archive:

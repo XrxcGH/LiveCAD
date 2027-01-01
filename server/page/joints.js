@@ -13,6 +13,12 @@ export function valueOf(joints, name, pose) {
   return follows ? follows[1] * valueOf(joints, follows[0], pose) : given(pose, name);
 }
 
+// The joint at the start of the chain that this one follows; itself when it follows none.
+export function leaderOf(joints, name) {
+  const { follows } = joints.get(name);
+  return follows ? leaderOf(joints, follows[0]) : name;
+}
+
 function motion({ kind, point, direction }, value) {
   const d = new THREE.Vector3(...direction);
   if (kind === 'slide') return new THREE.Matrix4().makeTranslation(...d.multiplyScalar(value));

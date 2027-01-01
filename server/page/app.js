@@ -12,18 +12,19 @@ import { buildTree, updateTree, initTree } from './tree.js';
 import { drawDatums } from './datum.js';
 import { buildTabs, updateTabs, initTabs } from './tabs.js';
 import { badge, initDock, showButton, updateDock } from './dock.js';
-import { badge as problems } from './checksui.js';
+import { badge as problems, unlight } from './checksui.js';
 import { showStress, clearStress } from './stress.js';
 import { initPlayback, historyChanged, forgetHistory, heldBuilds } from './playback.js';
 import { filmForClaude } from './filmui.js';
 import { followRuns, leave, oldRun } from './simulation.js';
 import { picture } from './pictures.js';
 import * as readout from './readout.js';
-import { movePart, dialogPlace } from './tools.js';
+import { cutRange, movePart, setSection, dialogPlace } from './tools.js';
 import { contextMenu } from './menus.js';
 import { TOOLS, initToolbar, updateToolbar } from './toolbar.js';
 import { initNavigator } from './cube.js';
 import { hover, click, rightClick, forgetClick } from './select.js';
+import { grab } from './drag.js';
 import { initKeys } from './keys.js';
 import { initStatus, renderStatus } from './status.js';
 
@@ -42,9 +43,10 @@ const sync = viewSync(complain);
 const sendLook = lookQueue(complain);
 app.preset = PRESETS[store('cad-mouse')] ? store('cad-mouse') : 'onshape';
 const viewer = app.viewer = createViewer($('gl'), () => { cube(viewer.cam); readout.placeOverlays(); },
-  (ref, move) => update({ moves: { ...view.moves, [ref]: move } }));
+  (ref, move) => update({ moves: { ...view.moves, [ref]: move } }), offset => setSection({ offset }));
 const lookOf = part => resolve(part.info, app.state?.look, app.materials);
 viewer.lookOf = part => ({ ...lookOf(part), faces: faceColors(part.ref, app.state?.look) });
+viewer.cutRange = cutRange;
 Object.assign(app, { update, refresh, go, fit, fitted, setCamera, look: lookOf, contextMenu, statusChanged: () => renderStatus(lost) });
 
 initMenu();
@@ -59,14 +61,14 @@ readout.initGauges(id => TOOLS[id].run());
 initStatus();
 initDock();
 
-const nav = createNav($('gl'), viewer, {
+const nav = app.nav = createNav($('gl'), viewer, {
   preset: () => app.preset,
   camera: () => viewer.cam,
   setCamera,
   hover,
   click,
   menu: rightClick,
-  onEmpty: ([x, y]) => !viewer.pick(x, y, 'face').length,
+  grab,
 });
 
 // ---- Camera ----
@@ -286,6 +288,7 @@ function loadDiff() {
 
 // Playback: an old build on screen, and back. playback.js drives the drawing.
 app.enterPast = () => {
+  unlight();
   closeDialog(true);
   readout.clearMeasure();
   view.compare = 0;

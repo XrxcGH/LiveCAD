@@ -123,6 +123,22 @@ class Changes(Project):
     def test_argument(self):
         self.edit("plate()", "plate(4)")
 
+    def test_label_material_and_mass_limit_outside(self):
+        script = """
+            from bd_materials.materials.metals import mild_steel
+            @kept
+            def plate():
+                ran()
+                return Box(1, 2, 3)
+            result = plate()
+            result.label, result.material, result.max_mass = "a", mild_steel(), 1
+        """
+        changed = script.replace('"a"', '"b"').replace("mild_steel(), 1", "None, 2")
+        self.assertNotEqual(changed, script)
+        self.check(script, changed, rebuilds=0)
+        # each call answers a copy, so what was set on one is not on the next
+        self.assertEqual(self.build(script + "    print(repr(plate().label))\n")[2], "''\n")
+
     def test_unrelated_edits(self):
         self.edit("OTHER = 1", "\n\n    OTHER = 2\n    def more(): return 5\n    # a comment", rebuilds=0)
 
@@ -390,6 +406,7 @@ class Changes(Project):
     def test_not_kept_context_globals_and_results(self):
         for body, call in (("return Box(1, 1, 1)", "\nwith BuildPart():\n    part(); part()"),
                            ("return Box(globals()['x'], 1, 1)", "x = 1; part(); part()"),
+                           ("from_run(''); return Box(1, 1, 1)", "from_run = len; part(); part()"),  # the key cannot see its file
                            ("global x; x = 1; return Box(1, 1, 1)", "part(); part()"),
                            ("return lambda: 1", "part(); part()"),
                            ("\n    with BuildPart() as p:\n        Box(1, 1, 1)\n    return p", "part(); part()")):

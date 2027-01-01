@@ -17,6 +17,7 @@ import threading
 import time
 import unittest
 import zipfile
+from collections import deque
 from pathlib import Path
 from unittest import mock
 
@@ -147,7 +148,7 @@ class Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.folder = Path(tempfile.mkdtemp(prefix="cad-test-"))
-        cls.server = Server(env={**os.environ, "LIVE_CAD_TOKEN": "from-the-environment"})
+        cls.server = Server(env={**os.environ, "LIVE_CAD_TOKEN": "from-the-environment", "SOME_API_KEY": "secret"})
 
     @classmethod
     def tearDownClass(cls):
@@ -964,12 +965,13 @@ result = Box(1, 1, 1)
         print(f"\n  save to ok with a warm worker: {', '.join(f'{t:.2f} s' for t in times)}", file=sys.stderr)
 
         # rebuild runs in a process that has had no job; other builds reuse a warm one
-        self.write("pid.py", "import os\nfrom build123d import *\nprint(os.getpid(), os.environ.get('LIVE_CAD_TOKEN'))\n"
+        self.write("pid.py", "import os\nfrom build123d import *\n"
+                             "print(os.getpid(), os.environ.get('LIVE_CAD_TOKEN'), os.environ.get('SOME_API_KEY'))\n"
                              "result = Box(1, 1, 1)\n")
         first = self.open("pid.py")["build"]["log"]
         again = self.server.ok("/api/rebuild", {"wait": 600})["build"]["log"]
         self.assertNotEqual(first, again)
-        self.assertEqual(again.split()[1], "None")  # no script inherits the server's token
+        self.assertEqual(again.split()[1:3], ["None", "None"])  # no script inherits the server's token or an access key
 
         self.assertEqual(self.server.request("/api/notes", {"text": "x", "by": "a b"})[0], 400)
 
@@ -1024,6 +1026,11 @@ result = Box(1, 1, 1)
         self.assertEqual(self.server.headers["Content-Disposition"], 'attachment; filename="pin.step"')
         self.assertEqual(list(self.folder.glob(".*")), [])  # no temporary files left
 
+        status, answer = export(self.folder / "all.pdf")  # a sheet for the assembly, then one for each part
+        self.assertEqual((status, answer["titles"]), (200, ["out", "pin", "plate"]), answer)
+        status, data = self.server.request("/api/export?format=pdf")
+        self.assertEqual((status, data[:5]), (200, b"%PDF-"), data)
+
         # a material set in the window colors the file too
         self.assertEqual(self.look(["pin"], material="brass")[0], 200)
         data = self.server.request("/api/export?format=step&ref=pin")[1].decode()
@@ -1064,7 +1071,7 @@ result = Box(1, 1, 1)
         self.assertEqual([p["limits"] for p in model["parts"]], [[0], [0, 1]])
         status, state = self.look(["arm/box"], density=2)  # no rebuild needed
         self.assertEqual(state["mass"]["limits"][0], {**arm, "mass": 4.7, "missing": 0})
-        for most in ("0", "-1", "True", "'2'", "float('nan')", "float('inf')"):
+        for most in ("0", "-1", "True", "'2'", "float('nan')", "float('inf')", "1e40"):
             build = self.open("limits.py", script.format(most=most))["build"]
             self.assertEqual(build["status"], "error", most)
             self.assertRegex(build["error"]["message"], "arm has a max_mass of .*in kg", most)
@@ -1108,7 +1115,8 @@ post.material = bar.material = "alu_g6061_t6"
 hinge(bar, Axis.Y, "Swing", limits=(-90, 90))
 result = Compound(label="M", children=[post, bar])
 ''')
-        for body in ({}, {"code": 1}, {"code": "", "seconds": 0}, {"code": "", "seconds": 121}, {"code": "", "wait": -1}):
+        for body in ({}, {"code": 1}, {"code": "", "seconds": 0}, {"code": "", "seconds": 121}, {"code": "", "wait": -1},
+                     {"code": "", "name": ""}, {"code": "", "name": 5}, {"code": "", "name": "../a"}, {"code": "", "name": "a" * 61}):
             self.assertEqual(self.server.request("/api/simulate", body)[0], 400, body)
         film = {"path": str(self.folder / "swing.mp4"), "wait": 0, "motion": "simulation"}
         self.assertEqual(self.server.request("/api/film", film)[0], 400)  # nothing was simulated yet
@@ -1366,6 +1374,42 @@ class FakeWorker:
         self.dead = True
 
 
+class Rest(unittest.TestCase):
+    """A session that starts again, with real workers: what it does by itself leaves none of them."""
+
+    def test_nothing_waits_after_a_restart(self):
+        import app as module
+        folder = Path(tempfile.mkdtemp(prefix="cad-rest-"))
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        (folder / "data").mkdir()
+        app = module.App(folder / "data")
+        self.addCleanup(app.shutdown)
+
+        def until(ready):
+            with app.cond:
+                self.assertTrue(app.cond.wait_for(ready, 600), (app.build, app.checks, app.idle))
+
+        app.rest()  # the file of its last model is gone
+        until(lambda: app.build["status"] != "setup")
+        self.assertEqual((app.build["status"], app.build["error"]), ("idle", None))
+        self.assertTrue(app.materials()["list"])  # as the window asks for them
+        until(lambda: not app.workers)
+        scripts = {"error": "raise ValueError('odd')", "new": "from build123d import *\nresult = Compound(label='New')",
+                   "ok": "import threading, time\nfrom build123d import *\n"  # a thread left running: the build lets its worker go
+                         "threading.Thread(target=time.sleep, args=(1000,), daemon=True).start()\nresult = Box(1, 1, 1)"}
+        for status, script in scripts.items():
+            with self.subTest(status):
+                path = folder / f"{status}.py"
+                path.write_text(script, "utf-8")
+                generation = app.request(str(path))
+                app.rest()
+                # between a build that let its worker go and its checks there is none for a moment
+                until(lambda: app.done >= generation and not app.workers
+                      and (app.build["status"] != "ok" or app.checks and not app.checks["running"]))
+                self.assertEqual(app.build["status"], status, app.build)
+        self.assertEqual((app.checks["build"], app.checks["running"], app.checks["error"]), (app.build["shown"], False, None))
+
+
 class Units(unittest.TestCase):
     """Parts of the app with stand-ins for the workers: no server, no CAD kernel."""
 
@@ -1403,24 +1447,116 @@ class Units(unittest.TestCase):
         app = self.app
         app.checks = {"overlaps": [], "loose": [], "motion": [], "making": [], "strength": []}
         self.assertEqual(app.troubles(), 0)  # nothing weighed yet
-        app.weighed = {"limits": [{"mass": 5, "max": 4}, {"mass": 4, "max": 4}]}
+        app.weighed = {"limits": [{"mass": 5, "max": 4, "missing": 1}, {"mass": 4, "max": 4, "missing": 0}]}
         self.assertEqual(app.troubles(), 1)
+        app.build["shown"] = 1
+        checks = {**app.checks, "build": 1, "running": False, "seconds": 1, "error": None}
+        app.checks = checks
+        self.assertEqual([app.checked()[k] for k in ("limits", "over", "open")], [2, 1, 0])
+        app.checks, app.weighed = None, {"limits": [{"mass": 5, "max": 5, "missing": 1}]}
+        with mock.patch.object(app, "fit_and_making"), mock.patch.object(app, "studies"):
+            self.show(1)
+            self.until(self.checked(1))
+        self.assertEqual(app.activity[-1]["text"], "Passed, 1 limit not checked")
+
+    def test_a_material_is_checked_again_after_a_rest(self):
+        app = self.app
+        app.catalog = {"aliases": {"steel": "steel"}, "density": {"steel": 8}}
+        app.parts = {"a": {"label": "A", "mesh": "a", "center": [0, 0, 0], "study": {"fixed": ["bottom"]}}}
+        mesh = {"volume": 1000, "area": 600, "bbox": [[0] * 3, [1] * 3], "faces": []}
+        with mock.patch.object(app, "mesh", return_value=mesh), mock.patch.object(app, "studies"):
+            self.show(1)
+            self.until(self.checked(1))
+            app.rest()  # the work goes on in another model, and this window stays open
+            first = app.checks
+            app.set_look(["a"], {"material": "steel"})
+            self.until(lambda: app.checks is not first and self.checked(1)())
 
     def test_limits_of_units_shortened_refs_and_surfaces(self):
         app, plain = self.app, {"material": None, "density": 1, "mesh": "a", "matrix": None, "center": [0] * 3}
-        app.limits = [{"ref": ref, "max": most} for ref, most in (("M", 9), ("M/Unit", 1), ("M/Unit/Ring", 1), ("Long/Deep/Rod", 5))]
+        app.limits = [{"ref": ref, "max": most} for ref, most in (("M", 9), ("M/Unit", 1), ("M/Unit/Ring", 1), ("Long/Deep/Rod", 5), ("Far/Lift", 8))]
         app.parts = {"M/Unit/Ring": {**plain, "label": "Ring", "process": "bought", "unit": "M/Unit", "limits": [0, 1, 2]},
                      "M/Unit/Ball": {**plain, "label": "Ball", "process": "bought", "unit": "M/Unit", "limits": [0, 1]},
                      "M/Skin": {**plain, "label": "Skin", "mesh": "open", "limits": [0]},
-                     "Deep/Rod": {**plain, "label": "Rod", "limits": [3]}}
-        with mock.patch.object(app, "mesh", side_effect=lambda name: {"volume": 1000 * (name == "a"), "bbox": [[0] * 3, [1] * 3]}):
+                     "M/Line": {**plain, "label": "Line", "mesh": "line", "limits": [0]},
+                     "Deep/Rod": {**plain, "label": "Rod", "limits": [3]},
+                     "Lift/Hook": {**plain, "label": "Hook", "limits": [4]}, "Far/Lift/Pin": {**plain, "label": "Pin", "limits": [4]}}
+        with mock.patch.object(app, "mesh", side_effect=lambda name: {"volume": 1000 * (name == "a"), "area": name != "line", "bbox": [[0] * 3, [1] * 3]}):
             app.weigh()
             rows = app.parts_list()[3]
-        self.assertEqual([(one["mass"], one["missing"]) for one in app.weighed["limits"]], [(2, 1), (2, 0), (1, 0), (1, 0)])
-        self.assertEqual(app.weighed["missing"], [])
+        self.assertEqual([(one["mass"], one["missing"]) for one in app.weighed["limits"]], [(2, 1), (2, 0), (1, 0), (1, 0), (2, 0)])
+        self.assertEqual((app.weighed["missing"], app.weighed["surfaces"]), ([], ["M/Skin"]))
         self.assertEqual([(r["name"], r["level"], r["parts"], r["mass"], r.get("max"), r.get("over"), r.get("unknown")) for r in rows], [
-            ("M", 0, 3, 2, 9, False, 1), ("Unit", 1, 2, 2, 1, True, 0), ("Ring", 2, 1, 1, 1, False, 0),
-            ("Deep", 0, 1, 1, None, None, None), ("Rod", 2, 1, 1, 5, False, 0)])
+            ("M", 0, 4, 2, 9, False, 1), ("Unit", 1, 2, 2, 1, True, 0), ("Ring", 2, 1, 1, 1, False, 0),
+            ("Deep", 0, 1, 1, None, None, None), ("Rod", 2, 1, 1, 5, False, 0),
+            ("Lift", 1, 2, 2, 8, False, 0), ("Far", 0, 1, 1, None, None, None)])
+
+    def test_loads_of_named_runs_are_kept_beside_the_script(self):
+        app, file = self.app, self.folder / "a.loads.json"
+
+        def keep(name):
+            run = {"id": "x", "build": 1, "seconds": 1, "name": None}
+            reply = {"standing": False, "gravity": [0, 0, -1], "loads": {}, "summary": {}}
+            app.keep_loads(run, reply, name, str(self.folder / "a.py"), {}, {})
+            return run["name"], reply["summary"].get("notes")
+
+        for n in range(21):
+            self.assertEqual(keep(f"Run {n}"), (f"Run {n}", None))
+        keep("Run 1")  # again, so it is the newest
+        self.assertEqual(list(json.loads(file.read_text("utf-8"))), [f"Run {n}" for n in [*range(2, 21), 1]])
+        app.parts = {"M/Arm": {"study": {"loads": [{"from": {"run": "Run 2"}}]}}}
+        keep("New")  # the oldest that no study uses goes
+        self.assertEqual(list(json.loads(file.read_text("utf-8"))), ["Run 2", *(f"Run {n}" for n in [*range(4, 21), 1]), "New"])
+        app.parts = {}
+        with mock.patch.object(os, "replace", side_effect=[PermissionError(13, "a build reads it")] * 5 + [None]):
+            self.assertRegex(keep("New")[1][0], "^The loads were not kept: .*a build reads it")  # after three tries
+            self.assertEqual(keep("New"), ("New", None))
+        self.assertEqual(list(self.folder.glob("*.tmp")), [])
+        file.write_text("{", "utf-8")
+        name, [note] = keep("Run 1")
+        self.assertIsNone(name)
+        self.assertRegex(note, r"^The loads were not kept: a\.loads\.json cannot be read")
+        self.assertEqual(file.read_text("utf-8"), "{")
+        self.show(path=str(self.folder / "a.step"))
+        with self.assertRaisesRegex(Exception, "only a script"):
+            app.simulate("", 1, "Lift")
+
+    def test_loads_of_a_study_are_compared_with_their_run(self):
+        app, still = self.app, [float(i % 5 == 0) for i in range(16)]
+        elbow = {"kind": "hinge", "point": [100, 0, 0], "direction": [0, 1, 0], "on": "Shoulder"}
+        joints = {"Shoulder": {**elbow, "point": [0, 0, 0], "on": None}, "Elbow": elbow}
+        source = {"run": "Lift", "id": "one", "holder": "Shoulder", "carried": ["Elbow"], "raw": 1.2, "held": 50, "place": still}
+
+        def compare(change=None, run=None, elbow=elbow, part=None, fore=1, reactions=(0, 30, 40)):
+            app.joints = {"Shoulder": joints["Shoulder"], **({"Elbow": elbow} if elbow else {})}
+            app.parts = {"M/Arm": {"mesh": "arm", "matrix": None, "density": 1, "joint": "Shoulder", **(part or {})},
+                         "M/Fore": {"mesh": "fore", "matrix": None, "density": fore, "joint": "Elbow" if elbow else None}}
+            kept = {"id": "one", "joints": joints, "mass": {"Shoulder": 2, "Elbow": 1}}
+            with mock.patch.object(app, "mesh", return_value={"volume": 1e6}):
+                wrong, told = app.against_run({**source, **(change or {})}, kept if run is None else run, ["M/Arm"], reactions)
+            return " ".join(wrong), " ".join(told)
+
+        self.assertEqual(compare(), ("", ""))
+        self.assertEqual(compare(fore=1.04), ("", ""))
+        for said, change in (
+                ("The run Lift is gone", dict(run={})),
+                ("The run Lift is gone", dict(run=[])),
+                ("The run Lift is gone", dict(run={"id": "one", "joints": joints})),  # a damaged entry
+                ("Lift was simulated again after this build. Save the script again", dict(run={"id": "two", "joints": joints, "mass": {}})),
+                ("There is no joint Elbow now", dict(elbow=None)),
+                ("Elbow is not as it was", dict(elbow={**elbow, "point": [100, 0.02, 0]})),
+                ("Elbow is not as it was", dict(elbow={**elbow, "direction": [0, -1, 0]})),
+                ("Elbow moved 1 kg in the simulation and moves 1.5 kg now: simulate Lift again.", dict(fore=1.5)),
+                ("A part that Shoulder moves has no mass: set its material, and simulate Lift again. A part that Elbow", dict(fore=None)),
+                ("Call study after the part is in its place.", dict(part={"matrix": [*still[:12], 0, 0.02, 0, 1]})),
+                ("Call study after the part is in its place.", dict(part={"matrix": [0, 1, 0, 0, -1, 0, 0, 0, *still[8:]]})),
+                ("from_run was given 'Shoulder' as the joint that holds this part, and it is 'Elbow'.", dict(part={"joint": "Elbow"})),
+                ("from_run was given None as the joint that holds this part", dict(change={"holder": None, "carried": ["Shoulder"], "held": None}))):
+            self.assertIn(said, compare(**change)[0])
+        wrong, told = compare({"raw": 2.34}, reactions=(0, 0, 40))
+        self.assertEqual(wrong, "")
+        self.assertRegex(told, r"^The raw peak was 2\.3 times .* The fixed faces hold 40 N, and the simulation has 50 N at Shoulder")
+        self.assertEqual(compare(reactions=None), ("", ""))  # an answer that was kept without them
 
     def test_checker_outlives_anything_and_rests(self):
         app = self.app
@@ -1428,14 +1564,11 @@ class Units(unittest.TestCase):
             self.show(1)
             self.until(self.checked(1))
         self.assertEqual(app.checks["error"], "odd")
-        app.rest()  # no worker is left, and none is started for a check nobody asked for
-        self.show(2)
-        time.sleep(0.3)
-        self.assertEqual((app.idle, app.checks["build"]), ([], 1))
-        with app.cond:  # asked for: a worker is started for it
-            app.resting = False
-            app.cond.notify_all()
+        app.rest()
+        self.assertEqual(app.idle, [])
+        self.show(2)  # a worker is started for its checks, and then goes too
         self.until(self.checked(2))
+        self.until(lambda: not app.idle)
 
         def resting(job, timeout):
             app.rest()
@@ -1562,12 +1695,15 @@ class Units(unittest.TestCase):
             listed, other = (app.exporting([(str(self.folder / f"a.{kind}"), kind, [])], False) for kind in ("csv", "step"))
         self.assertEqual((listed["supplies"][0][1], other["supplies"]), (1, []))
 
-    def test_report_gathers_one_build_and_every_export(self):
+    def reporting(self, path):
+        """As far as a report needs a build, with the layout of the PDF left out: (given to the layout, stand-ins)."""
         import binder
-        app, path = self.app, str(self.folder / "a.py")
+        app = self.app
         self.show(1, path)
         with app.cond:
-            app.parts, app.weighed = {"a": {}}, {"total": 1, "missing": []}
+            app.parts, app.weighed = {"a": {}}, {"total": 1, "missing": [], "limits": []}
+            app.checks = {"build": 1, "running": False, "seconds": 0, "error": None,
+                          "overlaps": [], "loose": [], "motion": [], "making": [], "strength": []}
             entry = {"id": 1, "time": 0, "seconds": 0, "summary": {"parts": 1}, "change": None, "mass": None}
             app.history[1] = {**entry, "path": path.upper() if os.name == "nt" else path}
             (self.folder / "supplies.json").write_text('[{"name": "Glue", "needed": 1, "vendor": "A"}]', "utf-8")
@@ -1582,16 +1718,75 @@ class Units(unittest.TestCase):
             given.update(json.loads(Path(command[-2]).read_text("utf-8")))
             return mock.Mock(communicate=lambda timeout=None: ('{"pages": 1}', ""))
 
-        with mock.patch.object(app, "parts_list", return_value=([], [], [], [])), mock.patch.object(app, "materials"), \
-                mock.patch.object(app, "sheets", return_value=[]), \
-                mock.patch.object(binder, "built_text", return_value=("", "")):
-            with mock.patch.object(binder.subprocess, "Popen", process):
-                app.report(str(self.folder / "a.pdf"), {}, "claude")
-            self.assertEqual(([(f["file"], f["what"]) for f in given["files"]], len(given["builds"])),
-                             ([("a.step", ""), ("cut", "Stock layout, 3 sheets")], 1))
-            self.assertEqual(given["order"]["vendors"][0]["lines"][0]["part"], "Glue")
-            with mock.patch.object(app, "pictured", side_effect=lambda *a: self.show(2, path) or []):
-                self.assertRaisesRegex(Exception, "model changed", app.report, str(self.folder / "b.pdf"), {}, "claude")
+        stand_ins = [mock.patch.object(app, "parts_list", return_value=([], [], [], [])),
+                     mock.patch.object(app, "materials"), mock.patch.object(app, "sheets", return_value=[]),
+                     mock.patch.object(binder, "built_text", return_value=("", ""))]
+        for stand_in in stand_ins:
+            stand_in.start()
+            self.addCleanup(stand_in.stop)
+        return given, mock.patch.object(binder.subprocess, "Popen", process)
+
+    def test_report_waits_for_the_film(self):
+        import binder
+        app = self.app
+        given, laid_out = self.reporting(str(self.folder / "a.py"))
+        app.pages.append(deque())  # a page that is asked to draw
+
+        def report():
+            return app.report(str(self.folder / "a.pdf"), {}, "claude")
+
+        def filmed(name, error=None):
+            film = app.start_film(str(self.folder / name), {}, False, "claude")
+            answers = []
+            waiting = threading.Thread(target=lambda: answers.append(report()), daemon=True)
+            waiting.start()
+            waiting.join(0.5)
+            self.assertEqual(answers, [])
+            app.end_film(film, error)
+            waiting.join(10)
+            return answers[0]["film"]
+
+        with laid_out, mock.patch.object(app, "pictured", return_value=[]):
+            self.assertEqual(filmed("done.mp4"), None)
+            self.assertIn(("done.mp4", "Video of the design"), [(f["file"], f["what"]) for f in given["files"]])
+            self.assertEqual(filmed("failed.mp4", "the page was closed"), "the page was closed")
+            app.start_film(str(self.folder / "slow.mp4"), {}, False, "claude")
+            with mock.patch.object(binder, "FILM_WAIT", 0.1):
+                self.assertEqual(report()["film"], "still running")
+            self.assertNotIn("slow.mp4", [f["file"] for f in given["files"]])
+            app.end_film(app.film["id"], "the graphics context was lost")  # before the report is asked
+            self.assertEqual(report()["film"], "the graphics context was lost")
+
+    def test_report_has_the_checks_that_start_while_it_waits_for_the_film(self):
+        app = self.app
+        given, laid_out = self.reporting(str(self.folder / "a.py"))
+        app.pages.append(deque())
+        film = app.start_film(str(self.folder / "a.mp4"), {}, False, "claude")
+        answers, checks = [], app.checks
+        with laid_out, mock.patch.object(app, "pictured", return_value=[]):
+            waiting = threading.Thread(target=lambda: answers.append(app.report(str(self.folder / "a.pdf"), {}, "claude")), daemon=True)
+            waiting.start()
+            with app.cond:
+                app.checks = {**checks, "running": True}  # as a new material does
+            app.end_film(film, None)
+            waiting.join(0.5)
+            self.assertEqual(answers, [])
+            with app.cond:
+                app.checks = {**checks, "seconds": 7}
+                app.touch()
+            waiting.join(10)
+        self.assertEqual((len(answers), given["checks"]["seconds"]), (1, 7))
+
+    def test_report_gathers_one_build_and_every_export(self):
+        app, path = self.app, str(self.folder / "a.py")
+        given, laid_out = self.reporting(path)
+        with laid_out:
+            app.report(str(self.folder / "a.pdf"), {}, "claude")
+        self.assertEqual(([(f["file"], f["what"]) for f in given["files"]], len(given["builds"])),
+                         ([("a.step", ""), ("cut", "Stock layout, 3 sheets")], 1))
+        self.assertEqual(given["order"]["vendors"][0]["lines"][0]["part"], "Glue")
+        with mock.patch.object(app, "pictured", side_effect=lambda *a: self.show(2, path) or []):
+            self.assertRaisesRegex(Exception, "model changed", app.report, str(self.folder / "b.pdf"), {}, "claude")
 
     def test_tables_in_linear_time_and_record_times(self):
         from binder import tables, valid_entry

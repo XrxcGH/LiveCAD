@@ -36,7 +36,7 @@ class Builder:
         worker.started.wait()
         with self.cond:
             if self.wanted == 0:
-                if worker.pid:
+                if worker.pid or worker.killed:  # one that was let go did not fail
                     self.build["status"] = "idle"
                 else:
                     self.build.update(status="error", error=failure(worker.why))
@@ -99,6 +99,7 @@ class Builder:
                 self.run_build(generation)
             except Exception as e:  # the builder thread must outlive anything
                 self.finish(generation, failure(f"internal error: {type(e).__name__}: {e}"))
+            self.rest(again=True)  # a build that failed or has no parts is not checked
 
     def finish(self, generation, error):
         with self.cond:

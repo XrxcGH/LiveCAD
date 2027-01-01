@@ -2439,7 +2439,7 @@ def _title_block(canvas, x, y, fields, first):
     """Lower left corner at (x, y). fields: name -> text; a missing one says so."""
     canvas.rect(x, y, x + TITLE_W, y + TITLE_H, width=0.5)
     rows = [[("NAME", 118), ("NUMBER", 52)],
-            [("MATERIAL", 72), ("PROCESS", 46), ("MASS", 30), ("QTY", 22)],
+            [("MATERIAL", 78), ("PROCESS", 46), ("MASS", 29), ("QTY", 17)],
             [("GENERAL TOLERANCE", 85), ("FINISH", 85)],
             [("SCALE", 22), ("SHEET", 22), ("UNITS", 33), ("PROJECTION", 27), ("DATE", 27), ("DRAWN BY", 39)]]
     for n, row in enumerate(rows):
@@ -3129,7 +3129,8 @@ def _balloons(canvas, anchors, box, scale):
 
 def _parts_columns(rows):
     """The material gets the room that the numbers and names leave."""
-    number, name, material = (max(width_of(str(row[i]), SMALL) for row in rows) + 3 for i in (1, 2, 4))
+    number, name, material = (max(width_of(str(row[i]), SMALL) for row in (*rows, ("", "NUMBER", "NAME", "", "MATERIAL"))) + 3
+                              for i in (1, 2, 4))
     number = max(20, min(number, 34))
     rest = TITLE_W - 24 - number
     material = max(46, min(material, rest - name))

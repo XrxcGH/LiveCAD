@@ -1,14 +1,16 @@
 """Checks of each build in the background: made, fitting, and strong enough. See Checks in docs/protocol.md."""
 import hashlib
 import json
+import math
 import os
 import queue
 import threading
 import time
 
 from cad_orders import supplied
-from checks import Bad, need
+from checks import Bad, need, sources
 from pool import Worker
+from simulations import loads_file, read_loads
 
 SLICE = 3  # seconds a check holds a worker, so that a question soon gets its turn
 FIELDS = 200  # stress results kept as files
@@ -18,6 +20,18 @@ def placed(point, matrix):
     """A point of a mesh, where the part is."""
     m = matrix or [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
     return [sum(m[4 * k + i] * v for k, v in enumerate([*point, 1])) for i in range(3)]
+
+
+def bare(study):
+    """The study without its sources, which change nothing in the answer."""
+    return {**study, "loads": [{k: v for k, v in load.items() if k != "from"} for load in study["loads"]]}
+
+
+def stands(part, place):
+    """Is the part at this place, 16 numbers like its matrix?"""
+    matrix = part["matrix"] or [float(i % 5 == 0) for i in range(16)]
+    return all(abs(a - b) <= (1e-4 if i < 12 else 0.01) for i, (a, b) in enumerate(zip(place, matrix)))
+
 
 SETTINGS = {"paper": lambda v: v in ("mm", "inch"), "projection": lambda v: v in ("third", "first"),
             **{key: lambda v: type(v) is str for key in ("tolerance", "finish", "drawn_by")}}
@@ -48,23 +62,26 @@ class Checker:
                 else:
                     self.checks.update(running=False, progress=None, error=error,
                                        seconds=round(time.monotonic() - start, 1))
-                    bad = self.troubles()
+                    bad, open_ = self.troubles(), self.open_limits()
                     self.say("check", "Checks failed" if error else f"Checks found {bad} thing{'s' * (bad != 1)} to look at"
-                             if bad else "All checks passed", ok=not bad and not error, build=number_, detail=error or "")
+                             if bad else f"Passed, {open_} limit{'s' * (open_ != 1)} not checked" if open_
+                             else "All checks passed", ok=not bad and not error, build=number_, detail=error or "")
                     self.touch()
-                resting = self.resting
-            if resting:
-                self.rest()
+            self.rest(again=True)
 
     def checkable(self):
         """Is there a build to check, and a warm worker that no build needs? Call with the lock held."""
-        number_ = self.build["shown"]
-        return (number_ is not None and self.current_build(number_) and (not self.checks or self.checks["build"] != number_)
-                and self.warmed(start=not self.resting))
+        return self.unchecked() and self.warmed()
 
-    def warmed(self, start=True):
-        """Is a warm worker idle? With `start`, one is started when none is there or coming. Call with the lock held."""
-        if start and not self.idle:
+    def unchecked(self):
+        """Does the shown build still wait for its checks? Call with the lock held."""
+        number_ = self.build["shown"]
+        return (number_ is not None and self.current_build(number_)
+                and (not self.checks or self.checks["build"] != number_))
+
+    def warmed(self):
+        """Is a warm worker idle? One is started when none is there or coming. Call with the lock held."""
+        if not self.idle:
             worker = self.spawn()
             self.idle.append(worker)
             threading.Thread(target=self.announce, args=(worker,), daemon=True).start()
@@ -76,8 +93,17 @@ class Checker:
             self.cond.wait_for(lambda: fresh or not self.slicing or any(w.pid and not w.dead for w in self.idle),
                                SLICE + 2)
 
+    def settled(self):
+        """Has the last save been built, and checked where it builds? Call with the lock held."""
+        return self.done >= self.wanted and (self.build["status"] != "ok" or bool(self.checks) and not self.checks["running"]
+                                             and self.checks["build"] == self.build["shown"])
+
     def current_build(self, number_):
         return self.build["shown"] == number_ and self.wanted == self.done
+
+    def open_limits(self):
+        """How many mass limits are not known to be kept, because parts have no mass?"""
+        return sum(one["missing"] > 0 and one["mass"] <= one["max"] for one in (self.weighed or {}).get("limits", []))
 
     def troubles(self):
         c = self.checks
@@ -153,15 +179,20 @@ class Checker:
             for ref, part in self.parts.items():
                 if part.get("study"):
                     # change the word when the answer changes: results kept without it are solved again
-                    key = hashlib.md5(json.dumps([part["mesh"], part["study"], "buckling"], sort_keys=True).encode()).hexdigest()
+                    key = hashlib.md5(json.dumps([part["mesh"], bare(part["study"]), "buckling"], sort_keys=True).encode()).hexdigest()
                     other = self.part_looks.get(ref, {}).get("material")
-                    different.setdefault((key, other if other != part["material"] else None), []).append(ref)
+                    different.setdefault((key, other if other != part["material"] else None, json.dumps(sources(part["study"]))), []).append(ref)
+            path = loads_file(self.shown_path)
         if not different:
             return
+        try:
+            runs = read_loads(path)
+        except ValueError:
+            runs = {}
         folder, solver = self.data / "fields", None
         folder.mkdir(exist_ok=True)
         try:
-            for n, ((key, other), refs) in enumerate(different.items()):
+            for n, ((key, other, _), refs) in enumerate(different.items()):
                 part, answer = self.parts[refs[0]], folder / f"{key}.json"
                 with self.cond:
                     if not self.current_build(number_):
@@ -184,6 +215,10 @@ class Checker:
                         found["ok"] = False
                         found["notes"] = [f"The window shows {other}, and this was solved for {part['material'] or 'the material in the script'}. "
                                           "Set the material in the script.", *found["notes"]]
+                    for source in sources(study):
+                        wrong, told = self.against_run(source, runs.get(source["run"]), refs, found.get("reactions"))
+                        found["ok"] = found["ok"] and not wrong
+                        found["notes"] = [*wrong, *found["notes"], *told]
                     if found["where"]:
                         found["where"] = placed(found["where"], part["matrix"])
                     self.checks["strength"] = [*self.checks["strength"], {
@@ -197,9 +232,41 @@ class Checker:
             for old in files[2 * FIELDS:]:
                 old.unlink(missing_ok=True)
 
+    def against_run(self, source, run, refs, reactions):
+        """(what makes the loads that a study took from a run wrong by now, what to know about them). Call with the lock held."""
+        name, holder = source["run"], source["holder"]
+        if type(run) is not dict or not {"id", "joints", "mass"} <= run.keys():
+            return [f"The run {name} is gone. Simulate the machine with that name again, then save the script."], []
+        if run["id"] != source["id"]:
+            return [f"{name} was simulated again after this build. Save the script again to take the new loads."], []
+        wrong, told, mass = [], [], self.moved_mass()
+        for joint in [*([holder] if holder else []), *source["carried"]]:
+            was, now, kg = run["joints"][joint], self.joints.get(joint), run["mass"][joint]
+            if not now:
+                wrong.append(f"There is no joint {joint} now: simulate {name} again.")
+            elif (math.dist(was["point"], now["point"]) > 0.01 or math.dist(was["direction"], now["direction"]) > 1e-4
+                  or any(was[key] != now[key] for key in ("kind", "on"))):
+                wrong.append(f"{joint} is not as it was in the simulation: simulate {name} again.")
+            elif math.isnan(mass[joint]):
+                wrong.append(f"A part that {joint} moves has no mass: set its material, and simulate {name} again.")
+            elif abs(mass[joint] - kg) > 0.05 * kg:
+                wrong.append(f"{joint} moved {kg:.3g} kg in the simulation and moves {mass[joint]:.3g} kg now: "
+                             f"simulate {name} again.")
+        parts = [self.parts[ref] for ref in refs]
+        if not any(stands(part, source["place"]) for part in parts):  # a copy elsewhere took the study along
+            wrong.append("Call study after the part is in its place.")
+        elif not any(part.get("joint") == holder for part in parts):
+            wrong.append(f"from_run was given {holder!r} as the joint that holds this part, and it is {parts[0].get('joint')!r}.")
+        if source["raw"] > 1.5:
+            told.append(f"The raw peak was {source['raw']:.2g} times the 10 ms mean that is used: a blow shorter than that is not covered.")
+        if holder and reactions and not math.isclose(math.hypot(*reactions), source["held"], rel_tol=0.1, abs_tol=0.001):
+            told.append(f"The fixed faces hold {math.hypot(*reactions):.3g} N, and the simulation has {source['held']:.3g} N at {holder}: "
+                        "the rest acts on other parts, or is a push, a contact, or gear teeth.")
+        return wrong, told
+
     def solve(self, solver, part, field, answer):
         mesh = self.data / "mesh" / part["mesh"]
-        reply = solver.ask({"brep": f"{mesh}.brep", "study": part["study"], "field": str(field)}, 300)
+        reply = solver.ask({"brep": f"{mesh}.brep", "study": bare(part["study"]), "field": str(field)}, 300)
         if reply is None or "fatal" in reply:
             raise Bad(f"the strength solver stopped: {solver.why[-500:]}")
         if "error" in reply:  # this study cannot be solved as it is
