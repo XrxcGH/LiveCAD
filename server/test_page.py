@@ -1669,24 +1669,26 @@ PARTS = ["from build123d import *\n",
          "block = Pos(0, 60, 0) * (Box(40, 30, 10) - Pos(0, 0, 5) * Cylinder(4, 6))\nblock.label = 'block'\n",
          "post = Pos(60, 0, 0) * (Cylinder(6, 30) - Cylinder(2, 30))\npost.label = 'post'\n"]
 # A video of these builds: what it stages as [outline, parts that do not show, parts staged, build] while it draws
-# them, and how many sets of step meshes it still holds at its end.
-FILMED = """async () => {
+# them, how many sets of step meshes it still holds at its end, and when each part of the last build is there, finished.
+# `last`: only of that many builds.
+FILMED = """async last => {
   const [{ layOut, makeStudio, disposeStudio, plain }, { createReplay }, { loadHistory }] = await Promise.all(
     ['/static/film.js', '/static/replay.js', '/static/playback.js'].map(m => import(m)));
   const history = await loadHistory();
-  const from = history.builds.find(b => b.path.endsWith('parts.py') && b.summary.parts).id;
+  const own = history.builds.filter(b => b.path.endsWith('parts.py') && b.summary.parts), from = own.at(-last || 0).id;
   const timeline = await layOut(history, { from, seconds: 30 }), studio = makeStudio('light');
-  const replay = createReplay(studio.viewer, timeline, 2, true), seen = [];
+  const replay = createReplay(studio.viewer, timeline, 2, true), seen = [], came = {};
   for (let t = 0; t < timeline.seconds; t += 0.1) {
     await replay.prepare(t);
     replay.draw(t, { ...plain, camera: studio.viewer.cam });
     const staged = studio.viewer.staged();
     if (staged?.items.length) seen.push([staged.items[0].flat, [...staged.keep], staged.items.map(i => i.part.ref), studio.viewer.model.id]);
+    if (studio.viewer.model.id === timeline.builds.at(-1).id) for (const p of studio.viewer.model.parts) if (p.visible) came[p.ref] ??= t;
   }
   const kept = replay.held().filter(h => !h.id).length;
   replay.forget();
   disposeStudio(studio);
-  return { seen, kept };
+  return { seen, kept, came };
 }"""
 # Every frame: what is staged as [ref, flat, as it is in the build], what shows in the model, and the line.
 RECORD = """() => { window.seen = []; const look = () => {
@@ -2038,11 +2040,14 @@ def being_made(page, api, load, base, folder, errors):
     save(post, *reversed(stack))  # the screws first in the script
     done()
     seen = frames()
-    for ref in ("deck", "lid", "post0"):
-        assert any(item[0] == ref and item[1] for f in seen for item in f["items"]), f"{ref} is not made from its steps"
+    # one of each shape is made from its outline; its copies only come in
+    for shapes in {"deck", "lid"}, {f"post{n}" for n in range(4)}:
+        assert any(item[0] in shapes and item[1] for f in seen for item in f["items"]), f"{shapes}: not made from their steps"
     shown = {ref: next(i for i, f in enumerate(seen) if ref in f["visible"])
              for ref in ["deck", "lid", *(f"{k}{n}" for k in ("post", "screw") for n in range(4))]}
     assert shown["deck"] <= shown["post0"] <= shown["lid"] < min(shown[f"screw{n}"] for n in range(4)), shown
+    came = page.evaluate(FILMED, 2)["came"]
+    assert came["deck"] <= came["post0"] <= came["lid"] < min(came[f"screw{n}"] for n in range(4)), f"in a video: {came}"
 
     # Parts that come to their places from below do not drag the floor after them.
     holes = " - ".join(f"Pos({x}, -60, 0) * Cylinder(2, 6)" for x in (-20, 0, 20))

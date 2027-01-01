@@ -384,7 +384,7 @@ With `motion`, the motion takes 2 seconds for each pose, 60 at most, and one at 
 
 With `steps`, the page first has the steps of the last build found. After the last build its 12 largest parts with steps play them alone, and the film is longer than `seconds` by 5 s at most. The machine runs after that.
 
-A new or changed part with steps is made in front of the viewer, one after another in the order of the script, within 10 s of film time or less when the next build comes sooner. Without steps a new part goes into place on its way (see Ways in) with a short fade, a changed part changes with a short glow, and a removed part fades out. In a film faster than that, these get shorter, never longer than the time to the next build.
+A new or changed part with steps is made in front of the viewer, one after another, and the other new parts go in between, all in the order of assembly (see Ways in), within 10 s of film time or less when the next build comes sooner. Without steps a new part goes into place on its way (see Ways in) with a short fade, a changed part changes with a short glow, and a removed part fades out. In a film faster than that, these get shorter, never longer than the time to the next build.
 
 ### Pictures
 

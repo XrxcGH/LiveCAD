@@ -3,10 +3,12 @@ import * as THREE from 'three';
 import { api } from './net.js';
 import { loadBuild } from './meshes.js';
 import { changes } from './timeline.js';
-import { fitOf, kept, offsetAt } from './fitting.js';
+import { fitOf, kept, offsetAt, unknown } from './fitting.js';
+import { inWaves } from './order.js';
 import { made, secondsOf, stageAt, statesSince, tracksOf, sameShape } from './steps.js';
 
-const MAKING = 10; // seconds: the most that making the parts of one build takes
+const MAKING = 10; // seconds: the most that making the parts of one build takes, with what goes in between
+const GLIDE = 0.9; // seconds: a part on its way in
 const AS_BUILT = new THREE.Matrix4();
 const ALONE = new Set(); // while steps play, no part of the model shows
 
@@ -23,11 +25,11 @@ async function turnsOf(before, now) {
   for (const part of fresh) {
     if (!turns.has(part.mesh.hash)) {
       const [track] = await tracksOf([part], steps);
-      turns.set(part.mesh.hash, { states: track && statesSince(track.states, part, old.get(part.ref)), box: track?.box, parts: [], old: [] });
+      turns.set(part.mesh.hash, { states: track && statesSince(track.states, part, old.get(part.ref)), box: track?.box, lead: part, parts: [], old: new Map() });
     }
     const turn = turns.get(part.mesh.hash), was = old.get(part.ref);
     turn.parts.push(part);
-    if (was) turn.old.push(was);
+    if (was) turn.old.set(part.ref, was);
   }
   return [...turns.values()].filter(t => t.states?.length > 1);
 }
@@ -39,7 +41,8 @@ const gone = (now, part) => now.byRef.has(part.ref) ? `-${part.ref}` : part.ref;
 // making: parts are made from their steps as their build comes, where the steps are there.
 export function createReplay(viewer, timeline, ahead = 0, making = false) {
   const turns = new Map();  // build -> its turns
-  const pending = new Map(); // build -> [how many turns are done, the refs that do not show yet]
+  const plans = new Map();  // build -> its plan
+  const pending = new Map(); // build -> [how many steps of the plan are done, the refs that do not show yet]
   const loads = new Map(); // index -> promise
   const got = new Map();   // index -> build
   let shownKey = '';
@@ -73,25 +76,55 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
     for (const n of loads.keys()) if (n < first || n > last) { loads.delete(n); got.delete(n); }
     // The step meshes of a build that the film has passed are let go.
     const here = new Set(got.values());
-    for (const build of turns.keys()) if (!here.has(build)) { turns.delete(build); pending.delete(build); }
+    for (const build of turns.keys()) if (!here.has(build)) { turns.delete(build); plans.delete(build); pending.delete(build); }
+  }
+
+  // One after another in the order of assembly, as in the window: what is made, and the parts that go in between, those of
+  // a wave together. Made once, so that an order that is found late turns nothing round.
+  function planOf(now, before, diff, room) {
+    const all = turns.get(now) ?? [];
+    if (!all.length) return null;
+    if (plans.has(now)) return plans.get(now);
+    const [asked] = fits(now, before, diff), fit = asked.done ? asked : unknown();
+    const making = new Set(all.flatMap(turn => turn.parts.map(p => p.ref)));
+    const others = diff.added.filter(ref => !making.has(ref)).map(ref => now.byRef.get(ref));
+    const items = inWaves([...all, ...others.map(part => ({ lead: part, parts: [part], old: new Map(), states: null }))], fit);
+    const steps = [];
+    for (const item of items.toSorted((a, b) => (a.wave ?? 0) - (b.wave ?? 0) || !!b.states - !!a.states)) {
+      const last = steps.at(-1);
+      if (!item.states && last && !last.states && last.wave === item.wave) last.parts.push(...item.parts);
+      else steps.push({ ...item, parts: [...item.parts], long: item.states ? secondsOf(item.states) : GLIDE });
+    }
+    const scale = Math.min(1, Math.min(MAKING, room * 0.9) / steps.reduce((sum, step) => sum + step.long, 0));
+    const ways = new Map(); // ref -> when it goes in
+    let from = 0;
+    for (const step of steps) {
+      Object.assign(step, { from, long: step.long * scale });
+      if (!step.states) for (const part of step.parts) ways.set(part.ref, step);
+      from += step.long;
+    }
+    plans.set(now, { steps, scale, ways, fit });
+    return plans.get(now);
   }
 
   // New parts come in along the way they are put in, one wave a little after the other, and removed ones leave the same
   // way. Changed parts keep an accent edge for a moment.
   const moving = new WeakMap(); // build -> { added, removed }
   const fits = (now, before, diff) => [fitOf(now, diff.added), before && fitOf(before, diff.removed.map(p => p.ref))];
-  function motion(now, before, diff, age, next) {
+  function motion(now, before, diff, age, next, plan) {
     const effects = new Map();
     if (!moving.has(now)) moving.set(now, { added: diff.added.map(ref => now.byRef.get(ref)), removed: [...diff.removed], shown: new Map() });
     const [into, away] = fits(now, before, diff);
     const move = (parts, leaving, asked) => {
       if (!parts.length) return;
       for (const part of parts) {
+        const own = !leaving && plan?.ways.get(part.ref);
+        if (!leaving && plan && !own) continue; // it is made
         const key = (leaving ? '-' : '') + part.ref, known = moving.get(now).shown.get(key) ?? asked;
-        const long = Math.max(1e-3, Math.min(0.9, Math.min(next, 4) / (1 + 0.6 * (known.waves - 1))));
-        const fit = kept(moving.get(now).shown, key, leaving ? age : age - 0.6 * long * (known.paths[part.ref]?.wave ?? 0), known);
+        const long = own?.long ?? Math.max(1e-3, Math.min(GLIDE, Math.min(next, 4) / (1 + 0.6 * (known.waves - 1))));
+        const fit = own ? plan.fit : kept(moving.get(now).shown, key, leaving ? age : age - 0.6 * long * (known.paths[part.ref]?.wave ?? 0), known);
         const way = fit.paths[part.ref], wave = !way ? 0 : leaving ? fit.waves - 1 - way.wave : way.wave;
-        const k = Math.min(1, Math.max(0, (age - 0.6 * long * wave) / long));
+        const k = Math.min(1, Math.max(0, (age - (own?.from ?? 0.6 * long * wave)) / long));
         if (k === 1 && !leaving) continue;
         const offset = new THREE.Vector3(...offsetAt(fit, part.ref, leaving ? k * k : (1 - k) ** 3));
         effects.set(leaving ? gone(now, part) : part.ref, { offset, opacity: leaving ? 1 - k : Math.min(1, k * (way?.legs.length ? 3 : 1)), hidden: leaving ? k === 1 : k === 0 });
@@ -103,18 +136,15 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
     return effects;
   }
 
-  // What is being made `age` seconds into a build that has `room` until the next.
-  function makingAt(now, age, room) {
-    const all = turns.get(now) ?? [], lengths = all.map(turn => secondsOf(turn.states));
-    const scale = Math.min(1, Math.min(MAKING, room * 0.9) / lengths.reduce((a, b) => a + b, 0));
-    let n = 0, from = 0;
-    while (n < all.length && age >= from + lengths[n] * scale) from += lengths[n++] * scale;
-    if (n === all.length) return null;
-    if (pending.get(now)?.[0] !== n) pending.set(now, [n, new Set(all.slice(n).flatMap(turn => turn.parts.map(p => p.ref)))]);
-    const { states, box, parts } = all[n];
+  // What is being made `age` seconds into a build.
+  function makingAt(now, { steps, scale }, age) {
+    const n = steps.findIndex(step => age < step.from + step.long), rest = n < 0 ? [] : steps.slice(n).filter(step => step.states);
+    if (!rest.length) return null;
+    if (pending.get(now)?.[0] !== n) pending.set(now, [n, new Set(rest.flatMap(step => step.parts.map(p => p.ref)))]);
+    const { states, box, parts, from } = steps[n];
     // Until its turn a changed part keeps its old shape.
-    const waiting = all.slice(n + 1).flatMap(turn => turn.old.map(part => ({ part, mesh: part.mesh, matrix: AS_BUILT, flat: false, box: part.bbox })));
-    return { held: pending.get(now)[1], items: [...parts.flatMap(part => stageAt([{ part, states, box }], (age - from) / scale)), ...waiting] };
+    const waiting = rest.filter(step => step !== steps[n]).flatMap(step => [...step.old.values()].map(part => ({ part, mesh: part.mesh, matrix: AS_BUILT, flat: false, box: part.bbox })));
+    return { held: pending.get(now)[1], items: [...states ? parts.flatMap(part => stageAt([{ part, states, box }], (age - from) / scale)) : [], ...waiting] };
   }
 
   // view: the camera and look to draw with. Call prepare(t) first.
@@ -124,7 +154,8 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
     const age = t - timeline.starts[i];
     const next = (timeline.starts[i + 1] ?? timeline.seconds) - timeline.starts[i];
     const diff = i ? changes(before, now) : { added: now.parts.map(p => p.ref), changed: [], removed: [] };
-    const effects = motion(now, before, diff, age, next);
+    const plan = making ? planOf(now, before, diff, next) : null;
+    const effects = motion(now, before, diff, age, next, plan);
     const leaving = diff.removed.filter(p => effects.get(gone(now, p))?.hidden === false)
       .map(p => now.byRef.has(p.ref) ? Object.create(p, { ref: { value: gone(now, p) } }) : p);
     const parts = leaving.length ? [...now.parts, ...leaving] : now.parts;
@@ -136,7 +167,7 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
       viewer.setModel({ of: now, id: now.id, parts, box: now.box, byRef, joints: now.joints });
     }
     // The chapter at the end has the stage to itself.
-    const chapter = view.stage !== undefined, being = making && !chapter ? makingAt(now, age, next) : null;
+    const chapter = view.stage !== undefined, being = plan && !chapter ? makingAt(now, plan, age) : null;
     for (const ref of being?.held ?? []) effects.delete(ref);
     viewer.effects = effects;
     viewer.apply(view);
@@ -152,5 +183,5 @@ export function createReplay(viewer, timeline, ahead = 0, making = false) {
     return (diff ? [...diff.added, ...diff.changed].map(ref => now.byRef.get(ref)) : now.parts).map(p => p.bbox);
   };
 
-  return { timeline, prepare, draw, boxes, held: () => [...got.values(), ...[...timeline.tracks ?? [], ...[...turns.values()].flat()].map(t => ({ parts: t.states }))], forget() { shownKey = ''; loads.clear(); got.clear(); turns.clear(); pending.clear(); } };
+  return { timeline, prepare, draw, boxes, held: () => [...got.values(), ...[...timeline.tracks ?? [], ...[...turns.values()].flat()].map(t => ({ parts: t.states }))], forget() { shownKey = ''; loads.clear(); got.clear(); turns.clear(); plans.clear(); pending.clear(); } };
 }
