@@ -64,15 +64,16 @@ class Films:
     def plan_steps(self, number_, path, change):
         """What the window is to show being made in build `number_`: {ref: mesh} of its new and changed parts, and of
         those that the build before it owes. Call with the lock held."""
-        before = self.tracing or {"parts": {}, "ready": []}
-        # All that were told of so far: a part that was kept and read again has another mesh, which needs steps too.
-        refs = set(before["parts"])
-        refs.update(self.parts if change is None else change["added"] + change["changed"])
-        wanted = {r: p["mesh"] for r, p in self.parts.items()
-                  if r in refs and p.get("process") not in ("bought", "wire") and "wire" not in p}
+        new = set(self.parts if change is None else change["added"] + change["changed"])
+        self.sought |= new
+        made = {r: p["mesh"] for r, p in self.parts.items()
+                if r in self.sought and p.get("process") not in ("bought", "wire") and "wire" not in p}
         if not path.lower().endswith(".py"):
-            wanted = {}
-        ready = sorted({m for m in wanted.values() if m in before["ready"] or (self.data / "mesh" / f"{m}.steps").exists()})
+            made = {}
+        self.searched |= {m for m in made.values() if m not in self.searched and (self.data / "mesh" / f"{m}.steps").exists()}
+        # Also a part that did not change: one that was kept and read again has another mesh, which needs steps too.
+        wanted = {r: m for r, m in made.items() if r in new or m not in self.searched}
+        ready = sorted({m for m in wanted.values() if m in self.searched})
         self.tracing = {"build": number_, "parts": wanted, "ready": ready, "running": False}
 
     def trace(self, worker, number_):
@@ -89,6 +90,7 @@ class Films:
     def traced(self, worker, run, job):
         def told(value):
             with self.cond:
+                self.searched.add(value["mesh"])
                 run["ready"] = [*run["ready"], value["mesh"]]
                 self.touch()
 

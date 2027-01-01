@@ -52,7 +52,7 @@ export const sameShape = (a, b, at) => !at && a.hash === b.hash || a.faces.lengt
 export function statesSince(states, part, old) {
   // A state stands where its matrix puts it, so the two are compared where they are in the model. The outline that a
   // blank grows out of is its own mesh pressed flat: no part was ever that.
-  const back = old && old.world.clone().invert().multiply(part.world);
+  const back = old && old.base.clone().invert().multiply(part.base); // as built: not as the view has them apart
   const from = old ? states.findIndex(s => !s.flat && sameShape(s.mesh, old.mesh, back.clone().multiply(s.matrix))) : 0;
   return from < 0 ? null : states.slice(from);
 }

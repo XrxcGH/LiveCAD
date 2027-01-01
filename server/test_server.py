@@ -1422,9 +1422,8 @@ result = Compound(label="M", children=[post, bar])
         self.write("traced.py", script.replace("40, 30, 10", "40, 30, 12"))
         self.after(build)
         tracing = over()
-        # the block changed and is searched; the plate was already told of
-        self.assertEqual(list(tracing["parts"]), ["plate", "block"])
-        self.assertEqual(tracing["ready"], sorted(tracing["parts"].values()))
+        self.assertEqual(list(tracing["parts"]), ["block"])  # only what is new or changed
+        self.assertEqual(tracing["ready"], [tracing["parts"]["block"]])
 
 
 class FakeWorker:
@@ -1605,7 +1604,7 @@ class Units(unittest.TestCase):
         self.assertEqual(app.tracing["ready"], ["a", "b"])
         with app.cond:  # the next build changed nothing
             app.plan_steps(2, "m.py", {"added": [], "changed": []})
-        owed = lambda: [r for r, m in app.tracing["parts"].items() if m not in app.tracing["ready"]]
+        owed = lambda: list(app.tracing["parts"])
         self.assertEqual(owed(), ["c"])  # only the one it never got to
         with app.cond:  # a kept part that was read again has another mesh, though the build says nothing changed
             app.parts["a"] = {"mesh": "a2"}

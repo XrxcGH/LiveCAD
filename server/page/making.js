@@ -12,6 +12,7 @@ import { app } from './store.js';
 
 const BEHIND = 10; // seconds: however much was made, it is all shown this long after its build
 const LATE = 30; // seconds: unless its steps are still being searched, as they are while saves keep coming
+const GHOST = 3; // seconds: a new part that is not made by then stands as a quiet ghost, so that nothing is missing
 const GLIDE = 0.9, LIT = 1, STILL = 0.3, UNKNOWN = 2.5; // natural lengths of an item, before any rate
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const AS_BUILT = new THREE.Matrix4();
@@ -48,7 +49,7 @@ export function carryMaking() {
   for (const item of me?.items ?? []) {
     const done = item.began === undefined ? item.from ?? 0 : (now - item.began) / 1000 * item.rate;
     for (const part of item.parts) {
-      if (me.held.has(part.ref)) parts.set(part.ref, { old: item.old.get(part.ref) ?? null, mesh: part.mesh.hash, deadline: item.deadline, last: item.last, states: item.states ?? undefined, done }); // not found yet: asked again
+      if (me.held.has(part.ref)) parts.set(part.ref, { old: item.old.get(part.ref) ?? null, mesh: part.mesh.hash, deadline: item.deadline, last: item.last, born: item.born, states: item.states ?? undefined, done }); // not found yet: asked again
     }
   }
   const camera = me?.moved && !app.personMoved ? me.saved : null;
@@ -60,8 +61,13 @@ export function carryMaking() {
 const entry = (part, mesh, matrix, flat = false) =>
   ({ part, mesh, matrix, flat, box: mesh.box.clone().applyMatrix4(part.world.clone().multiply(matrix)) });
 
-// Until its turn a changed part keeps its old shape.
-const waiting = (me, items) => items.flatMap(i => [...i.old.values()].filter(p => me.held.has(p.ref)).map(p => entry(p, p.mesh, AS_BUILT)));
+const away = item => performance.now() - item.born > GHOST * 1000;
+const ghost = part => ({ ...entry(part, part.mesh, AS_BUILT), quiet: true });
+// Until its turn a changed part keeps its old shape, and a new one that has been away for a while stands as a ghost.
+const waiting = (me, items) => items.flatMap(i => i.parts.filter(p => me.held.has(p.ref)).flatMap(p => {
+  const old = i.old.get(p.ref);
+  return old ? [entry(old, old.mesh, AS_BUILT)] : away(i) ? [ghost(p)] : [];
+}));
 
 // What the person or Claude hides leaves the stage at once.
 const draw = (me, shown) => app.viewer.stage(shown.filter(i => !app.view.hidden.includes(i.part.ref)), me.held, true);
@@ -109,13 +115,14 @@ export function startMaking(model, before, change, left) {
     // A carried part keeps its first deadline, and its progress while its shape is the same.
     item.deadline = Math.min(at + BEHIND * 1000, ...item.parts.flatMap(p => left.parts.get(p.ref)?.deadline ?? []));
     item.last = Math.min(at + LATE * 1000, ...item.parts.flatMap(p => left.parts.get(p.ref)?.last ?? []));
+    item.born = Math.min(at, ...item.parts.flatMap(p => left.parts.get(p.ref)?.born ?? []));
     const was = left.parts.get(item.lead.ref);
     if (was?.mesh === item.lead.mesh.hash) [item.states, item.from] = [was.states, was.done];
   }
   items.sort((a, b) => a.deadline - b.deadline);
   queue = { build: model.id, items, at: 0, held: new Set(parts.map(p => p.ref)), saved: left.camera ?? app.heading(), moved: !!left.camera, size: 0 };
   // Whatever goes wrong or stops drawing, nothing stays hidden.
-  queue.watchdog = setTimeout(finishMaking, Math.max(...items.map(i => i.last)) - at + 2000);
+  queue.watchdog = setTimeout(finishMaking, Math.max(at, ...items.map(i => i.last)) - at + 12_000);
   draw(queue, waiting(queue, items));
   queue.next = requestAnimationFrame(step);
   return true;
@@ -213,6 +220,8 @@ function scene(me, item, s, whole, still) {
       const long = Math.min(GLIDE, whole);
       if (!item.states || s > whole - long) add(part, part.mesh, gliding(part, model, Math.max(0, Math.min(1, (s - whole + long) / long))));
     }
+    // A copy that waits for the end of its part does not go away again.
+    if (!before && away(item) && !shown.some(i => i.part === part)) shown.push(ghost(part));
   }
   return { shown, phase: was ? '' : phase };
 }
@@ -266,12 +275,16 @@ function step(now) {
   try {
     const still = reduced.matches, { viewer } = app;
     if (viewer.model?.id !== me.build) return finishMaking();
-    // Ahead of their turns, so that none waits for its meshes. What is still searched for gets time to be played.
-    for (const item of me.items.slice(me.at)) if (!prepare(me, item)) item.deadline = Math.max(item.deadline, Math.min(item.last, now + 3000));
-    // A safety only: what is past its time shows at once.
-    // One that has not had its turn yet is not skipped: it still plays, as fast as it takes.
-    const over = item => item && (item.began === undefined ? item.last : item.deadline) < now;
-    for (; over(me.items[me.at]); me.at++, me.size = 0) me.held = without(me.held, me.items[me.at].parts);
+    // Ahead of their turns, so that none waits for its meshes. What is still searched for gets time to be played, and
+    // when that time runs out it glides in: nothing appears without having moved.
+    for (const item of me.items.slice(me.at)) {
+      if (prepare(me, item)) continue;
+      if (now < item.last) item.deadline = Math.max(item.deadline, Math.min(item.last, now + 3000));
+      else [item.states, item.deadline] = [null, now + 3000];
+    }
+    // A safety only: what has had its turn and is past its time shows at once. The others that play with it go on.
+    const over = item => item?.began !== undefined && item.deadline < now;
+    for (; over(me.items[me.at]); me.at++, me.size = Math.max(0, me.size - 1)) me.held = without(me.held, me.items[me.at].parts);
     const rest = me.items.slice(me.at);
     if (!rest.length) return finishMaking();
     me.next = requestAnimationFrame(step);
