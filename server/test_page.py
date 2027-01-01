@@ -890,6 +890,26 @@ def live_after_an_older_build(page, api, load, folder, errors):
 FAULTS.append(live_after_an_older_build)
 
 
+def worst_position_under_a_simulation(page, api, load, folder, errors):
+    """An In motion finding that is clicked while a simulation is on screen shows its worst position."""
+    opened(page, api, load, folder, "sim.py", window_text())
+    ran = api("simulate", {"code": "motor('Swing', torque=50, speed=300)\ngoal('Swing', 5)", "seconds": 1, "wait": 600})["simulation"]
+    assert ran["summary"], ran["error"]
+    run_tool(page, "Motion panel")
+    simulation = page.get_by_role("group", name="Simulation")
+    simulation.get_by_role("button", name="Play the simulation").wait_for(timeout=30_000)
+    simulation.get_by_role("slider").focus()
+    page.keyboard.press("Home")
+    page.keyboard.press("End")
+    wait_until(page, "!!app.viewer.placed")
+    finding(page, "Collide as Swing")
+    assert settled(page, api)["view"]["pose"].get("Swing"), "no finding is lit"
+    assert not page.evaluate("!!app.viewer.placed"), "the parts stay where the simulation put them"
+
+
+FAULTS.append(worst_position_under_a_simulation)
+
+
 def stressed(page, api, load, folder):
     """A strength finding keeps its picture through a build, with the arrow of a section in the middle of the part."""
     loaded = folder / "loaded.py"

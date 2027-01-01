@@ -5,6 +5,7 @@ import { num, length, volume, mass, words, inInches } from './units.js';
 import { app } from './store.js';
 import { shownName, nameOf, splitRef } from './refs.js';
 import { virtualList, rowIndex } from './vlist.js';
+import { halt } from './motionui.js';
 
 // A 20 px drawing for icons.js: a clipboard in ink, and its tick for the accent.
 export const checksIcon = 'M7 3.500H4v14h12v-14h-3M7 2h6v3H7z';
@@ -227,6 +228,7 @@ function lights(entry, hidden) {
 }
 
 function light(entry) {
+  halt();  // first: a joint that is playing, or a simulation on screen, would win over the pose of the finding
   const before = lit?.before ?? { ...Object.fromEntries(KEYS.map(k => [k, app.view[k]])), camera: structuredClone(app.viewer.cam) };
   const { parts, set } = lights(entry, before.hidden);
   if (!parts.length) return say('Those parts are not in the model now.');
