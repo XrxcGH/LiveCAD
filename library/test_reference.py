@@ -19,6 +19,7 @@ SHOWN = {
     "lighten": "plate tube search pockets hollow solve",
     "wiring": "wire cable ribbon Harness chain route block pins bend_radius gauge_data",
     "motion": "hinge slide",
+    "require": "require",
     "keep": "kept",
 }
 

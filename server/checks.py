@@ -1,5 +1,6 @@
 """What a request may contain, and the small names the other modules share."""
 import re
+from decimal import Decimal
 
 SUFFIXES = (".py", ".step", ".stp", ".brep")
 EXPORTS = ("step", "stl", "3mf", "glb", "brep", "dxf", "csv", "pdf")
@@ -121,6 +122,27 @@ def wrong_pose(joint, value):
         return f"{name} follows {joint['follows'][0]}: move that one"
     if limits and not limits[0] - 1e-6 <= value <= limits[1] + 1e-6:
         return f"{name} goes from {limits[0]:g} to {limits[1]:g}, not to {value:g}"
+
+
+def same_name(name):
+    """What two names of a requirement have in common when they are the same one."""
+    return " ".join(name.split()).casefold()
+
+
+def required(summary, mass):
+    """What the script of a build requires, each with how it came out: the measured ones, and the mass limits with a name."""
+    found = list(summary.get("requirements", ()))
+    for one in (mass or {}).get("limits", ()):
+        if "name" in one:
+            by, unit = (1, "g") if one["max"] < 1000 else (1000, "kg")
+            for digits in range(6, 16):  # one that is over never reads as if it were not
+                weight, most = (f"{Decimal(f'{one[key] / by:.{digits}g}'):f}" for key in ("mass", "max"))
+                if weight != most or one["mass"] <= one["max"]:
+                    break
+            lacking = f", without {one['missing']} of its parts that have no mass" if one["missing"] else ""
+            found.append({"name": one["name"], "ref": one["ref"], "ok": False if one["mass"] > one["max"] else None if one["missing"] else True,
+                          "text": f"{weight} {unit}, at most {most}{lacking}"})
+    return found
 
 
 def part_of(ref):

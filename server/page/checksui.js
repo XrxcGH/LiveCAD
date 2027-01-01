@@ -37,7 +37,7 @@ function limited({ limits = [], missing = [], surfaces = [] }) {
     const over = isOver(one), by = one.mass - one.max, i = model?.limits?.findIndex(l => l.ref === one.ref);
     const refs = (model?.parts ?? []).filter(p => p.info.limits?.includes(i)).map(p => p.ref), without = refs.filter(r => none.has(r));
     const unknown = `${num(one.missing)} ${one.missing === 1 ? 'part has' : 'parts have'} no mass`;
-    return { key: `limit ${one.ref}`, title: shownName(one.ref, known), value: ofLimit(one), bad: over, open: !over && one.missing > 0, refs,
+    return { key: `limit ${one.ref}`, name: one.name, title: shownName(one.ref, known), value: ofLimit(one), bad: over, open: !over && one.missing > 0, refs,
       text: over ? `Over its limit by ${words(mass(by, digits(n => /[1-9]/.test(mass(by, n)[0]))))}.${one.missing ? ` ${unknown}, not counted.` : ''}`
         : one.missing ? `Not known to be kept: ${unknown}.` : 'Kept.',
       more: without.length ? [`Without a mass: ${names(without)}.`] : [],
@@ -45,8 +45,19 @@ function limited({ limits = [], missing = [], surfaces = [] }) {
   });
 }
 
+// What the script requires, broken ones first: what the build measured, and the mass limits with a name.
+function requirements(measured, limits) {
+  const parts = app.viewer?.model?.parts.map(p => p.ref) ?? [];
+  return [...limits.map(s => ({ ...s, title: s.name, text: `${s.title}: ${s.text}` })), ...measured.map(one => {
+    const bad = one.ok === false, [a, b] = one.refs;
+    return { key: `requirement ${one.name} ${one.ref} ${JSON.stringify(one.pose)}`, title: one.name, value: bad ? 'Broken' : one.ok ? 'Kept' : 'Not known',
+      bad, open: one.ok === null, text: one.text, more: bad && b ? [`Red: ${shownName(a)}. Blue: ${shownName(b)}.`] : [], refs: one.refs, pose: one.pose,
+      highlight: Object.fromEntries(parts.filter(p => one.refs.some(r => p === r || p.startsWith(`${r}/`))).map(p => [p, bad && p !== b ? FIRST : SECOND])) };
+  })].sort((a, b) => b.bad - a.bad || b.open - a.open);
+}
+
 // What there is to show, as groups of entries, the most serious first.
-function found(checks, weighed) {
+function found(checks, weighed, measured = []) {
   const { overlaps = [], loose = [], motion = [], making = [], strength = [] } = checks ?? {};
   const name = ref => shownName(ref);
   const paint = (refs, color) => Object.fromEntries(refs.map(r => [r, color]));
@@ -91,11 +102,13 @@ function found(checks, weighed) {
     };
   });
   const weak = strong.filter(s => s.bad).length;
-  const heavy = limited(weighed ?? {}), over = heavy.filter(s => s.bad).length;
+  const limits = limited(weighed ?? {}), heavy = limits.filter(s => !s.name), over = heavy.filter(s => s.bad).length;
+  const required = requirements(measured, limits.filter(s => s.name)), broken = required.filter(s => s.bad).length, left = required.filter(s => s.open).length;
   return {
-    things: clashes.length + moving.length + lone.length + made.length + weak + over,
-    open: heavy.filter(s => s.open).length,
+    things: clashes.length + moving.length + lone.length + made.length + weak + over + broken,
+    open: limits.filter(s => s.open).length, unknown: measured.filter(one => one.ok === null).length,
     groups: [
+      { title: 'Requirements', count: broken ? `${num(broken)} of ${num(required.length)} broken` : left ? `${num(left)} of ${num(required.length)} not known` : num(required.length), entries: required },
       { title: 'Mass limits', count: over ? `${num(over)} of ${num(heavy.length)} over` : num(heavy.length), entries: heavy },
       { title: 'Overlaps', count: num(clashes.length), entries: clashes, fits },
       { title: 'In motion', count: num(moving.length), entries: moving },
@@ -107,7 +120,8 @@ function found(checks, weighed) {
 }
 
 // Drawn at every change of the state, so without the parts of each limit.
-export const badge = state => found(state?.checks).things + (state?.mass?.limits ?? []).filter(isOver).length;
+export const badge = state => found(state?.checks).things + (state?.mass?.limits ?? []).filter(isOver).length
+  + (state?.build?.summary?.requirements ?? []).filter(one => one.ok === false).length;
 
 // ---- One finding lit up in the view ----
 
@@ -277,11 +291,11 @@ export function checksPanel(host) {
     // The stress picture could not be drawn, or someone else changed it.
     if (lit?.set.stress && app.view.stress !== lit.set.stress) release();
     if (lit && !app.past) settle();
-    const weighed = app.state?.mass;
-    const key = JSON.stringify([checks, weighed, app.viewer.model?.id, !!app.past, inInches()]);
+    const weighed = app.state?.mass, measured = app.state?.build.summary?.requirements;
+    const key = JSON.stringify([checks, weighed, measured, app.viewer.model?.id, !!app.past, inInches()]);
     if (key === drawn) return paint();
     drawn = key;
-    const { groups, things, open } = found(checks, weighed);
+    const { groups, things, open, unknown } = found(checks, weighed, measured);
     const entries = groups.flatMap(g => [...g.entries, ...g.fits ?? []]);
     const still = lit && !app.past && entries.find(e => e.key === lit.key);
     if (still) relight(still);
@@ -298,13 +312,14 @@ export function checksPanel(host) {
       : checks.error ? `The checks could not run. ${checks.error}`
       : running ? `Checking${progress?.label ? ` ${progress.label}` : ''}`
         : things ? `${num(things)} ${things === 1 ? 'thing' : 'things'} to look at`
+        : unknown ? `Passed, ${num(open + unknown)} not known`
         : open ? `Passed, ${num(open)} ${open === 1 ? 'limit' : 'limits'} not checked` : 'All checks passed';
     took.textContent = running ? progress ? `${num(progress.done)} of ${num(progress.total)}` : ''
       : app.past ? 'Of the current model' : checks?.seconds != null ? `${num(checks.seconds, 1)} s` : '';
     bar.hidden = !running;
     if (progress) Object.assign(bar, { max: progress.total || 1, value: progress.done });
     else bar.removeAttribute('value');
-    head.classList.toggle('passed', !!checks && !running && !checks.error && !things && !open);
+    head.classList.toggle('passed', !!checks && !running && !checks.error && !things && !open && !unknown);
     scroller.hidden = !rows.length;
     let none = root.querySelector('.none');
     if (!checks) {

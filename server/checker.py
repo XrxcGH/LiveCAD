@@ -62,9 +62,10 @@ class Checker:
                 else:
                     self.checks.update(running=False, progress=None, error=error,
                                        seconds=round(time.monotonic() - start, 1))
-                    bad, open_ = self.troubles(), self.open_limits()
+                    bad, open_, unknown = self.troubles(), self.open_limits(), self.requirements(None)
                     self.say("check", "Checks failed" if error else f"Checks found {bad} thing{'s' * (bad != 1)} to look at"
-                             if bad else f"Passed, {open_} limit{'s' * (open_ != 1)} not checked" if open_
+                             if bad else f"Passed, {open_ + unknown} not known" if unknown
+                             else f"Passed, {open_} limit{'s' * (open_ != 1)} not checked" if open_
                              else "All checks passed", ok=not bad and not error, build=number_, detail=error or "")
                     self.touch()
             self.rest(again=True)
@@ -100,12 +101,17 @@ class Checker:
         """How many mass limits are not known to be kept, because parts have no mass?"""
         return sum(one["missing"] > 0 and one["mass"] <= one["max"] for one in (self.weighed or {}).get("limits", []))
 
+    def requirements(self, ok):
+        """How many of the measured requirements came out so: False for broken, None for not known."""
+        return sum(one["ok"] is ok for one in (self.build["summary"] or {}).get("requirements", []))
+
     def troubles(self):
         c = self.checks
         return (sum(o["kind"] == "overlap" for o in c["overlaps"]) + len(c["loose"]) + len(c["motion"])
                 + sum(len(m["findings"]) for m in c["making"])
                 + sum(not s["ok"] for s in c["strength"])
-                + sum(one["mass"] > one["max"] for one in (self.weighed or {}).get("limits", [])))
+                + sum(one["mass"] > one["max"] for one in (self.weighed or {}).get("limits", []))
+                + self.requirements(False))
 
     def fit_and_making(self, number_, start):
         limits, most = self.shop(), 0

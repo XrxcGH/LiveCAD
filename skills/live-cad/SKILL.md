@@ -64,6 +64,7 @@ Build with the modules below. They come with the plugin, a script imports them b
 | Less weight | `lighten`: plate, tube, and pocket patterns sized by their loads |
 | Loads | `strength`: a stress study on a part |
 | What moves | `motion`: hinges, slides, and joints that follow others, such as gears, belts, and racks |
+| What must hold | `require`: a size, gap, mass, or number that every build measures |
 | Wires and cables | `wiring`: routes with real bends, harnesses, cut lengths |
 | Ball bearings, retaining rings, dowel pins | `bought`: sizes by name or bore, rings as they sit, and the grooves for them |
 | Screws, nuts, washers, keys, bushings, sprockets | `bd_warehouse`: `fastener`, `shaft_key`, `bushing`, `sprocket` |
@@ -118,7 +119,7 @@ Limits of a field, a client, or a competition are not built in. Never fill one i
   | Two spur stages | One stage of 12:1 would need a 220 mm gear |
   ```
 - **Two sources that disagree** are a question too.
-- **Check them** with `run` after a change that could break one. Say which ones you cannot check.
+- **Check them.** Those that `require` can measure go into the script with it, under the same name as in the table: every build says which one is broken, and the report takes its result from there. Check the others with `run` after a change that could break one. Say which ones you cannot check.
 
 ## Work by code, not by eye
 
@@ -185,7 +186,7 @@ goal("Shoulder", 90, at=0.2); goal("Shoulder", 0, at=2)
 When a design is done, or the person asks for a summary, write the project report with `report`: a PDF with a business summary and a technical binder. It takes the request, the answers, the pages you opened, the time, the tokens, the parts, the checks, and the pictures by itself. You add what it is for, what came of it, what is still open, the risks, and the next steps. So before it:
 
 1. Run `check`, and fix or explain what it finds.
-2. Bring `Result` in `requirements.md` up to date.
+2. Bring `Result` in `requirements.md` up to date where no `require` measures it.
 3. `export` the files to hand over: `.step`, the flat patterns, the drawings, and the cut list. In one message send `film` first, then these, then `report`: the film goes on in the window, and `report` waits for it.
 
 Say plainly in `result` what falls short. Read its answer: it names what was missing.
@@ -217,7 +218,7 @@ What the person selects, moves, or notes arrives with their next message, and in
 - Call `check` after each sub-assembly and at the end. It lists a finding in full once, and later only what is new. It answers with the parts that cut into each other or touch nothing, the parts that cannot be made as they are, and the stress studies. Do not write such checks yourself. Fix what it finds, or say why it is meant to be so.
 - Give the parts that carry the load a study, with the real loads and where they come from. A study is of one part, fixed by hand, with loads by hand or from a simulation. It gives stress, bending, buckling under those loads, and the lowest natural frequency, and says nothing about fatigue or impact. When something shakes the part, such as a motor, give `above=` in Hz (shaken at up to F Hz with A g: `above=2*F`, and a load `acceleration` of 1.33 × A; not for random vibration), and what the part carries with `carried(faces, kg)`: without that mass the frequency comes out far too high. When a force acts, or the center of such a mass stands, away from the faces that hold it, give that point as `at=(x, y, z)`: its moment often counts for more than the force.
 - Heat: in still air a part about as warm everywhere gets watts / (h × area) warmer than the room, h = 5 to 10 W/m²K, area in m². Ask for the watts: room temperature plus that rise must stay under `bd_materials.resolve(name).material.max_service_temp.min`, in °C (wood, paper, and textile have none). This leaves out hot spots, sun, a closed case, and heat that flows into other parts.
-- Measure the rest with `run`: clearances of moving parts, hole spacing, and what the requirements ask for. Move a mechanism through its positions there.
+- Measure the rest with `run`: clearances of moving parts, hole spacing, and the requirements that `require` cannot measure. Move a mechanism through its positions there.
 - For standard parts use `bought` and `bd_warehouse`, not a shape of your own. For what they lack, take the part from McMaster-Carr unless the person names another supplier, and use its STEP file: from the part's own page, one part at a time, only those the design needs, once the person allows the download. If the page does not let you, ask the person for the file. Keep these files in the project folder: they are the supplier's, so do not publish them or put them in a public repository. From other suppliers take files only where their terms allow it.
 - Say what you did not check.
 

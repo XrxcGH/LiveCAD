@@ -126,7 +126,7 @@ class Making(unittest.TestCase):
         inside.label, inside.order = "Ball", {"vendor": "Elsewhere"}
         unit = b.Compound(label="Bearing", children=[inside])
         unit.process, unit.order = "bought", {"vendor": "A", "number": "7"}
-        found, _, _ = parts_of([(unit, "Model", None)])
+        found, *_ = parts_of([(unit, "Model", None)])
         self.assertEqual([(extra["unit"], extra["order"]["vendor"]) for *_, extra in found], [("Bearing", "A")])
         bare = b.Compound(label="Bearing", children=[inside])
         bare.process = "bought"

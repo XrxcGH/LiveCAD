@@ -2,6 +2,12 @@
 
 What changed for you in each version.
 
+## 0.7.0
+
+### New
+
+- **Requirements that every build checks.** Claude can write a requirement into the model: a size, a gap to another part, a mass, or a number such as a gear ratio, also with the joints in a position that you name. Every build then says whether it is kept, broken, or not known. The Checks panel lists them first and shows the two parts and the position, and the report says which results were measured and which were written by hand.
+
 ## 0.6.0
 
 ### New

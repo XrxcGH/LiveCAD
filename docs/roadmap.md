@@ -34,7 +34,7 @@ The shared 3D window, with failed builds shown in place, compare, exact measurin
 - Hardware: tap drill and thread engagement, clearance and counterbore sizes, heat-set and pressed-in inserts, with sizes from [bd_warehouse](https://github.com/gumyr/bd_warehouse).
 - Your shop's own limits, such as its tools, sheet sizes, and minimum flanges.
 - An outside service only when you name one, such as the [Fabworks MCP server](https://www.fabworks.com/resources/developers/mcp) with your own account. Claude asks before each upload, and never orders or pays.
-- Your requirements, typed in the chat or read from a document, such as a specification, a standard, or a rule book. Claude lists each with its source and page, and you confirm the list. Those that can be measured, such as a size, a mass, a clearance, or an allowed material, are checked after every build. The rest stay on the list for you to judge.
+- Your requirements, typed in the chat or read from a document, such as a specification, a standard, or a rule book. Claude lists each with its source and page, and you confirm the list. Those that can be measured are checked after every build: a size, a clearance, a mass, and a number that the script computes are there, an allowed material is still to come. The rest stay on the list for you to judge.
 - Color maps of wall thickness, overhang, and draft.
 
 ## 4. Lightening

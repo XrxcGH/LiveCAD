@@ -56,7 +56,7 @@ const size = ([low, high]: [Point, Point]) => high.map((v, i) => round(v - low[i
 const short = (name: string) => (name.length > 300 ? `${name.slice(0, 300)}…` : name)
 const some = (items: string[], most = 20) =>
   items.slice(0, most).map(short).join(', ') + (items.length > most ? `, and ${items.length - most} more` : '')
-type Limit = { ref: string; mass: number; max: number; missing: number }
+type Limit = { ref: string; mass: number; max: number; missing: number; name?: string }
 // "8.9 of 8.6 kg", and one that is over with as many digits as show it.
 function ofLimit({ mass, max }: Limit): string {
   const [by, unit] = max < 1000 ? [1, 'g'] : [1000, 'kg']
@@ -65,25 +65,40 @@ function ofLimit({ mass, max }: Limit): string {
   while (mass > max && told(mass) <= told(max) && digits < 15) digits++
   return `${told(mass)} of ${told(max)} ${unit}${mass > max ? `, ${+((mass - max) / by).toPrecision(3)} too much` : ''}`
 }
+const without = (missing: number) => `without ${partCount(missing)} that ${missing === 1 ? 'has' : 'have'} no mass`
+// What the script requires: what its build measured, and the mass limits with a name.
+type Outcome = { name: string; ok: boolean | null; text: string }
+const requirements = ({ build, mass }: CadState): Outcome[] => [...(build.summary?.requirements ?? []), ...namedLimits(mass)]
+const namedLimits = (mass: CadState['mass']): Outcome[] => (mass?.limits ?? []).flatMap(one =>
+  one.name ? [{ name: one.name, ok: one.mass > one.max ? false : one.missing ? null : true, text: ofName(one) + (one.missing ? `, ${without(one.missing)}` : '') }] : [])
+// The broken ones and those that are not known, in full, the first 20 of each.
+function openRequirements(required: Outcome[]): string[] {
+  const lines = (title: string, ok: boolean | null) => {
+    const all = required.filter(one => one.ok === ok).map(one => `${title}: ${short(one.name)}: ${short(one.text)}`)
+    return [...all.slice(0, 20), ...(all.length > 20 ? [`and ${all.length - 20} more`] : [])]
+  }
+  return [...lines('REQUIREMENT BROKEN', false), ...lines('Requirement not known to be kept', null)]
+}
+const unnamed = (mass: CadState['mass']) => (mass?.limits ?? []).filter(one => !one.name)
 // A line for each mass limit that is over, the first 20: each copy of a part has its own.
 function overLimits(mass: CadState['mass']): string[] {
-  const over = (mass?.limits ?? []).filter(one => one.mass > one.max)
+  const over = unnamed(mass).filter(one => one.mass > one.max)
   return [
     ...over.slice(0, 20).map(one =>
       `OVER ITS MASS LIMIT: ${short(one.ref)}, ${ofLimit(one)}` +
-      (one.missing ? `, without ${partCount(one.missing)} that ${one.missing === 1 ? 'has' : 'have'} no mass` : '')),
+      (one.missing ? `, ${without(one.missing)}` : '')),
     ...(over.length > 20 ? [`and ${over.length - 20} more over their mass limits`] : []),
   ]
 }
 const ofName = (one: Limit) => `${short(one.ref)} ${ofLimit(one)}`
 function keptLimits(mass: CadState['mass']): string[] {
-  const kept = (mass?.limits ?? []).filter(one => one.mass <= one.max && !one.missing)
+  const kept = unnamed(mass).filter(one => one.mass <= one.max && !one.missing)
   return kept.length ? [`Mass limits kept: ${some(kept.map(ofName))}`] : []
 }
 // Those that parts without a mass leave open.
 function openLimits(mass: CadState['mass']): string[] {
-  const open = (mass?.limits ?? []).filter(one => one.mass <= one.max && one.missing)
-  return open.length ? [`Mass limits not known to be kept: ${some(open.map(one => `${ofName(one)} without ${partCount(one.missing)} that ${one.missing === 1 ? 'has' : 'have'} no mass`))}`] : []
+  const open = unnamed(mass).filter(one => one.mass <= one.max && one.missing)
+  return open.length ? [`Mass limits not known to be kept: ${some(open.map(one => `${ofName(one)} ${without(one.missing)}`))}`] : []
 }
 const partCount = (n: number) => `${n} ${n === 1 ? 'part' : 'parts'}`
 // Copies of a part (`screw`, `screw~2`) as one entry.
@@ -127,6 +142,9 @@ function describe(s: CadState): string {
           (['added', 'removed', 'changed'] as const).filter(k => change[k].length).map(k => `; ${k} ${some(k === 'changed' ? change[k] : grouped(change[k]))}`).join(''),
       )
     if (s.mass?.total) lines.push(`Mass ${round(s.mass.total)} g, center of mass ${at(s.mass.center)}`)
+    const required = requirements(s), kept = required.filter(one => one.ok).length
+    lines.push(...openRequirements(required), ...(kept ? [`Requirements kept: ${kept}`] : []))
+    if (summary.dropped?.length) lines.push(`Requirements that are gone since the build before: ${some(summary.dropped)}. If not on purpose, call require again, and last: a boolean, a fillet, or a mirror drops it.`)
     lines.push(...overLimits(s.mass), ...keptLimits(s.mass), ...openLimits(s.mass))
     if (s.mass?.missing.length) lines.push(`No material, so not in the mass: ${some(s.mass.missing)}`)
     if (s.mass?.surfaces?.length) lines.push(`Surfaces without a volume, so not in the mass: ${some(s.mass.surfaces)}`)
@@ -683,9 +701,10 @@ export const register: Register = on => {
   on('tool.run', { tool: 'mcp__live-cad__check' }, async ($, e) => {
     const key = await pick($, e.model)
     const { older } = await settled($, key)
-    const { checks, mass } = await keep($, key, await call($, key, 'check', { wait: Number(e.wait ?? 120) }))
+    const state = await keep($, key, await call($, key, 'check', { wait: Number(e.wait ?? 120) }))
+    const { checks, mass } = state
     if (e.all || !listed.has(key)) listed.set(key, new Set())
-    return { result: older + (checks ? describeChecks(checks, listed.get(key)!, [...overLimits(mass), ...openLimits(mass)]) : 'The checks have not started yet. Call `check` again.') }
+    return { result: older + (checks ? describeChecks(checks, listed.get(key)!, [...openRequirements(requirements(state)), ...overLimits(mass), ...openLimits(mass)]) : 'The checks have not started yet. Call `check` again.') }
   }).catch(refuse)
 
   on('tool.run', { tool: 'mcp__live-cad__simulate' }, async ($, e) => {
@@ -738,7 +757,7 @@ export const register: Register = on => {
     for (const name of ['material', 'density', 'color', 'opacity']) if (e[name] !== undefined) changes[name] = e[name]
     const key = await pick($, e.model)
     const { mass } = await keep($, key, await call($, key, 'look', { ...changes, by: 'claude' }))
-    return { result: mass ? [`Set. Mass ${round(mass.total)} g${mass.missing.length ? `, without ${some(mass.missing)}` : ''}.`, ...overLimits(mass)].join('\n') : 'Set.' }
+    return { result: mass ? [`Set. Mass ${round(mass.total)} g${mass.missing.length ? `, without ${some(mass.missing)}` : ''}.`, ...openRequirements(namedLimits(mass)), ...overLimits(mass)].join('\n') : 'Set.' }
   }).catch(refuse)
 
   on('tool.run', { tool: 'mcp__live-cad__screenshot' }, async ($, e) => {
