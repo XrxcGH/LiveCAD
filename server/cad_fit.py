@@ -242,6 +242,10 @@ def threaded(both, threads):
         except (KeyError, TypeError, ValueError):  # the script can write anything there, and a drawing says what it cannot use
             pass
     # the diameter of the hole, or of what is in it: as close as a drawing wants it
+    # the bore of a nut of bd_warehouse takes its own thread size and nothing thicker
+    nuts = [f["d"] for part in both if (f := part.get("fastener") or {}).get("kind") == "nut"]
+    if any(hole <= d + 0.05 < filling for d in nuts for hole, filling, *_ in threads):
+        return False
     return all(any(abs(d - size) < 0.05 for d in named for size in (hole, filling))
                or any(own and part.get("process") == "bought" for own, part in zip(modeled, both))
                for hole, filling, *modeled in threads)

@@ -133,6 +133,11 @@ class Found(Case):
             for part in (HexNut("M5-0.8"), PlainWasher("M5", "iso7089")):
                 self.assertNotIn("overlap", dict(self.scripted(screw, b.Pos(0, 0, -15.3) * part)))
 
+    def test_a_nut_on_a_thicker_rod_is_no_fit(self):
+        for radius, kind in ((2.5, "fit"), (3, "overlap")):
+            found = self.scripted(rod(radius, -10, 10), HexNut("M5-0.8"))
+            self.assertEqual([k for k, _ in found], [kind] if radius == 3 else [k for k, _ in found if k != "overlap"], radius)
+
     def test_standard_parts_without_a_thread_must_fit(self):
         """Each of them reaches into the other part by less than a thread would."""
         self.assertEqual(self.scripted(Sprocket(20, bore_diameter=9), rod(5, -20, 20)), [("overlap", True)])
