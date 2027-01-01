@@ -155,7 +155,10 @@ class Binder:
             inside = part["unit"].count("/") + 1 if part.get("unit") else len(steps)
             rows = {"/".join(steps[:n]): None for n in range(1, inside)}
             # a part or a unit has a row only for its limit; by index, as the ref of a part may be shortened
-            rows |= {one["ref"]: one for one in (self.weighed["limits"][i] for i in part.get("limits", ()))}
+            for one in (self.weighed["limits"][i] for i in part.get("limits", ())):
+                if not ref.startswith(one["ref"]):  # shortened: its row stands under the end of the whole path
+                    rows.pop(next((path for path in rows if one["ref"].endswith(f"/{path}")), None), None)
+                rows[one["ref"]] = one
             for path, one in rows.items():
                 group = groups.setdefault(path, {"name": path.split("/")[-1], "level": path.count("/"), "parts": 0, "mass": 0})
                 group["parts"] += 1

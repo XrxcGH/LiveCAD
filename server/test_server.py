@@ -1452,20 +1452,22 @@ class Units(unittest.TestCase):
 
     def test_limits_of_units_shortened_refs_and_surfaces(self):
         app, plain = self.app, {"material": None, "density": 1, "mesh": "a", "matrix": None, "center": [0] * 3}
-        app.limits = [{"ref": ref, "max": most} for ref, most in (("M", 9), ("M/Unit", 1), ("M/Unit/Ring", 1), ("Long/Deep/Rod", 5))]
+        app.limits = [{"ref": ref, "max": most} for ref, most in (("M", 9), ("M/Unit", 1), ("M/Unit/Ring", 1), ("Long/Deep/Rod", 5), ("Far/Lift", 8))]
         app.parts = {"M/Unit/Ring": {**plain, "label": "Ring", "process": "bought", "unit": "M/Unit", "limits": [0, 1, 2]},
                      "M/Unit/Ball": {**plain, "label": "Ball", "process": "bought", "unit": "M/Unit", "limits": [0, 1]},
                      "M/Skin": {**plain, "label": "Skin", "mesh": "open", "limits": [0]},
                      "M/Line": {**plain, "label": "Line", "mesh": "line", "limits": [0]},
-                     "Deep/Rod": {**plain, "label": "Rod", "limits": [3]}}
+                     "Deep/Rod": {**plain, "label": "Rod", "limits": [3]},
+                     "Lift/Hook": {**plain, "label": "Hook", "limits": [4]}, "Far/Lift/Pin": {**plain, "label": "Pin", "limits": [4]}}
         with mock.patch.object(app, "mesh", side_effect=lambda name: {"volume": 1000 * (name == "a"), "area": name != "line", "bbox": [[0] * 3, [1] * 3]}):
             app.weigh()
             rows = app.parts_list()[3]
-        self.assertEqual([(one["mass"], one["missing"]) for one in app.weighed["limits"]], [(2, 1), (2, 0), (1, 0), (1, 0)])
+        self.assertEqual([(one["mass"], one["missing"]) for one in app.weighed["limits"]], [(2, 1), (2, 0), (1, 0), (1, 0), (2, 0)])
         self.assertEqual((app.weighed["missing"], app.weighed["surfaces"]), ([], ["M/Skin"]))
         self.assertEqual([(r["name"], r["level"], r["parts"], r["mass"], r.get("max"), r.get("over"), r.get("unknown")) for r in rows], [
             ("M", 0, 4, 2, 9, False, 1), ("Unit", 1, 2, 2, 1, True, 0), ("Ring", 2, 1, 1, 1, False, 0),
-            ("Deep", 0, 1, 1, None, None, None), ("Rod", 2, 1, 1, 5, False, 0)])
+            ("Deep", 0, 1, 1, None, None, None), ("Rod", 2, 1, 1, 5, False, 0),
+            ("Lift", 1, 2, 2, 8, False, 0), ("Far", 0, 1, 1, None, None, None)])
 
     def test_loads_of_named_runs_are_kept_beside_the_script(self):
         app, file = self.app, self.folder / "a.loads.json"

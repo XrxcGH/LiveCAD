@@ -2439,7 +2439,7 @@ def _title_block(canvas, x, y, fields, first):
     """Lower left corner at (x, y). fields: name -> text; a missing one says so."""
     canvas.rect(x, y, x + TITLE_W, y + TITLE_H, width=0.5)
     rows = [[("NAME", 118), ("NUMBER", 52)],
-            [("MATERIAL", 72), ("PROCESS", 46), ("MASS", 30), ("QTY", 22)],
+            [("MATERIAL", 78), ("PROCESS", 46), ("MASS", 29), ("QTY", 17)],
             [("GENERAL TOLERANCE", 85), ("FINISH", 85)],
             [("SCALE", 22), ("SHEET", 22), ("UNITS", 33), ("PROJECTION", 27), ("DATE", 27), ("DRAWN BY", 39)]]
     for n, row in enumerate(rows):

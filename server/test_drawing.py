@@ -291,6 +291,12 @@ class Parts(Check):
                 self.assertGreater(above, 0.8, item["text"])
         self.assertIn(("Machined, 3 axes", d.H), [(x["text"], x["height"]) for x in canvas.items if x["type"] == "text"])
 
+    def test_title_block_shows_long_materials_whole(self):
+        canvas, long = d.Canvas(), "Alloy Steel 4140, Quenched and Tempered"
+        d._title_block(canvas, 0, 0, {"MATERIAL": long, "PROCESS": "Turned and milled", "MASS": "123.45 kg", "QTY": "9999"}, False)
+        texts = {i["text"] for i in canvas.items if i["type"] == "text"}
+        self.assertLessEqual({long, "Turned and milled", "123.45 kg", "9999"}, texts)
+
     def test_material_takes_the_room_of_short_names(self):
         long = "Alloy Steel 4140, Quenched and Tempered"
         for name, whole in (("Shaft", True), ("A Name That Fills Its Column to the Very End of the Line", False)):

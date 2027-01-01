@@ -19,6 +19,8 @@ What changed for you in each version.
 - While an earlier build plays back, the part list no longer shows parts that the build took out.
 - Keys, retaining rings, sprockets, O-rings, and the rails and motors of `bd_warehouse` count as bought without a word in the script. Before, the checks for making parts ran on them, and the cut list had them as parts to make.
 - An assembly that is there more than once has the same number, such as "Lift <1>", in the mass limits as in the tree.
+- The report lists an assembly with a mass limit once, also when it is nested very deep.
+- Long material names, such as "Alloy Steel 4140, Quenched and Tempered", are no longer cut in the title block of a drawing.
 
 ## 0.5.0
 
