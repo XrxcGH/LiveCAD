@@ -14,6 +14,7 @@ What changed for you in each version.
 
 ### Changed
 
+- The README says how to turn on automatic updates, and how to update by hand.
 - Claude opens a new design without waiting for the first build, and reads only the pages it needs of a long PDF.
 - `film` answers after a few seconds while the film goes on in the window.
 - `report` waits for a film that is still being made, and says when it failed or is not done.

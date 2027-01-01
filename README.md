@@ -47,6 +47,21 @@ claude plugin install live-cad --marketplace XrxcGH/LiveCAD
 
 The first model takes a few minutes, because the CAD kernel is a large download. After that a small part rebuilds in a second or two.
 
+### Updates
+
+Claude Code updates a plugin by itself only after you turn that on, once: start `claude` in a terminal, enter `/plugin`, open the **Marketplaces** tab, select **livecad**, and turn on auto-update. New versions then come from this GitHub page after a session starts, and the next session uses them.
+
+The desktop app uses the same plugins as the terminal, but we know of no switch for automatic updates in it. Turn them on in a terminal as above.
+
+To update by hand, run both commands in a terminal, then start a new session:
+
+```
+claude plugin marketplace update livecad
+claude plugin update live-cad@livecad
+```
+
+### Add-on
+
 Teams that build student competition robots can add [live-cad-robotics](https://github.com/XrxcGH/LiveCAD-Robotics) from the same marketplace: motors, drive math, and season checks. Nobody else downloads or loads any of it.
 
 ## Use it
