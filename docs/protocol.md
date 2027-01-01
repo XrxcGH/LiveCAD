@@ -183,7 +183,7 @@ A mass with a name is the mass limit of its part, with `"name"` in `limits` of `
 
 `ok` is `null` when it is not known whether it is kept. It is so when the limit is within what a mesh can be off and the exact shapes cannot tell either, when a joint or a part of that name is not there, when two different requirements have one name (two mass limits with one name are each judged by their own limit), when a number is not finite, and when the 3 seconds for all of them are over. `text` then says why. It never fails a build. Distances are measured on the meshes, and on the exact shapes where those leave it open, unless too many of their faces are close to each other. They are kept for the next builds.
 
-A joint's name in `pose` means the closest joint of that name in the tree, so each copy of an arm is measured with its own shoulder moved. `pose` in the summary has the names that the model gives them.
+A joint's name in `pose` means the closest joint of that name in the tree, so each copy of an arm is measured with its own shoulder moved. A name with a number is that one joint, and the other names are still the closest. `pose` in the summary has the names that the model gives them. A size, or a gap with `to`, is not known when a name in its pose moves no part of what is measured, as when a cut dropped the joint and the name now means another's.
 
 A gap without `to` is between each part inside and each part outside, except the pairs that touch as built (within 0.05 mm), which hold it. Such a pair is broken when the two cut into each other in the pose, by more than their meshes can be off, and not known when they do so as built too and the pose makes it more.
 

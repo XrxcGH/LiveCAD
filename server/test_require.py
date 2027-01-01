@@ -275,6 +275,16 @@ class Sizes(Case):
         [found] = self.save(arm(0), right)["requirements"]
         self.assertEqual((found["ok"], found["pose"]), (False, {"Shoulder~2": 90, "Finger~2": 30}), found["text"])
 
+    def test_an_arm_that_lost_its_joint_is_not_known(self):
+        bar = lambda y: part(box(0, y - 5, -5, 100, 10, 10), "Arm")
+        whole = hinge(bar(0), b.Axis((0, 0, 0), (0, -1, 0)), "Shoulder")
+        lost = require(bar(200), "Height", size=(None, None, 50), pose={"Shoulder": 90})
+        require(lost, "Clear", gap=5, to="Shelf", pose={"Shoulder": 90})
+        found = self.found(whole, lost, part(box(-20, 180, 98, 40, 40, 10), "Shelf"))
+        for name in ("Height", "Clear"):
+            self.assertIsNone(found[name][0], found[name][1])
+            self.assertIn("Shoulder in its pose moves no part", found[name][1])
+
     def test_the_pose_does_not_stay(self):
         def arm():
             return hinge(part(box(0, -5, -5, 100, 10, 10), "Arm"), b.Axis((0, 0, 0), (0, -1, 0)), "Shoulder")

@@ -279,6 +279,22 @@ def lost(asked, found):
             for name in asked if name.casefold() not in there]
 
 
+def still(build, one, pose):
+    """A name in the pose that moves no part of what is measured, or None: a cut can drop a joint, and its name then
+    means the joint of another. A gap without `to` is to everything, so there it cannot be told."""
+    build.joints.check(pose)
+    if "gap" in one and "to" not in one:
+        return None
+    moving = set()
+    for ref in (*one["refs"], *(ref for ref in one.get("others", ()) if ref in build.parts)):
+        for name in build.joints.chain(build.parts[ref].get("joint")):
+            while name:
+                moving.add(name)
+                follows = build.joints.all[name]["follows"]
+                name = follows and follows[0]
+    return next((name for name in pose if name not in moving), None)
+
+
 def judged(build, required, limits=(), seconds=3):
     """[{"name", "ref", "ok", "text", "refs", "pose"}]. `ok` is None when it is not known whether it is kept, and `text` says why."""
     end, found, named = time.monotonic() + seconds, [], {}
@@ -302,6 +318,9 @@ def judged(build, required, limits=(), seconds=3):
                 raise ValueError("There is no shape in it.")
             elif time.monotonic() > end:
                 raise TimeoutError("No time left in this build.")
+            elif idle := still(build, one, pose):
+                raise ValueError(f"{idle} in its pose moves no part of {'it or of what it is measured to' if 'gap' in one else 'it'}. "
+                                 "The joint may be gone, as after a cut that came after hinge().")
             elif "gap" in one:
                 rank, text, refs = gap(build, one, end)
             else:
