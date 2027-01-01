@@ -230,6 +230,15 @@ def run_tool(page, name):
     page.keyboard.press("Enter")
 
 
+def wait_until(page, what, seconds=60):
+    """wait_for_function runs text as code inside the page, which its content rules forbid."""
+    for _ in range(seconds * 10):
+        if page.evaluate(f"!!({what})"):
+            return
+        page.wait_for_timeout(100)
+    raise AssertionError(f"still not so after {seconds} s: {what}")
+
+
 def screens(page):
     """Opens each part of the window in turn and gives its name."""
     yield "start"
@@ -381,7 +390,7 @@ def fixed(page, api, load, picture, folder, errors):
 
     def older():
         page.locator("#track .slot").first.click()
-        page.wait_for_function("app.past")
+        wait_until(page, "app.past")
         page.locator("#bBack").click()
 
     def glimpse():  # back before the server has answered
