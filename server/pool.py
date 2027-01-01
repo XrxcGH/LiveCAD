@@ -191,7 +191,8 @@ class Pool:
         """Keep one waiting, and after a rebuild one that is unused again."""
         first.started.wait()  # two that import at once would each take longer, and the first has work
         with self.cond:
-            if self.closing or self.resting or first.dead or self.idle and not (fresh and all(w.used for w in self.idle)):
+            back = self.idle or self.tracer  # the one that looks for steps comes back
+            if self.closing or self.resting or first.dead or back and not (fresh and all(w.used for w in self.idle)):
                 return
             worker = self.spawn()
             self.idle.append(worker)

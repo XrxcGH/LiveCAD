@@ -1509,6 +1509,52 @@ class Units(unittest.TestCase):
     def checked(self, number_):
         return lambda: self.app.checks and self.app.checks["build"] == number_ and not self.app.checks["running"]
 
+    def saves(self, count):
+        """Build `count` saves of one part as the builder does, with a worker that holds each for its steps
+        until the checks have run. Returns every worker that was started."""
+        import pool
+        app, started, release, header = self.app, [], threading.Event(), {"volume": 1000, "area": 600,
+                                                                         "bbox": [[0] * 3, [1] * 3], "faces": []}
+        head = json.dumps(header).encode()
+
+        class Held(FakeWorker):
+            def ask(self, job, timeout, progress=None):
+                if job["job"] == "traced":
+                    release.wait(10)
+                    return {"made": 0, "left": 0}
+                if job["job"] == "check":
+                    time.sleep(0.3)  # what the take of this job starts beside it has time to
+                    return super().ask(job, timeout)
+                mesh = f"m{job['id']}"
+                (app.data / "mesh" / mesh).write_bytes(len(head).to_bytes(4, "little") + head)
+                part = {"ref": "a", "label": "A", "mesh": mesh, "matrix": None, "bbox": header["bbox"], "center": [0] * 3,
+                        "color": None, "material": None, "density": 1}
+                Path(job["out"], "model.json").write_text(json.dumps({"parts": [part], "joints": []}), "utf-8")
+                return {"held": True, "summary": {"parts": 1, "volume": 1000, "area": 600, "bbox": header["bbox"],
+                                                  "warnings": []}}
+
+        def start(*args):
+            started.append(Held(*args))
+            return started[-1]
+
+        path = self.folder / "a.py"
+        path.write_text("", "utf-8")
+        with app.cond:  # the one that waits since the start makes way for one of these
+            app.idle, app.workers = [], set()
+        with mock.patch.object(pool, "Worker", start), mock.patch.object(app, "studies"):
+            with app.cond:
+                app.idle.append(app.spawn())
+            for n in range(1, count + 1):
+                release.clear()
+                app.request(str(path))
+                self.until(self.checked(n))
+                release.set()
+                self.until(lambda: not app.tracer)
+        return started
+
+    def test_live_making_starts_no_more_workers(self):
+        self.assertEqual(len(self.saves(4)), 2)  # one builds and one waits
+
     def test_troubles_counts_mass_limits_that_are_over(self):
         app = self.app
         app.checks = {"overlaps": [], "loose": [], "motion": [], "making": [], "strength": [], "unclosed": ["M/Skin~2"]}
