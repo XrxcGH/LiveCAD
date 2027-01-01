@@ -47,6 +47,8 @@ claude plugin install live-cad --marketplace XrxcGH/LiveCAD
 
 The first model takes a few minutes, because the CAD kernel is a large download. After that a small part rebuilds in a second or two.
 
+Teams that build student competition robots can add [live-cad-robotics](https://github.com/XrxcGH/LiveCAD-Robotics) from the same marketplace: motors, drive math, and season checks. Nobody else downloads or loads any of it.
+
 ## Use it
 
 Ask for a part: "Make a wall bracket for a 40 mm pipe, and show me as you go." Or open a file yourself:

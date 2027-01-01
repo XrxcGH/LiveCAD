@@ -10,6 +10,7 @@ What changed for you in each version.
 - **Cut where you point.** The section goes through the face, edge, or part that is selected, and through the center of a hole. While the Section dialog is open, an arrow in the view pulls the cut.
 - **Loads from a simulation.** Claude can give a simulation a name, such as "Lift", and the strength study of a part then takes its loads from that run. They are the forces and moments in the joints of the part, and its own weight and acceleration, at the moment when they are largest. The Checks panel says when the run is out of date, such as after a part got heavier or a joint moved. The loads are in `NAME.loads.json` beside the model.
 - **Your last model again.** When you come back to a conversation, the CAD panel offers the model that was open last. Nothing runs until you click it.
+- **An add-on for student competition robots.** [live-cad-robotics](https://github.com/XrxcGH/LiveCAD-Robotics) has motors, drive math, and season checks. It is a plugin of its own in the same marketplace, so Live CAD does not grow or slow down if you leave it out.
 
 ### Changed
 
