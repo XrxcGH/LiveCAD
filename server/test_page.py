@@ -413,6 +413,7 @@ def screens(page):
 
 def fixed(page, api, load, picture, folder, errors):
     """What once went wrong."""
+    assert api("open", {"path": str(folder / "bracket.py"), "wait": 240})["build"]["status"] == "ok"  # an earlier build to play back
     machine = folder / "machine.py"
     machine.write_text(MACHINE, "utf-8")
     assert api("open", {"path": str(machine), "wait": 240})["build"]["status"] == "ok"
