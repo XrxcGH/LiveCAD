@@ -28,7 +28,7 @@ What changed for you in each version.
 - Access keys with a number in their name, and passwords with a suffix, no longer reach the model script.
 - A nut on a rod thicker than its thread is an overlap.
 - The shaft of a stepper motor on a joint of its own no longer overlaps the motor's body.
-- A film whose encoder fails gives its reason also while a build loads, and one whose encoder stalls can be canceled.
+- A film whose encoder fails gives its reason also while a build loads, and one whose encoder stalls can be canceled, also at its last step.
 - A finding that goes out when the checks end no longer flies the camera back after someone moved it.
 
 ## 0.6.0

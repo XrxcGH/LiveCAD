@@ -809,6 +809,7 @@ ENCODER = """async how => {
     constructor({ error }) { super(); this.fail = error; this.state = 'configured'; this.encodeQueueSize = 0; }
     configure() {}
     encode() {
+      if (how === 'flushes') return;  // takes every picture, and its last flush never ends
       if (how === 'stalls') return void (this.encodeQueueSize = 100);
       if (this.state === 'closed') throw new DOMException("Cannot call 'encode' on a closed codec.", 'InvalidStateError');
       this.state = 'closed';
@@ -981,7 +982,7 @@ def said_for_a_build(page, api, load, folder, errors):
 def film_of_an_encoder_that_fails_or_stalls(page, api, load, folder, errors):
     """A film whose encoder fails while a build loads gives its reason, and one whose encoder stalls can be canceled."""
     opened(page, api, load, folder, "filmed.py", window_text())
-    for how, want in (("fails", "the reason"), ("stalls", "Canceled")):
+    for how, want in (("stalls", "Canceled"), ("flushes", "Canceled"), ("fails", "the reason")):
         got = page.evaluate(ENCODER, how)
         assert got == want, f"an encoder that {how} gives: {got}"
 

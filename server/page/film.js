@@ -443,7 +443,11 @@ export async function makeFilm(history, options, { progress, signal } = {}) {
       if (i % 15 === 0) await progress?.((i + 1) / frames);
       await breathe();
     }
-    await encoder.flush();
+    // A stalled encoder never ends its flush either, and Cancel still has to get out.
+    await Promise.race([encoder.flush(), new Promise((_, stop) => {
+      const cancel = () => stop(new DOMException('Canceled', 'AbortError'));
+      if (signal?.aborted) cancel(); else signal?.addEventListener('abort', cancel, { once: true });
+    })]);
     if (failed) throw failed;
     muxer.finalize();
     return { blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }), seconds: frames / fps, frames, leftOut: timeline.leftOut };
