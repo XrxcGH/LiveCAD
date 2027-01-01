@@ -396,6 +396,16 @@ test('the note on how deep a tapped hole counts is not a finding that goes', asy
   expect(await check()).not.toContain('listed before')
 })
 
+test('an export of drawings ends with what they leave open', async ($, on) => {
+  const gaps = [{ rule: 'depth', text: 'The depth is not said.', parts: ['GBX-102 Front Plate'] }, { rule: 'unread', text: '"10 k6" was not compared.', parts: [] }]
+  const exported = { files: [{ path: '/a.pdf', refs: [], count: 1, size: 10 }], left: [], gaps }
+  await begin($, on, { exported })
+  const run = async () => String((await $.tool.call({ tool: 'mcp__live-cad__export', path: '/a.pdf', agentId: 'a1' } as any)).result)
+  expect(await run()).toContain('To settle on the drawings:\nGBX-102 Front Plate: The depth is not said.\n"10 k6" was not compared.')
+  exported.gaps = []
+  expect(await run()).not.toContain('To settle')
+})
+
 test('what to do about a screw without its thread is said once, and only with new ones', async ($, on) => {
   const hint = 'If this is a screw in its thread, name the thread.'
   const cut = (b: string) => ({ a: 'asm/base', b, pairs: [], count: 1, volume: 4, depth: 0.4, center: [0, 0, 0], kind: 'overlap', hint })

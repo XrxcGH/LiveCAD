@@ -7,6 +7,7 @@ What changed for you in each version.
 ### New
 
 - **Screwed joints.** The checks now look at every screw of `bd_warehouse`: whether it passes its holes, whether a tapped hole, a nut, or a heat-set insert holds it, and whether enough thread holds for the material. Screws in slots, modeled threads, and screws from STEP files, known by their names, are counted as not checked. A hole that gives under half a thread holds nothing. A tapped hole counts over its whole length, unless the model says how deep its thread is.
+- **Open points of drawings.** An export of drawings and a report say what the sheets leave open or say against the model: a thread or a fit that does not match its hole, one number on two parts, a thread without a depth, no general tolerance or material, and what was not compared. A screw that holds in a hole whose thread is not named is among them. A fit such as `H7` is now printed on the designer's diameter.
 - **Screw lengths and inch threads.** `screw_length` of `machining` gives the shortest standard length that holds, and `tapped` and `engagement` take inch sizes such as `#10-32` and `1/4-20`.
 - **Requirements that every build checks.** Claude can write a requirement into the model: a size, a gap to another part, a mass, or a number such as a gear ratio, also with the joints in a position that you name. Every build then says whether it is kept, broken, or not known. The Checks panel lists them first and shows the two parts and the position, and the report says which results were measured and which were written by hand.
 

@@ -114,12 +114,13 @@ class Queries:
                                             "drawing": usual, "wires": wires}}
 
     def sheets(self, path):
-        """Write the sheets of the whole model as JSON for drawing.py. The answer names what could not be drawn."""
+        """Write the sheets of the whole model as JSON for drawing.py. The answer names what could not be drawn, and
+        what the sheets leave open."""
         with self.cond:
             what = self.drawing(list(self.parts))
             job = {"job": "export", **self.shown(), "log": str(self.data / f"export-{secrets.token_hex(8)}.txt"), "name": "", "colors": {}, "materials": {},
                    "files": [{"path": str(path), "format": "pdf", "refs": [], "own": False, "drawing": what}]}
-        return self.query(job, 900)["left"]
+        return self.query(job, 900)
 
     def exporting(self, targets, own):
         """The job that writes [(path, format, refs)]. Call with the lock held since the refs were chosen, so that all of
@@ -137,7 +138,7 @@ class Queries:
                 "files": [{"path": str(Path(path).parent / f".{secrets.token_hex(8)}.{kind}"), "format": kind, "refs": refs,
                            "own": own, "drawing": self.drawing(refs) if kind == "pdf" else None} for path, kind, refs in targets]}
 
-    def export(self, targets, job):
+    def export(self, targets, job, by=None):
         """Do the job of `exporting`. Each file appears whole, under its final name, or not at all. The answer names what
         a drawing lacks, and the titles of its sheets."""
         temporary = [Path(f["path"]) for f in job["files"]]
@@ -148,6 +149,12 @@ class Queries:
                     self.printed("drawing.py", source, path)
                 else:
                     os.replace(source, path)
+            if by and (counted := [one for one in answer.get("gaps", []) if one["rule"] != "unread"]):
+                with self.cond:
+                    self.say("check", f"{len(counted)} thing{'s' if len(counted) > 1 else ''} to settle on the drawings", by,
+                             ok=not any(one["rule"] in ("thread", "fit", "number") for one in counted),
+                             detail="\n".join(f"{', '.join(one['parts'])}: {one['text']}" for one in counted))
+                    self.touch()
             return answer
         except OSError as e:
             raise Bad(f"could not write the file: {e}")
@@ -261,14 +268,15 @@ class Queries:
                 os.makedirs(path, exist_ok=True)
         except OSError as e:
             raise Bad(f"could not make the folder: {e}")
-        answer = self.export(targets, job)
+        answer = self.export(targets, job, by)
         left += answer["left"]
         files = [{"path": t, "refs": r, "count": len(r), "size": os.path.getsize(t)} for t, _, r in targets]
         with self.cond:
             self.say("export", f"Exported {os.path.basename(path)}", by, refs, detail=few(refs, 20))
             self.touch()
         return ({"files": files, "left": left} | ({"unsourced": unsourced} if unsourced else {})
-                | ({"titles": answer["titles"]} if answer.get("titles") else {}))
+                | ({"titles": answer["titles"]} if answer.get("titles") else {})
+                | ({"gaps": answer["gaps"]} if answer.get("gaps") else {}))
 
     def diff(self, build):
         """diff.json of a kept build, made at the first request."""

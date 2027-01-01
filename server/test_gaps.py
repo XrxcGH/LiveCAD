@@ -6,7 +6,7 @@ import build123d as b
 
 import cad_drawing
 from cad_bolts import rule
-from cad_gaps import entry_for
+from cad_gaps import entry_for, gaps
 from test_bolts import rod
 
 TOLERANCE = "±0.1 mm"
@@ -42,7 +42,7 @@ def drawn(shape, drawing=None, **more):
     """The sheets of one part, and its gaps."""
     part = item(drawing, **more)
     sheets = cad_drawing.sheets([{**part, "shape": shape}], {"date": "2027-01-01"})
-    return sheets, []
+    return sheets, [(one["rule"], one["text"]) for one in gaps([(part, sheets)])]
 
 
 def texts(sheets):
@@ -87,6 +87,36 @@ class Print(unittest.TestCase):
         wide = b.Box(160, 160, 20, align=(b.Align.CENTER, b.Align.CENTER, b.Align.MAX)) - bore(120, 10, "loose")
         sheets, _ = drawn(wide, {"fits": [{"diameter": 120, "text": "F8"}]})
         self.assertEqual(("120 F8" in texts(sheets), sheets[0]["left"]), (True, []))
+
+
+class Thread(unittest.TestCase):
+    def test_the_size(self):
+        [(name, text)] = thread("M6 - 6H", 4.2)
+        self.assertEqual(name, "thread")
+        self.assertIn("4.92 to 5.65", text)
+        self.assertEqual(thread("M5 - 6H", 4.2), [])
+        for callout, d in (("M10×1.5 - 6H", 8.5), ("M10-6H", 8.5), ("M10x1-6H", 9), ("1/4-20 UNC-2B", 5.105), ("M3 - 6H, radial", 2.5)):
+            self.assertEqual(thread(callout, d), [], callout)
+
+    def test_the_tap_drills_of_bd_warehouse(self):
+        from bd_warehouse.fastener import Screw
+
+        outside = []
+        for size, table in Screw.tap_hole_data.items():
+            try:
+                _, diameter, pitch = rule().thread_size(size)
+            except ValueError:
+                continue
+            outside += [size for d in table.values() if not diameter - 1.0825 * pitch - 0.05 <= d <= diameter - 0.35 * pitch]
+        self.assertEqual(sorted(outside), ["M21-2", "M21-2", "M22-2.5", "M22-2.5"])
+        for callout, d in (("M3", 2.8), ("M5", 4.65), ("M8", 7.4)):
+            self.assertEqual(thread(callout, d), [], callout)
+
+    def test_a_depth_that_the_hole_cannot_hold(self):
+        for long, want in ((10, ["thread"]), (11.1, ["thread"]), (11.2, [])):
+            self.assertEqual([n for n, _ in thread("M5, 10 deep", 4.2, long)], want, long)
+        self.assertEqual([n for n, _ in thread("M5 THRU", 4.2, 9)], ["thread"])
+        self.assertEqual([n for n, _ in thread("M5 - 6H, 8 deep", 4.2, 6, "through")], ["thread"])
 
 
 if __name__ == "__main__":

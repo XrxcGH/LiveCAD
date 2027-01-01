@@ -19,16 +19,21 @@ RULES = hashlib.md5(b"".join(Path(__file__).with_name(f"cad_{m}.py").read_bytes(
                              for m in ("making", "fit", "motion", "bolts"))).hexdigest()
 
 
+def kept_answers(folder):
+    """What earlier checks of these rules found, or nothing."""
+    try:
+        with open(os.path.join(folder, "checks.json"), "rb") as f:
+            kept = json.load(f)
+        return kept if kept.pop("rules", None) == RULES else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def check(job):
     """The findings of build `job["build"]`; `left` is above 0 while there is more to look at."""
     end = time.monotonic() + job["seconds"]
     build, file = Build(job["data"], job["build"]), os.path.join(job["data"], "checks.json")
-    try:
-        with open(file, "rb") as f:
-            kept = json.load(f)
-        kept = kept if kept.pop("rules", None) == RULES else {}
-    except (OSError, ValueError):
-        kept = {}
+    kept = kept_answers(job["data"])
     making, left = {}, 0
     for ref, part in build.parts.items():
         process = part.get("process")

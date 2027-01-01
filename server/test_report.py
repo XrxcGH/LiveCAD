@@ -344,6 +344,12 @@ class Report(unittest.TestCase):
         self.assertNotIn("Measured in this build: X", flat)
         self.assertRegex(flat, "Check findings Time worked Tokens( Not recorded){3} 1 ")
 
+    def test_what_the_drawings_leave_open(self):
+        gaps = [{"rule": "depth", "text": "The depth is not said.", "parts": ["GBX-102 Front Plate"]}]
+        _, text = self.make({**example(self.folder), "gaps": gaps})
+        self.assertIn("Open on these drawings:", text)
+        self.assertIn("GBX-102 Front Plate: The depth is not said.", " ".join(text.split()))
+
     def test_what_to_order(self):
         link = "https://example.com/91290A140"
         line = {"part": "Socket screw", "number": "91290A140", "needed": 120, "pack": 100, "packs": 2, "price": 14.25,

@@ -255,6 +255,19 @@ function describeChecks({ build, seconds, running, error, overlaps, loose, unclo
     ...(fits ? [`${fits} threads and press fits overlap on purpose.`] : [])].join('\n')
 }
 
+type Gap = { rule: string; text: string; parts: string[] }
+
+// What the sheets of a drawing leave open, or say against the model. What was only not compared comes last, uncounted.
+function toSettle(gaps: Gap[] = []): string[] {
+  const line = ({ parts, text }: Gap) => `${parts.length ? `${some(parts, 6)}: ` : ''}${text}`
+  const counted = gaps.filter(one => one.rule !== 'unread')
+  return [
+    ...(counted.length ? ['To settle on the drawings:', ...counted.slice(0, 20).map(line)] : []),
+    ...(counted.length > 20 ? [`and ${counted.length - 20} more`] : []),
+    ...gaps.filter(one => one.rule === 'unread').map(line),
+  ]
+}
+
 // What the person did in the window that Claude should know about.
 function marks({ view, notes }: CadState): string[] {
   const lines: string[] = []
@@ -758,11 +771,11 @@ export const register: Register = on => {
     for (const name of ['refs', 'each', 'format', 'sheets', 'overwrite']) if (e[name] !== undefined) request[name] = e[name]
     const key = await pick($, e.model)
     const { older } = await settled($, key)
-    const { files, left, old = [], unsourced, titles } = await call<{ files: { path: string; count: number; size: number; used?: number }[]; left: string[]; old?: string[]; unsourced?: number; titles?: string[] }>($, key, 'export', { ...request, by: 'claude' })
+    const { files, left, old = [], unsourced, titles, gaps } = await call<{ files: { path: string; count: number; size: number; used?: number }[]; left: string[]; old?: string[]; unsourced?: number; titles?: string[]; gaps?: Gap[] }>($, key, 'export', { ...request, by: 'claude' })
     const lines = files.map(file => `${file.path} (${Math.ceil(file.size / 1024)} KB)${file.used !== undefined ? `, ${partCount(file.count)}, ${Math.round(file.used * 100)}% of the sheet` : request.each && file.count > 1 ? `, make ${file.count}` : ''}`)
     return { result: older + [...lines, ...titles ? [`${titles.length} ${titles.length === 1 ? 'sheet' : 'sheets'}: ${some(titles)}`] : [], ...left.map(line => `Not ${request.sheets ? 'laid out' : 'drawn'}: ${line}`),
       ...old.length ? [`Still there from an earlier layout, not part of this one: ${old.join(', ')}`] : [],
-      ...unsourced ? [`Different bought parts with no vendor yet: ${unsourced}, listed under "No vendor yet". Set part.order on each, from the vendor's page.`] : []].join('\n') }
+      ...unsourced ? [`Different bought parts with no vendor yet: ${unsourced}, listed under "No vendor yet". Set part.order on each, from the vendor's page.`] : [], ...toSettle(gaps)].join('\n') }
   }).catch(refuse)
 
   on('tool.run', { tool: 'mcp__live-cad__film' }, async ($, { tool: _tool, tool_use_id: _id, agentId: _agent, model: name, ...film }) => {
@@ -778,10 +791,10 @@ export const register: Register = on => {
     if (older) return { deny: `${older}Fix the build first, so that the report describes the model as it is.` }
     await keep($, key, await call($, key, 'check', { wait: 240 })) // starts the server that the next line needs
     await flush($, key)
-    const { path, pages, missing, undrawn = [], film, checking } = await call<{ path: string; pages: number; missing: string[]; undrawn?: string[]; film?: string | null; checking?: boolean }>($, key, 'report', { ...words, path: absolute(String(words.path)), by: 'claude' })
+    const { path, pages, missing, undrawn = [], film, checking, gaps } = await call<{ path: string; pages: number; missing: string[]; undrawn?: string[]; film?: string | null; checking?: boolean; gaps?: Gap[] }>($, key, 'report', { ...words, path: absolute(String(words.path)), by: 'claude' })
     const unfilmed = !film ? '' : film === 'still running' ? ' The film is still being made, so it is not in it.' : ` The film failed: ${film}.`
     const unchecked = checking ? ' The checks still run, so their results are not in it.' : ''
-    return { result: `Saved ${path}, ${pages} pages.${missing.length ? ` Not in it, because there are none: ${missing.join(', ')}.` : ''}${undrawn.length ? ` Drawings: ${undrawn.join('; ')}.` : ''}${unfilmed}${unchecked}` }
+    return { result: `Saved ${path}, ${pages} pages.${missing.length ? ` Not in it, because there are none: ${missing.join(', ')}.` : ''}${undrawn.length ? ` Drawings: ${undrawn.join('; ')}.` : ''}${unfilmed}${unchecked}${toSettle(gaps).map(line => `\n${line}`).join('')}` }
   }).catch(refuse)
 
   on('tool.run', { tool: 'mcp__live-cad__look' }, async ($, e) => {

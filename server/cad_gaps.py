@@ -7,6 +7,13 @@ from cad_bolts import rule
 ISO = re.compile(r"[A-Za-z]{1,2}\d{1,2}(?![\w.])")
 FITS = {"P7": "press", "H7": "slide", "F8": "loose"}  # h7 is a shaft: the case counts
 ROUND = 0.0015  # mm
+CALLOUT = re.compile(r"(?:\d+\s*[x×]\s+)?(M\d+(?:\.\d+)?|#\d+|\d+/\d+|\d+(?=-))"
+                     r"(?:\s*[x×-]\s*(\d+(?:\.\d+)?)(?![\d.hg]))?(?!\w)", re.I)
+NOT_A_TAP = re.compile(r"(?i)\b(insert|heli|coil|STI|heat|press|nut|clear|free|close|screw|bolt|rivet)")
+DEPTH = re.compile(r"(\d+(?:\.\d+)?)\s*(?:mm\s*)?deep|(?:depth|↧)\s*(\d+(?:\.\d+)?)", re.I)
+ABOUT_DEPTH = re.compile(r"(?i)deep|depth|↧|thru|through|full")
+HINT = "If other holes of this size are deeper, leave the depth out and give each one in a note."
+ORDER = ("thread", "fit", "number", "depth", "tolerance", "material", "sizes", "unread")
 
 
 def limits(text, nominal):
@@ -45,3 +52,80 @@ def number(entry, d):
         return None
     band = limits(text, given)
     return f"{given:g}" if band is None or abs(given - d) <= ROUND or holds(band, d) else None
+
+
+def read(text):
+    """(size, diameter, pitch, depth or None, says through, says something of the depth) of a thread callout, or None."""
+    found = CALLOUT.match(text)
+    if not found or NOT_A_TAP.search(text):
+        return None
+    size = found[1][0].upper() + found[1][1:]
+    try:
+        _, diameter, pitch = rule().thread_size(f"{size}-{found[2]}" if found[2] else size)
+    except ValueError:
+        return None
+    if pitch > 0.3 * diameter:  # "M4 x 10" is a screw
+        return None
+    rest = text[found.end():]
+    depth = DEPTH.search(rest)
+    return (size, diameter, pitch, float(depth[1] or depth[2]) if depth else None, bool(re.search(r"(?i)thru|through", rest)),
+            bool(ABOUT_DEPTH.search(rest) or re.search(r"[x×]\s*\d", rest)))
+
+
+def said(notes, *words, also=None):
+    """Does a note of the person hold one of these words, and `also` in the same note?"""
+    found = re.compile(rf"(?<!\w)({'|'.join(map(re.escape, words))})(?!\w)", re.I)
+    return any(found.search(note) and (not also or also.search(note)) for note in notes)
+
+
+def about_threads(size):
+    return size, "thread", "threads", "threaded", "tap", "taps", "tapped"
+
+
+def short(value):
+    return f"{round(value, 2):g}"
+
+
+def thread_gaps(kind, d, long, text, notes):
+    """(rule, text) of one bore or shaft under a thread callout."""
+    known = read(text)
+    if known is None:
+        return
+    size, diameter, pitch, depth, thru, says = known
+    what = "shaft" if kind == "shaft" else "hole"
+    low, high = (diameter - 0.7 * pitch, diameter + 0.05) if kind == "shaft" else (diameter - 1.0825 * pitch, diameter - 0.35 * pitch)
+    if not low - 0.05 <= d <= high:
+        yield "thread", f'"{text}" does not fit its {short(d)} mm {what}. That thread needs {low:.2f} to {high:.2f} mm.'
+        return
+    if long is None or kind == "shaft":
+        return
+    if kind == "blind":
+        if depth and depth + 1.5 * pitch > long + 0.01:
+            yield "thread", (f'"{text}" stands on a hole {short(long)} mm deep. A tap needs about {short(depth + 1.5 * pitch)} mm '
+                             f"there. {HINT}")
+        elif thru and not depth:
+            yield "thread", f'"{text}" stands on a hole that ends {short(long)} mm deep. {HINT}'
+    elif depth and depth > long + pitch / 2:
+        yield "thread", f'"{text}" stands on a hole that goes through {short(long)} mm. {HINT}'
+
+
+def part_gaps(item, sheets):
+    """(rule, text) of one made part."""
+    drawing, printed = item["drawing"], item.get("process") == "print"
+    notes = [str(n) for n in drawing.get("notes") or []]
+    first = sheets[0] if sheets else {}
+    refs = {ref for group in item.get("refs") or [] for ref in group}
+    for kind, d, long, thread, fit in first.get("met") or []:
+        if thread is not None:
+            yield from thread_gaps(kind, d, long, str(drawing["threads"][thread].get("text")), notes)
+        if printed or kind == "shaft" or thread is not None:
+            continue
+def gaps(pages):
+    """[{"rule", "text", "parts"}] of [(item, sheets)] of all made parts of an export, the worst first. `unseen`: the
+    screws were not looked at."""
+    found = {}
+    for item, sheets in pages:
+        for one in part_gaps(item, sheets):
+            found.setdefault(one, {})[item["label"]] = None
+    return [{"rule": name, "text": text, "parts": list(parts)}
+            for (name, text), parts in sorted(found.items(), key=lambda one: ORDER.index(one[0][0]))]

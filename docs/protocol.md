@@ -243,7 +243,7 @@ What is ordered and not drawn, such as sheets, wire, connectors, glue, or tape, 
 
 ### Drawings
 
-`server/cad_drawing.py` lays out the sheets in the worker, and `server/drawing.py` prints them as a PDF, in a process of its own. Of several parts comes first the assembly, with balloons and a parts list, then a sheet for each different part that is made: views, sizes, holes, bends, notes, and a title block. Wires are not drawn: under the picture of the assembly stands how many it leaves out, without those that are bought. Every number is measured from the shape. What the shape cannot tell, the script says with `part.drawing`, a dictionary of any of these:
+`server/cad_drawing.py` lays out the sheets in the worker, and `server/drawing.py` prints them as a PDF, in a process of its own. Of several parts comes first the assembly, with balloons and a parts list, then a sheet for each different part that is made: views, sizes, holes, bends, notes, and a title block. Wires are not drawn: under the picture of the assembly stands how many it leaves out, without those that are bought. Every number is measured from the shape but the nominal diameter of a fit: a class counts from the designer's diameter, so under a class such as H7 the sheet prints that. What the shape cannot tell, the script says with `part.drawing`, a dictionary of any of these:
 
 | Key | Value |
 | --- | --- |
@@ -255,6 +255,8 @@ What is ordered and not drawn, such as sheets, wire, connectors, glue, or tape, 
 | `notes` | `[text]`. |
 
 `shop.json` beside the model holds what is the same on all sheets: `{ "drawing": { "paper": "mm" or "inch", "projection": "third" or "first", "tolerance", "finish", "drawn_by" } }`. Without them a sheet is in mm, on the smallest paper that fits, in third angle projection, and its tolerance says "Not stated".
+
+After a `.pdf` export, `/api/export` and `/api/report` also answer what the sheets leave open or say against the model, only when there is something: `"gaps": [ { "rule": "depth", "text": "...", "parts": ["GBX-102 Front Plate"] } ]`. Only parts that are made are looked at. The rules, the worst first: `thread` (a callout that does not fit its hole, a depth that the hole cannot hold, or a screw that holds in a hole whose thread is not named), `fit` (a model outside the limits of its class, a class on a diameter that is not nominal, or a bore with the size of a fit that is not named), `number` (one number on different parts), `depth`, `tolerance`, `material`, `sizes` (left to the CAD model), and `unread` (what was not compared), which is not counted. A note of the designer can close an open point, never a contradiction of size or depth. The download names the count in the header `X-Gaps`, and an export that counts any adds a line of kind `check` to the activity. An empty list means that none of these was found, not that the drawing is complete.
 
 ### Moving the camera
 

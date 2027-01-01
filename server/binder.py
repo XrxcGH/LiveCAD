@@ -360,7 +360,8 @@ class Binder:
             undrawn = []
             if body.get("drawings", True):
                 try:
-                    undrawn = self.sheets(Path(folder, "sheets.json"))
+                    laid = self.sheets(Path(folder, "sheets.json"))
+                    undrawn, facts["gaps"] = laid["left"], laid.get("gaps", [])
                     facts["drawings"] = str(Path(folder, "sheets.json"))
                 except Bad as e:
                     undrawn = [f"none, {e}"]
@@ -379,7 +380,7 @@ class Binder:
                                          ("decisions", notes["decision"]), ("pictures", facts["pictures"]),
                                          ("checks of this build", facts["checks"] or facts["checking"]), ("requests", told["requests"])) if not there]
         return {"path": path, "pages": answer["pages"], "missing": lost, "undrawn": undrawn,
-                "film": film, "checking": facts["checking"]}
+                "film": film, "checking": facts["checking"], **({"gaps": facts["gaps"]} if facts.get("gaps") else {})}
 
 
 def check_report(body):

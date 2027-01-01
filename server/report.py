@@ -924,6 +924,9 @@ def drawings_section(data, doc, count):
     story = [PageBreak(), heading("Engineering drawings", H1, 0),
              P(f"{len(sheets)} {'sheet follows' if len(sheets) == 1 else 'sheets follow'}, each at its own paper size. "
                "Where a sheet says that something is not stated, nobody has decided it yet.")]
+    if data.get("gaps"):
+        story += [P("Open on these drawings:"), *bullets(
+            markup(f"{', '.join(one['parts'])}: {one['text']}" if one["parts"] else one["text"]) for one in data["gaps"])]
     for n, sheet in enumerate(sheets):
         check(sheet)
         size = sheet["width"] * mm, sheet["height"] * mm

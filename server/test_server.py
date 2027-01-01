@@ -1056,8 +1056,21 @@ result = Box(1, 1, 1)
 
         status, answer = export(self.folder / "all.pdf")  # a sheet for the assembly, then one for each part
         self.assertEqual((status, answer["titles"]), (200, ["out", "pin", "plate"]), answer)
+        self.assertIn("tolerance", [one["rule"] for one in answer["gaps"]])
         status, data = self.server.request("/api/export?format=pdf")
         self.assertEqual((status, data[:5]), (200, b"%PDF-"), data)
+        self.assertGreater(int(self.server.headers["X-Gaps"]), 0)
+        self.assertNotIn("gaps", export(self.folder / "again.step")[1])
+        lines = [one for one in self.server.request("/api/state")[1]["activity"] if one["kind"] == "check" and "to settle" in one["text"]]
+        self.assertEqual([one["by"] for one in lines], ["claude", "person"])
+
+        # two parts with one number, in one file and in a file for each
+        state = self.open("twice.py", "from build123d import *\na, b = Box(10, 10, 5), Pos(30) * Box(12, 12, 5)\n"
+                          "a.label, b.label = 'GBX-101 A', 'GBX-101 B'\nresult = Compound(label='M', children=[a, b])\n")
+        self.assertEqual(state["build"]["status"], "ok", state["build"])
+        for name, more in (("twice.pdf", {}), ("twice", {"each": True, "format": "pdf"})):
+            status, answer = export(self.folder / name, **more)
+            self.assertEqual([sorted(one["parts"]) for one in answer["gaps"] if one["rule"] == "number"], [["GBX-101 A", "GBX-101 B"]], answer)
 
         # a material set in the window colors the file too
         self.assertEqual(self.look(["pin"], material="brass")[0], 200)
@@ -1513,7 +1526,7 @@ class Units(unittest.TestCase):
                 return answer
             return stand_in
 
-        for more, told in (({"sheets": broken([])}, "while the report was made"), ({"printed": broken({"pages": 1})}, "while the report was printed")):
+        for more, told in (({"sheets": broken({"left": []})}, "while the report was made"), ({"printed": broken({"pages": 1})}, "while the report was printed")):
             with self.assertRaisesRegex(Bad, told):
                 self.reported(lambda *a: [], drawings="sheets" in more, **more)
 
@@ -2112,7 +2125,7 @@ class Units(unittest.TestCase):
             return mock.Mock(communicate=lambda timeout=None: ('{"pages": 1}', ""))
 
         stand_ins = [mock.patch.object(app, "parts_list", return_value=([], [], [], [])),
-                     mock.patch.object(app, "materials"), mock.patch.object(app, "sheets", return_value=[]),
+                     mock.patch.object(app, "materials"), mock.patch.object(app, "sheets", return_value={"left": []}),
                      mock.patch.object(binder, "built_text", return_value=("", ""))]
         for stand_in in stand_ins:
             stand_in.start()
