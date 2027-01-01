@@ -731,7 +731,7 @@ export const register: Register = on => {
     for (const name of ['refs', 'each', 'format', 'sheets', 'overwrite']) if (e[name] !== undefined) request[name] = e[name]
     const key = await pick($, e.model)
     const { older } = await settled($, key)
-    const { files, left, old = [], unsourced, titles } = await call<{ files: { path: string; count: number; size: number; used?: number }[]; left: string[]; old?: string[]; unsourced?: number; titles?: string[] }>($, key, 'export', request)
+    const { files, left, old = [], unsourced, titles } = await call<{ files: { path: string; count: number; size: number; used?: number }[]; left: string[]; old?: string[]; unsourced?: number; titles?: string[] }>($, key, 'export', { ...request, by: 'claude' })
     const lines = files.map(file => `${file.path} (${Math.ceil(file.size / 1024)} KB)${file.used !== undefined ? `, ${partCount(file.count)}, ${Math.round(file.used * 100)}% of the sheet` : request.each && file.count > 1 ? `, make ${file.count}` : ''}`)
     return { result: older + [...lines, ...titles ? [`${titles.length} ${titles.length === 1 ? 'sheet' : 'sheets'}: ${some(titles)}`] : [], ...left.map(line => `Not ${request.sheets ? 'laid out' : 'drawn'}: ${line}`),
       ...old.length ? [`Still there from an earlier layout, not part of this one: ${old.join(', ')}`] : [],
@@ -740,7 +740,7 @@ export const register: Register = on => {
 
   on('tool.run', { tool: 'mcp__live-cad__film' }, async ($, { tool: _tool, tool_use_id: _id, agentId: _agent, model: name, ...film }) => {
     const key = await pick($, name)
-    const { film: made } = await keep($, key, await call($, key, 'film', { ...film, path: absolute(String(film.path)), wait: 5 }))
+    const { film: made } = await keep($, key, await call($, key, 'film', { ...film, path: absolute(String(film.path)), wait: 5, by: 'claude' }))
     if (made?.error) return { deny: made.error }
     return { result: made && made.done < 1 ? `${Math.round(made.done * 100)}% done. The film goes on in the window while the page stays open, and will be ${made.path}.` : `Saved ${made?.path}` }
   }).catch(refuse)
