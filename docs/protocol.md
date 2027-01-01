@@ -71,7 +71,7 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
     "bracket/post": { "material": "petg", "density": null, "color": "#e8a33d", "opacity": 1 },
     "bracket/post#face2": { "color": "#d33" }
   },
-  "mass": { "total": 58.2, "center": [x,y,z], "missing": ["bracket/screw"],     // grams, moves and pose ignored; null without a model
+  "mass": { "total": 58.2, "center": [x,y,z], "missing": ["bracket/screw"], "surfaces": [],     // grams, moves and pose ignored; null without a model
             "limits": [ { "ref": "bracket", "mass": 58.2, "max": 50, "missing": 1 } ] },   // see Mass limits
   "checks": null,                  // or what was found in the shown build, see Checks
   "measure": null,                 // or the last answer of /api/measure
