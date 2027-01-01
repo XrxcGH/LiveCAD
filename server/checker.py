@@ -280,8 +280,11 @@ class Checker:
             return [f"{name} was simulated again after this build. Save the script again to take the new loads."], []
         wrong, told, weights = [], [], self.moved_mass()
         felt = [*([holder] if holder else []), *source["carried"]]
-        ties = [{one, joint["follows"][0]} for joints in (run["joints"], self.joints) for one, joint in joints.items() if joint["follows"]]
-        for joint in felt:  # it grows: the plate of a motor also feels the arm that follows it, through the teeth or the belt
+        ties = [{one, other} for joints in (run["joints"], self.joints) for one, joint in joints.items()
+                for other in (joint["on"], joint["follows"] and joint["follows"][0]) if other]
+        # It grows: a joint feels those further out and the one that carries it, whose motion throws it, and the plate of a
+        # motor feels the arm that follows it, through the teeth or the belt.
+        for joint in felt:
             for tie in ties:
                 if joint in tie:
                     felt += tie - set(felt)

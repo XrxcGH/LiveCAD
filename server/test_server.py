@@ -1717,6 +1717,16 @@ class Units(unittest.TestCase):
         self.assertEqual(wrong, "")
         self.assertRegex(told, r"^The raw peak was 2\.3 times .* The fixed faces hold 40 N, and the simulation has 50 N at Shoulder")
         self.assertEqual(compare(reactions=None), ("", ""))  # an answer that was kept without them
+        # only the joint that holds the part is named in the study: what it carries, and what carries it, count too
+        for change in ({"limits": [0, 180]}, {"direction": [0, -1, 0]}, {"follows": ["Shoulder", 2]}):
+            self.assertIn("Elbow is not as it was", compare({"carried": []}, elbow={**elbow, **change})[0])
+        joints["Shoulder"]["limits"] = [0, 90]
+        kept = json.loads(json.dumps({"id": "one", "joints": joints, "weights": {"Shoulder": [2, 100, 0, 0], "Elbow": [1, 150, 0, 0]},
+                                      "loads": dict.fromkeys(joints, self.DOWN)}))
+        on_elbow = dict(change={"holder": "Elbow", "carried": []}, part={"joint": "Elbow"}, run=kept)
+        self.assertNotIn("Shoulder", compare(**on_elbow)[0])
+        joints["Shoulder"]["limits"] = [0, 180]
+        self.assertIn("Shoulder is not as it was", compare(**on_elbow)[0])
 
     def test_a_weight_that_moved_makes_a_run_old(self):
         app, still = self.app, [float(i % 5 == 0) for i in range(16)]
@@ -1747,9 +1757,10 @@ class Units(unittest.TestCase):
 
         self.assertEqual([told(joint) for joint in app.joints], ["", "", ""])
         far = "The center of what Wrist moves is 350 mm from where it was in the simulation: simulate Lift again."
-        self.assertEqual(told("Wrist", gripper=(450, 0, 0)), far)
         # the base has it on the wrist, further out: 6 kg whose center is at 83 mm, and then at 375 mm
-        self.assertEqual(told("Base", gripper=(450, 0, 0)), far.replace("Wrist", "Base").replace("350", "292"))
+        base = far.replace("Wrist", "Base").replace("350", "292")
+        self.assertEqual(told("Wrist", gripper=(450, 0, 0)), f"{far} {base}")
+        self.assertEqual(told("Base", gripper=(450, 0, 0)), f"{base} {far}")
         self.assertIn("The center of what Wrist moves is 20 mm", told("Wrist", gripper=(100, 20, 0)))  # along the axis
         self.assertIn("The center of what Base moves is 5 mm", told("Base", gripper=(106, 0, 0)))  # 6 percent
         self.assertEqual(told("Base", gripper=(100.5, 0, 0)), "")
