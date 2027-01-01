@@ -955,6 +955,23 @@ def a_joint_played_under_a_finding(page, api, load, folder, errors):
 FAULTS.append(a_joint_played_under_a_finding)
 
 
+def said_for_a_build(page, api, load, folder, errors):
+    """A file that Claude wrote is not what the next build was for."""
+    file = opened(page, api, load, folder, "said.py", window_text())
+    api("export", {"path": str(folder / "said.step"), "by": "claude"})
+    shown = api("state")["build"]["shown"]
+    file.write_text(window_text(high=7), "utf-8")
+    wait_until(page, f"app.viewer.model.id !== {json.dumps(shown)}", 240)
+    checked(page, api)
+    settled(page, api)
+    page.locator("#track .slot").all()[-1].hover()
+    told = page.locator("#tip").inner_text()
+    assert "Build" in told and "said.step" not in told, f"the build is said to be for: {told}"
+
+
+FAULTS.append(said_for_a_build)
+
+
 def stressed(page, api, load, folder):
     """A strength finding keeps its picture through a build, with the arrow of a section in the middle of the part."""
     loaded = folder / "loaded.py"

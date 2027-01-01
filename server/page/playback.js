@@ -28,7 +28,7 @@ function arrange() {
     ...activity.filter(a => a.kind === 'build' && a.ok === false).map(a => ({ time: a.time, kind: 'failed', text: a.text }))]
     .sort((a, b) => a.time - b.time);
   // What Claude said since the build before is what the build was for.
-  const said = activity.filter(a => a.by === 'claude' && a.kind !== 'build');
+  const said = activity.filter(a => a.by === 'claude' && a.kind !== 'build' && a.kind !== 'export');
   let k = 0;
   for (const item of items) for (; k < said.length && said[k].time <= item.time; k++) item.said = said[k].text;
   stale = true;
