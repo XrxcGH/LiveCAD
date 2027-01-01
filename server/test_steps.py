@@ -27,6 +27,7 @@ from cad_states import read_steps
 from history import History, mesh_names
 
 sys.path.append(LIBRARY)
+import gears  # noqa: E402
 import machining  # noqa: E402
 import stock  # noqa: E402
 
@@ -171,6 +172,22 @@ class Plates(Case):
         first, both = math.pi * 100 * 30, math.pi * (100 * 30 + 49 * 20)
         self.volumes(steps, first, first, both)
         self.standing(part, steps[2], PLACE * b.Pos(0, 0, (100 * 30 * 15 + 49 * 20 * 40) / (100 * 30 + 49 * 20)) * b.Box(1, 1, 1))
+
+    def test_gears(self):
+        """Each starts from the outline of its toothed end. Nothing is cut that the library did not cut."""
+        for name, make in (("spur", lambda: gears.spur(2, 20, 10)), ("ring", lambda: gears.ring(2, 40, 8)),
+                           ("bored", lambda: gears.spur(2, 20, 10, bore=10, keyway=(3, 1.4))),
+                           ("helical", lambda: gears.spur(2, 30, 12, helix=20))):
+            with self.subTest(name):
+                part, steps = self.save(make, process="gear")
+                self.assertTrue(steps, "no outline")
+                self.assertEqual(np.linalg.matrix_rank(matrix(steps[0]["matrix"])[:3, :3]), 2, "no outline")
+                blank, done = self.header(steps[0]["mesh"]), self.header(part["mesh"])
+                if name in ("spur", "ring"):  # one extrusion: the outline, then the gear
+                    self.assertEqual(len(steps), 1)
+                    self.assertAlmostEqual(blank["volume"], done["volume"], delta=done["volume"] * 1e-4)
+                if name == "helical":  # the outline is that of its straight end, and not its flanks pressed together
+                    self.assertNotEqual(steps[0]["mesh"], part["mesh"])
 
     def test_many_cuts(self):
         def made():

@@ -1743,8 +1743,7 @@ def rhythm(page, api, load, base, folder, errors):
     # Each has steps. One that only glides in, in its finished shape, does not count.
     unmade = set(SIX) - set(page.evaluate("[...made]"))
     assert not unmade, f"parts appear finished out of nowhere when saves come at once: {sorted(unmade)}"
-    # These two begin as an outline. The steps of a spur gear begin with its toothed blank.
-    assert {"shaft", "output"} <= set(page.evaluate("[...flat]")), "a part comes in without its outline"
+    assert set(SIX) <= set(page.evaluate("[...flat]")), "a part comes in without its outline"
 
     # The first hole of a plain plate grows from the blank: the plate never falls back to a flat outline.
     save(head + "show(plate)\n")

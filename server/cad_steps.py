@@ -187,8 +187,9 @@ def runs_along(face, direction):
     return True
 
 
-def prism(shape, deadline=math.inf, stop=lambda: False):
-    """(face, normal, point, depth) of the largest flat end of a straight prism, or None."""
+def prism(shape, deadline=math.inf, stop=lambda: False, straight=True):
+    """(face, normal, point, depth) of the largest flat end of a straight prism, or None. Without `straight`, of any
+    solid with two equal ends and that volume between them, as a helical sweep is."""
     if submap(shape, Kind.TopAbs_SOLID).Extent() != 1:
         return None
     volume, faces = properties(shape, BRepGProp.VolumeProperties_s)[0], []
@@ -207,9 +208,10 @@ def prism(shape, deadline=math.inf, stop=lambda: False):
             if abs(other - area) > 1e-6 * area:  # plain numbers first: there can be millions of pairs
                 continue
             depth = float((point - far) @ normal)
-            if (depth > 1e-6 and opposite @ normal < -1 + 1e-9 and abs(area * depth - volume) <= 1e-6 * volume
-                    and all(runs_along(side, normal) for side in every
-                            if not side.IsSame(face) and not side.IsSame(end))):
+            # the volume inside spline edges, as a gear has them, is found to about 1e-5
+            if (depth > 1e-6 and opposite @ normal < -1 + 1e-9 and abs(area * depth - volume) <= 1e-4 * volume
+                    and (not straight or all(runs_along(side, normal) for side in every
+                                             if not side.IsSame(face) and not side.IsSame(end)))):
                 return face, normal, point, depth
     return None
 
@@ -244,7 +246,10 @@ def steps_of(shape, process, deadline=math.inf, stop=lambda: False):
     states, first = states_of(shape), []
     oldest = states[0] if states else shape
     plain, at = split(oldest)
-    if found := prism(plain, deadline, stop):
+    found = prism(plain, deadline, stop)
+    # A helical gear is its end swept along a helix: its outline is that end, and no straight gear grows from it.
+    twisted = not found and process == "gear" and prism(plain, deadline, stop, straight=False)
+    if found := found or twisted:
         face, normal, point, depth = found
         at = np.eye(4) if at is None else np.array(at).reshape(4, 4).T
         forward = TopoDS.Face(face.Oriented(TopAbs_Orientation.TopAbs_FORWARD))
@@ -255,7 +260,9 @@ def steps_of(shape, process, deadline=math.inf, stop=lambda: False):
                 inner.append(wires.Value())
             wires.Next()
         blank = plain
-        if inner and process != "tube":  # a tube keeps its bore
+        if twisted:  # only to be pressed flat: the page does not grow it into another shape
+            blank = extruded(face, [outer, *inner], -depth * normal)
+        elif inner and process not in ("tube", "gear"):  # a tube keeps its bore, a ring gear was never a disk
             vector = -depth * normal
             blank = extruded(face, [outer], vector)
             first.append((blank, matrix_of(at)))
