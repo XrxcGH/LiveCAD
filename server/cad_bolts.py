@@ -450,11 +450,16 @@ def bolts(build, kept, seconds, materials={}):
         else:
             found["checked"] += 1
         judged.append((i, ref, made))
+    groups = []  # parts that the screws join, from one part to the next
+    for joined, _ in gripped.values():
+        for group in [group for group in groups if group & joined]:
+            joined = joined | group
+            groups.remove(group)
+        groups.append(joined)
     for i, ref, made in judged:
         for rule_, other, text in made:  # equal joints are one finding
             if rule_ == "loose":  # another screw may join that part to the same one: then this hole is a relief
-                if any(screw != ref and other in parts and parts & gripped[ref][1]
-                       for screw, (parts, _) in gripped.items()):
+                if any(other in group and group & gripped[ref][1] for group in groups):
                     continue
                 rule_ = "held"
             key = rule_, parts[i]["mesh"], other and build.part(other)["mesh"], text

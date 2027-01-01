@@ -383,6 +383,14 @@ class Behind(Case):
         found = self.screws(shapes)
         self.assertIn("Is it a relief hole?", str(found["findings"]), found)
 
+    def test_a_relief_hole_in_a_part_joined_through_a_third(self):
+        """The lid holds the flange and the housing, each with a screw of its own."""
+        shapes = {"lid": plate(0, 6, [(5.5, 0, 0), (5.5, 20, 20), (5.5, -20, -20)]),
+                  "flange": plate(-8, 0, [(4.2, 0, 0)]) - rod(12, -8, 0, 20, 20) - rod(12, -8, 0, -20, -20),
+                  "housing": plate(-20, -8, [(6, 0, 0), (4.2, 20, 20)]), "screw": cap(6, 18), "other": cap(6, 25, 20, 20)}
+        shapes["flange"] = of(shapes["flange"])
+        self.clean(shapes, 2)
+
     def test_a_level_hole_beside_the_nut_or_thread_in_the_same_part_is_checked(self):
         nut = HexNut("M5-0.8")
         high = nut.nut_thickness
