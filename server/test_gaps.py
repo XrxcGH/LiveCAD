@@ -154,24 +154,40 @@ class Written(unittest.TestCase):
         table = {
             "M5 - 6H x 12": 12, "M5x0.8-6H x 12": 12, "M5x0.8 - 6H x 12 DEEP": 12, "M5 x 0.8 x 12": 12,
             "M5 - 6H x 12 mm": 12, "M5 - 6H, 12 DP": 12, "M5 - 6H ↧ 12": 12, "M5 - 6H DEPTH: 12": 12,
-            "M5 - 6H, 12 MIN FULL THREAD": "unread", "M5 - 6H x 12 MIN FULL THREAD": 12, "4x M5 - 6H x 12, 4 PLACES": 12,
-            '1/4-20 UNC-2B x 0.75"': 0.75 * inch, "1/4-20 UNC-2B x .75 DP": "unread", "1/4-20 x 3/4": 0.75 * inch,
-            "1/4-20 UNC-2B, 0.75 in. deep": 0.75 * inch, "#10-32 UNF-2B x 0.5 inch": 0.5 * inch,
-            "1/4-20 UNC-2B x 2": "unread", "1/4-20 UNC-2B, 3/0 deep": "unread", "M6 - 6H, C'BORE 11 x 6 DEEP": "unread",
-            "M6x1 x 90° CSK": None, "M6x1 - 6H x 90 deg CSK": None, "M5x0.8 x 12 PLACES": None, "M5 - 6H x 4 HOLES": None,
-            "M5 - 6H x 2 SIDES": None, "M5 - 6H (x 4)": None, "M5 - 6H": None, "M5 - 6H THRU": None,
-            "M5 - 6H THRU x 4": None, "M6 THRU, C'BORE 11 x 6 DEEP": None, "M5 - 6H FULL THREAD": None,
+            "M5 - 6H x 12 MIN FULL THREAD": 12, "4x M5 - 6H x 12, 4 PLACES": 12, "M5 - 6H, 12 min deep": 12,
+            '1/4-20 UNC-2B x 0.75"': 0.75 * inch, "1/4-20 x 3/4": 0.75 * inch, "1/4-20 UNC-2B, 0.75 in. deep": 0.75 * inch,
+            "#10-32 UNF-2B x 0.5 inch": 0.5 * inch,
+            "M5 - 6H": None, "M5 - 6H THRU": None, "M5 - 6H FULL THREAD": None, "M3 - 6H, radial": None,
+            **dict.fromkeys([
+                "M5-6H, 4.2 drill x 16", "M5-6H, 1 x 45 chamfer", "M5-6H x 20 pitch", "M5-6H x 4 EQ SP",
+                "M5x0.8 x 12 THRU", "M5 - 6H, 12 MIN FULL THREAD", "1/4-20 UNC-2B x .75 DP", "1/4-20 UNC-2B x 2",
+                "1/4-20 UNC-2B, 3/0 deep", "M6 - 6H, C'BORE 11 x 6 DEEP", "M6 THRU, C'BORE 11 x 6 DEEP",
+                "M6x1 x 90° CSK", "M6x1 - 6H x 90 deg CSK", "M5x0.8 x 12 PLACES", "M5 - 6H x 4 HOLES", "M5 - 6H (x 4)",
+                "M5 - 6H THRU x 4",
+                "M5-6H, 4.2 drill 16 deep", "M5-6H x 12 max", "M5-6H x 12°", "M5-6H, 12 deep drill", "M5-6H x 12 LG",
+                "M5-6H x 12 deep x 45°", "M5-6H x 12-14 deep", "M5-6H x 12 / 15 deep", "M5-6H x 12 + 3",
+                "M5-6H, depth 12 tap drill", "M5-6H csk 10 x 90", "M5-6H 2 PL x 12", "M5-6H x 12 mm dia"], "unread"),
         }
         got = {}
         for callout in table:
             known = cad_gaps.read(callout)
             got[callout] = "unread" if known[6] else known[3] and round(known[3], 4)
         self.assertEqual(got, {callout: round(d, 4) if isinstance(d, (int, float)) else d for callout, d in table.items()})
-        self.assertIn("depth", [n for n, _ in thread("M6x1 x 90° CSK", 5, 9)])
+        self.assertEqual([n for n, _ in thread("M5x0.8 x 12 THRU", 4.2, 9, "through")], ["unread"])
+        drawing = {"threads": [{"diameter": 4.2, "text": "M5 - 6H, 2 PLACES", "depth": 10}]}
+        self.assertEqual(cad_drawing._extra(drawing, 4.2, "blind")[1], ["M5 - 6H, 10 deep, 2 PLACES"])
 
     def test_the_class_of_the_shaft_wins_over_numbers(self):
         entries = [{"diameter": 20, "text": "+0.021/0"}, {"diameter": 20, "text": "h7"}]
         self.assertEqual(entry_for(entries, 20, True), 1)
+
+    def test_commas_and_inches_in_a_tolerance(self):
+        self.assertEqual(fit(20, "±0,01", 20.01), [])
+        self.assertEqual([n for n, _ in fit(22, "+.0008/-.0000 in", 22.0105)], ["unread"])
+
+    def test_numbers_that_hold_win_over_a_class_that_does_not(self):
+        entries = [{"diameter": 20, "text": "H7"}, {"diameter": 20, "text": "+0.04/+0.02"}]
+        self.assertEqual(entry_for(entries, 20.03, False), 1)
 
     def test_a_class_of_a_hole_is_not_for_a_shaft(self):
         drawing = {"fits": [{"diameter": 20, "text": "H7"}]}

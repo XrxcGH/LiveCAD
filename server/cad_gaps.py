@@ -12,12 +12,13 @@ CALLOUT = re.compile(r"(?:\d+\s*[x×]\s+)?(M\d+(?:\.\d+)?|#\d+|\d+/\d+|\d+(?=-))
                      r"(?:\s*[x×-]\s*(\d+(?:\.\d+)?)(?![\d.hg]))?(?!\w)", re.I)
 NOT_A_TAP = re.compile(r"(?i)\b(insert|heli|coil|STI|heat|press|nut|clear|free|close|screw|bolt|rivet)")
 LENGTH = r"(\d+[ -]\d+/\d+|\d+/\d+|\d*\.?\d+)\s*(mm|inch(?:es)?\b|in\b\.?|\")?"
-DEPTH = re.compile(rf"{LENGTH}\s*(?:min(?:imum|\.)?\s*)?(?:deep|dp\b)|(?:depth|↧)\s*[:=]?\s*(?:min(?:imum|\.)?\s*)?{LENGTH}",
-                   re.I)
-# "M5x0.8 x 12" and "M5 - 6H x 12": not an angle, a count, or the first of two sizes
-TIMES = re.compile(rf"(?<!\()[x×]\s*{LENGTH}(?![\d./])(?!\s*(?:°|º|deg|pl(?:c|cs|aces?)?\b|holes?\b|sides?\b|ends?\b|off\b"
-                   r"|pos\b|ea\b|x\b|×|\)))", re.I)
-OTHER_HOLE = re.compile(r"(?i)bore|sink|csk|cham|spot|[⌴⌵Øø]")  # a depth after one of these is not the thread's
+# what stands between a thread and its depth: UNC-2B, - 6H, LH
+CLASS = re.compile(r"(?:\s*-?\s*(?:UNEF|UNC|UNF|UNS|UN)\b)?(?:\s*-?\s*(?:(?:\d[gh]){1,2}|\d[ab])(?![a-z]))?(?:\s*-?\s*LH\b)?", re.I)
+# The forms that are certain: "x 12", "12 deep", "depth 12", right behind the class, with nothing after but "deep",
+# "min", or a comma. Any other number may be a drill, a chamfer, or a count: it is not read, and that is told.
+MIN = r"(?:min(?:imum|\.)?(?![a-z])\s*)?"
+CERTAIN = re.compile(rf"[\s,;]*(?:[x×]\s*{LENGTH}|{LENGTH}\s*{MIN}(?:deep|dp)(?![a-z])|(?:depth|↧)\s*[:=]?\s*{MIN}{LENGTH})"
+                     rf"\s*{MIN}(?:(?:deep|dp|full(?:\s+thread)?)(?![a-z])\s*)?{MIN}\.?\s*(?=$|[,;])", re.I)
 ABOUT_DEPTH = re.compile(r"(?i)deep|depth|↧|\bdp\b|thru|through|full")
 HINT = "If other holes of this size are deeper, leave the depth out and give each one in a note."
 ORDER = ("thread", "fit", "number", "depth", "tolerance", "material", "sizes", "unread")
@@ -66,9 +67,11 @@ def entry_for(entries, d, shaft=None):
         case = ISO.match(str(entry.get("text")))
         if shaft is not None and case and case[0][0].islower() != shaft:
             continue
-        inside = holds(limits(entry.get("text"), given), d)
+        text = str(entry.get("text"))
+        inside = holds(limits(text, given), d) or holds(deviations(given, text), d)
         if inside or abs(given - d) < 0.05:
-            rank = not inside, shaft is not None and not case, abs(given - d)
+            unknown = case and limits(text, given) is None  # h7: not told apart from one that holds
+            rank = not (inside or unknown), shaft is not None and not case, abs(given - d)
             if best is None or rank < best[0]:
                 best = rank, i
     return best and best[1]
@@ -86,7 +89,9 @@ def number(entry, d):
 
 def deviations(given, text):
     """(smallest, largest) of "±0.05" or "+0.021/0" on this diameter, or None."""
-    text = text.replace("\u2212", "-")
+    if re.search(r'(?i)\d\s*(?:in\b|inch|")', text):  # a sheet in millimeters does not convert them
+        return None
+    text = re.sub(r"(?<=\d),(?=\d)", ".", text.replace("\u2212", "-"))
     if both := re.match(r"±\s*(\d*\.?\d+)", text):
         return given - float(both[1]), given + float(both[1])
     pair = re.match(r"([+-]\s*\d*\.?\d+)\s*[/ ]\s*([+-]?\s*\d*\.?\d+)", text)
@@ -100,10 +105,13 @@ def thread_text(entry):
     """The text of a thread entry, with its `depth` key when the text gives none."""
     text, depth = str(entry.get("text")), entry.get("depth")
     found = CALLOUT.match(text)
-    if type(depth) not in (int, float) or not depth > 0 or not found or ABOUT_DEPTH.search(text[found.end():]) \
-            or TIMES.search(text[found.end():]):
+    if type(depth) not in (int, float) or not depth > 0 or not found:
         return text
-    return f"{text}, {depth:g} deep"
+    end = CLASS.match(text, found.end()).end()
+    if ABOUT_DEPTH.search(text[end:]) or CERTAIN.match(text[end:]):
+        return text
+    rest = text[end:].strip(" ,;")
+    return f"{text[:end]}, {depth:g} deep" + (f", {rest}" if rest else "")
 
 
 def read(text):
@@ -119,14 +127,12 @@ def read(text):
         return None
     if pitch > 0.3 * diameter:  # "M4 x 10" is a screw
         return None
-    rest = text[found.end():]
+    rest = text[CLASS.match(text, found.end()).end():]
     thru = bool(re.search(r"(?i)thru|through", rest))
-    depth = DEPTH.search(rest)
-    match = depth or (None if thru else TIMES.search(rest))
+    match = CERTAIN.match(rest)
     value = None
-    other = OTHER_HOLE.search(rest)
-    if match and not (other and other.start() < match.start()):
-        value, unit = (depth[1] or depth[3], depth[2] or depth[4]) if depth else (match[1], match[2])
+    if match:
+        value, unit = next((match[i], match[i + 1]) for i in (1, 3, 5) if match[i])
         inch = unit and unit.lower() != "mm" or not unit and "/" in value
         # a bare small number beside an inch thread can be either: it is not guessed
         if not inch and not unit and not size.startswith("M") and float(value) < 3:
@@ -136,11 +142,11 @@ def read(text):
                 value = sum(float(Fraction(part)) for part in re.split(r"[ -]", value)) * (25.4 if inch else 1)
             except ZeroDivisionError:
                 value = None
-    full = re.search(r"(?i)full", rest)
-    unread = value is None and not thru and bool(
-        match or (not full and re.search(r"(?i)deep|depth|↧|\bdp\b", rest))
-        or (full and re.search(r"(?<![\w.])\d+(?:\.\d+)?(?![\w.])", rest)))
-    return size, diameter, pitch, value, thru, bool(ABOUT_DEPTH.search(rest) or TIMES.search(rest)), unread
+    words, full = re.search(r"(?i)deep|depth|↧|\bdp\b", rest), re.search(r"(?i)full", rest)
+    number = re.search(r"\d", rest)
+    unread = value is None and bool(match or re.search(r"(?i)[x×]\s*\.?\d", rest) or (words and (number or not (full or thru)))
+                                    or (full and number))
+    return size, diameter, pitch, value, thru, bool(match or unread or ABOUT_DEPTH.search(rest)), unread
 
 
 def said(notes, *words, also=None):
