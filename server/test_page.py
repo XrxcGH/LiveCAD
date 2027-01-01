@@ -360,7 +360,12 @@ def steady(page):
         tools.send(f"{domain}.enable")
     root = tools.send("DOM.getDocument")["root"]["nodeId"]
     texts = [tools.send("DOM.querySelector", {"nodeId": root, "selector": f"#w{weight}"}) for weight in (400, 600)]
-    page.evaluate(STEADY, [tools.send("CSS.getPlatformFontsForNode", text)["fonts"][0]["postScriptName"] for text in texts])
+    for _ in range(50):    # a text that is not drawn yet has no font
+        fonts = [tools.send("CSS.getPlatformFontsForNode", text)["fonts"] for text in texts]
+        if all(fonts):
+            break
+        page.wait_for_timeout(100)
+    page.evaluate(STEADY, [found[0]["postScriptName"] for found in fonts])
     tools.detach()
 
 
