@@ -607,6 +607,17 @@ class Tests(unittest.TestCase):
         self.assertIn("Bearing seats", [line["text"] for line in self.server.ok("/api/state")["activity"][-2:]])
         self.write("fresh.py", "from build123d import *\nresult = Compound(label='PMP-000 Water Pump', children=[Box(1, 1, 1)])\n")
         self.assertEqual(self.server.ok("/api/state?wait=60")["build"]["status"], "ok")
+        # How many made parts came in one save: copies, bought parts, blocks of a layout, and new names or places are none.
+        group = lambda top, *names: (f"from build123d import *\nresult = Compound(label='{top}', children=[" + ", ".join(
+            f"Pos({3 * i}) * Box(1, 1, 1)" for i in range(len(names))) + "])\n"
+            f"for part, name in zip(result.children, {names!r}):\n    part.label = name\n")
+        self.open("whole.py", "from build123d import *\nresult = Compound(label='PMP-000 Water Pump')\n")
+        plates = "PMP-101 Plate", "PMP-102 Cover", "PMP-102 Cover", "Screw", "PMP-200 Motor"
+        for names, count in (((*plates,), 2), ((*plates, "PMP-201 Shaft"), 1), (("PMP-101 Front Plate", *plates[1:], "PMP-201 Shaft"), 0)):
+            self.write("whole.py", group("PMP-000 Water Pump" if count else "PMP-000 Pump", *names))
+            build = self.server.ok("/api/state?wait=60")["build"]
+            self.assertEqual((build["status"], build["at_once"]), ("ok", count), build)
+        self.assertEqual(self.open("old.py", group("PMP-000 Water Pump", *plates))["build"]["at_once"], 0)  # an older design that is opened
 
         # a history entry that cannot be written: the build is good all the same
         state = self.open("full.py", "import os, sys\nfrom build123d import *\nresult = Box(1, 1, 1)\n"

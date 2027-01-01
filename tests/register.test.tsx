@@ -109,12 +109,15 @@ test('a build result names copies once and a single part as one', async ($, on) 
   expect(answer).toContain('1 part, ')
 })
 
-test('several made parts at once are told, and copies and bought parts are not', async ($, on) => {
-  const change = { volume: 1, added: ['a/TST-101 Plate', 'a/TST-102 Cover', 'a/TST-102 Cover~2', 'a/Screw'], removed: [], changed: [] }
-  await begin($, on, { state: { ...OK, build: { ...OK.build, change } } })
+test('several made parts at once are told once for each build', async ($, on) => {
+  const build = { ...OK.build, change: null, at_once: 2 } // as in the first build of a new project
+  await begin($, on, { state: { ...OK, build } })
   const told = async () => String((await $.tool.call({ tool: 'mcp__live-cad__inspect' } as any)).result)
   expect(await told()).toContain('2 different made parts appeared at once')
-  change.added = change.added.slice(1)
+  expect(await told()).not.toContain('appeared at once')
+  build.shown++
+  expect(await told()).toContain('appeared at once')
+  Object.assign(build, { shown: build.shown + 1, at_once: 1 })
   expect(await told()).not.toContain('appeared at once')
 })
 

@@ -21,6 +21,7 @@ export type CadState = {
     shown: number | null
     summary: { parts: number; volume: number; area: number; bbox: [Point, Point]; warnings: string[] } | null
     change: { volume: number; added: string[]; removed: string[]; changed: string[] } | null
+    at_once: number
   }
   view: {
     hidden: string[]

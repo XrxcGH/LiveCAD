@@ -50,7 +50,8 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
     "shown": 6,                    // last good build, the one to draw; null before the first
     "previous": 5,                 // the good build before it, for compare; or null
     "summary": { "parts": 2, "volume": 21000.0, "area": 9000.0, "bbox": [[x,y,z],[x,y,z]], "warnings": ["post is not a valid solid"] },
-    "change": { "volume": -120.0, "added": [], "removed": [], "changed": ["bracket/post"] }   // against previous; or null
+    "change": { "volume": -120.0, "added": [], "removed": [], "changed": ["bracket/post"] },  // against previous; or null
+    "at_once": 0                   // made parts with a number that the build before did not have; 0 for the first build of a file that had parts
   },
   "view": {
     "camera": { "position": [x,y,z], "target": [x,y,z], "up": [x,y,z], "height": 120, "projection": "orthographic" },  // or null
