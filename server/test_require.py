@@ -381,18 +381,22 @@ from require import require
 @kept
 def bar():
     return require(Box(100, 10, 10), "Length", size=(100, None, None))
+
+@kept
+def cut():
+    return require(Box(10, 10, 10), "Width", size=(100, None, None)) - Box(1, 1, 20)
 """
         main = """from build123d import *
-from arm import bar
+from arm import bar, cut
 from require import require
 block = require(require(require(Box(9, 9, 9), "Clear", gap=5), "Mass", mass=1), "Still there", value=1, least=0) - Box(1, 1, 20)
 post = require(require(Pos(50) * Box(1, 1, 1), "Post mass", mass=1), "still  THERE", value=1, least=0)
-result = Compound(label="M", children=[block, post, Pos(0, 50) * (bar() - Box(1, 1, 20))])
+result = Compound(label="M", children=[block, post, Pos(0, 50) * (bar() - Box(1, 1, 20)), Pos(0, 80) * cut()])
 """
         for _ in range(2):  # the second time `bar` is not called again
             found = self.script(arm=arm, main=main)["requirements"]
             self.assertEqual({one["name"]: (one["ok"], one["ref"], one["refs"]) for one in found}, {
-                "still THERE": (True, "M/part~2", ["M/part~2"]), **{name: (None, "", []) for name in ("Length", "Clear", "Mass")}})
+                "still THERE": (True, "M/part~2", ["M/part~2"]), **{name: (None, "", []) for name in ("Length", "Width", "Clear", "Mass")}})
             self.assertIn("call require last", found[-1]["text"])
         self.assertNotIn("requirements", self.script(arm=arm, main="from build123d import *\nfrom arm import bar\nresult = Box(1, 1, 1)\n"))
 
