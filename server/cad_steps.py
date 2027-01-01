@@ -305,24 +305,21 @@ def make(data, parts, meshes, seconds, told=None, stop=lambda: False):
         for name, (_, plain, process) in wanted.items() if told else sorted(wanted.items(), key=lambda w: -w[1][0]):
             if stop():
                 break
-            tube, cut = process == "tube", False
+            tube = process == "tube"
             try:
-                if read_steps(folder, name, tube) is not None:
-                    continue
-                if time.monotonic() > deadline:
-                    raise TimeoutError
-                if steps := new_steps(data, plain, name, process, deadline, stop):
-                    write(folder / f"{name}.steps", json.dumps({"tube": tube, "steps": steps}).encode())
-                    made += 1
+                if read_steps(folder, name, tube) is None:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError
+                    if steps := new_steps(data, plain, name, process, deadline, stop):
+                        write(folder / f"{name}.steps", json.dumps({"tube": tube, "steps": steps}).encode())
+                        made += 1
             except TimeoutError:
-                if cut := stop():  # not done with: a later build asks again
-                    break
                 left += 1
+                continue  # not done with: a later build asks again
             except Exception:  # ends the steps of this part only
                 pass
-            finally:
-                if told and not cut:
-                    told(name)
+            if told:
+                told(name)
     finally:  # nothing reads the headers of step meshes again, and the memory of the worker is measured next
         for name in set(HEADERS) - held:
             del HEADERS[name]
