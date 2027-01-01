@@ -28,12 +28,12 @@ class Worker:
     """One `uv run --script`: a warm process that takes one job at a time."""
 
     ever_ready = False  # until then a build waits for `setup`: the CAD kernel may be downloading
+    halt = False  # a stop was asked for, maybe before the thread of the job had written it
 
     def __init__(self, data, script="worker.py"):
         self.script = script
         self.pid = None
         self.killed = False
-        self.halt = False  # a stop was asked for, maybe before the thread of the job had written it
         self.used = False  # has it had a job
         self.most = 0  # memory seen at this job
         self.started = threading.Event()  # set when ready, or when it died before that
