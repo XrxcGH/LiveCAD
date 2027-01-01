@@ -245,25 +245,30 @@ class Looks:
             self.catalog["density"][look["material"]] if "material" in look else part["density"])
 
     def weigh(self):
-        total, moment, missing = 0.0, [0.0, 0.0, 0.0], []
+        total, moment, missing, surfaces = 0.0, [0.0, 0.0, 0.0], [], []
         limits = [{**limit, "mass": 0.0, "missing": 0} for limit in self.limits]
         for ref, part in self.parts.items():
-            volume, density = self.mesh(part["mesh"])["volume"], self.density(ref, part)
+            header, density, counts = self.mesh(part["mesh"]), self.density(ref, part), part.get("limits", ())
+            volume = header["volume"]
             if volume <= 0 or not density:
                 if volume > 0:
                     missing.append(ref)
-                for i in part.get("limits", ()):  # also an open surface: no material gives it a mass
+                elif not header["area"]:  # a drawn line weighs nothing
+                    continue
+                elif counts:  # no material gives an open surface a mass
+                    surfaces.append(ref)
+                for i in counts:
                     limits[i]["missing"] += 1
                 continue
             grams = volume * density / 1000
-            for i in part.get("limits", ()):
+            for i in counts:
                 limits[i]["mass"] += grams
             total += grams
             moment = [m + grams * c for m, c in zip(moment, part["center"])]
         for limit in limits:
             limit["mass"] = round(limit["mass"], 6)  # as max is, so that a mass right at its limit is not over it
         self.weighed = {"total": total, "center": [m / total for m in moment] if total else None, "missing": missing,
-                        "limits": limits}
+                        "surfaces": surfaces, "limits": limits}
 
     def materials(self):
         if self.catalog is None:
@@ -316,6 +321,7 @@ class Looks:
             self.weigh()
             if self.checks and "material" in values and any(self.parts.get(ref, {}).get("study") for ref in refs):
                 self.checks["build"] = None  # check again: strength is for the material of the script
+                self.resting = False
             # A change right after one by the same person on the same parts is one line with it, and no line when
             # it puts back what was there: a dialog that is canceled does that, part by part.
             changed, log = dict.fromkeys(values), self.data / "activity.jsonl"

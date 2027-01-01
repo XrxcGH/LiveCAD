@@ -319,11 +319,26 @@ def fixed(page, api, load, picture, folder, errors):
     # A mass limit that is over shows in the panel as soon as a density is set in the window.
     machine.write_text(sound.replace("plate = Pos", "pins[1].max_mass = 0.0005\nplate = Pos"), "utf-8")
     page.locator(".check-row.entry", has_text="Not known to be kept: 1 part has no mass.").wait_for(timeout=240_000)
-    page.locator(".checks-head.passed").wait_for(timeout=240_000)
+    page.locator(".checks-head b", has_text="Passed, 1 limit not checked").wait_for(timeout=240_000)
+    assert page.locator(".checks-head.passed").count() == 0, "a limit that nobody can check passes"
     api("look", {"refs": ["machine/Gearbox/pin~2"], "density": 1})
     page.locator(".check-row.entry.bad", has_text="1.00 of 0.50 g").click()
     assert settle()["view"]["ghost"] == ["machine/Gearbox/pin"], "the finding does not light its parts"
     assert page.locator(".checks-head.passed").count() == 0, "a limit that is over passes"
+    red = settle()["view"]["highlight"]["machine/Gearbox/pin~2"]
+    api("look", {"refs": ["machine/Gearbox/pin~2"], "density": 0.500004})
+    page.locator(".check-row.entry.bad", has_text="0.500004 of 0.500000 g").wait_for()
+    assert page.get_by_text("Over its limit by 0.000004 g.").count(), "the excess reads as nothing"
+    api("look", {"refs": ["machine/Gearbox/pin~2"], "density": 0.4})
+    page.locator(".checks-head.passed").wait_for()
+    assert settle()["view"]["highlight"]["machine/Gearbox/pin~2"] != red, "a limit that is kept now stays red"
+    # Someone shows the other parts again: a later build that colors the lit one anew leaves that alone.
+    api("view", {"ghost": [], "by": "claude"})
+    settle()
+    machine.write_text(sound.replace("plate = Pos", "pins[1].max_mass = 0.0003\nplate = Pos"), "utf-8")
+    page.locator(".check-row.entry.bad", has_text="0.40 of 0.30 g").wait_for(timeout=240_000)
+    view = settle()["view"]
+    assert (view["highlight"], view["ghost"]) == ({"machine/Gearbox/pin~2": red}, []), view
     api("look", {"refs": ["machine/Gearbox/pin~2"], "density": None})
     page.locator("#dockClose").click()
 

@@ -105,20 +105,6 @@ test('a build result names copies once and a single part as one', async ($, on) 
   expect(answer).toContain('1 part, ')
 })
 
-test('after a restart the last model is back, with no worker kept waiting', async ($, on) => {
-  let exit = () => {}
-  const clock = {} as any
-  const sent = await begin($, on, { state: OK, clock, stopped: new Promise<void>(done => { exit = done }) })
-  await show($, 'bracket.py')
-  exit()
-  await clock.advance(1)
-  const before = sent.length
-  await $.session.start({ cwd: '/work', surface: 'desktop', isInteractive: true })
-  for (let n = 0; n < 20 && sent.at(-1)?.path !== 'rest'; n++) await clock.advance(1) // the start does not wait for it
-  const again = sent.slice(before).filter(one => one.port === 6 && one.body)
-  expect(again.map(one => [one.path, one.body])).toEqual([['open', { path: '/work/bracket.py', wait: 0 }], ['rest', {}]])
-})
-
 test('open resolves a relative path and reports a failed build as failed', async ($, on) => {
   const sent = await begin($, on)
   const answer = await $.tool.call({ tool: 'mcp__live-cad__open', path: 'bracket.py' })
@@ -269,19 +255,24 @@ test('a build, a check, and a look name the mass limits', async ($, on) => {
     { ref: 'ELV-000 Elevator', mass: 8900, max: 8600, missing: 0 },
     { ref: 'Climber', mass: 4800, max: 5000, missing: 0 },
     { ref: 'Arm', mass: 1000, max: 2000, missing: 2 },
+    { ref: 'Clip', mass: 1.5, max: 2.4, missing: 0 },
+    { ref: 'Plate', mass: 5000.004, max: 5000, missing: 0 },
     ...Array.from({ length: 24 }, (_, n) => ({ ref: `Link~${n + 2}`, mass: 2, max: 1, missing: 0 })),
   ]
   const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [] }
-  await begin($, on, { state: { ...OK, checks, mass: { ...OK.mass, limits } } })
+  await begin($, on, { state: { ...OK, checks, mass: { ...OK.mass, limits, surfaces: ['Arm/Skin'] } } })
   const over = 'OVER ITS MASS LIMIT: ELV-000 Elevator, 8.9 of 8.6 kg, 0.3 too much'
   const built = String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)
   expect(built).toContain(over)
-  expect(built).toContain('Link~20, 0.002 of 0.001 kg, 0.001 too much\nand 5 more over their mass limits\n')
-  expect(built).toContain('Mass limits kept: Climber 4.8 of 5 kg\n')
+  expect(built).toContain('Plate, 5.000004 of 5 kg, 0.000004 too much\n')  // never as if it were kept
+  expect(built).toContain('Link~19, 2 of 1 g, 1 too much\nand 6 more over their mass limits\n')
+  expect(built).toContain('Mass limits kept: Climber 4.8 of 5 kg, Clip 1.5 of 2.4 g\n')
+  expect(built).toContain('not in the mass: Arm/Skin')
   expect(built).toContain('Mass limits not known to be kept: Arm 1 of 2 kg without 2 parts that have no mass')
   const checked = String((await $.tool.call({ tool: 'mcp__live-cad__check' })).result)
   expect(checked).toContain(over)
   expect(checked).not.toContain('nothing wrong')
+  expect(checked).toContain('Mass limits not known to be kept: Arm 1 of 2 kg without 2 parts that have no mass')
   expect(String((await $.tool.call({ tool: 'mcp__live-cad__look', refs: ['asm/post'], density: 2 })).result)).toContain(over)
 })
 

@@ -1381,8 +1381,30 @@ class Units(unittest.TestCase):
         app = self.app
         app.checks = {"overlaps": [], "loose": [], "motion": [], "making": [], "strength": []}
         self.assertEqual(app.troubles(), 0)  # nothing weighed yet
-        app.weighed = {"limits": [{"mass": 5, "max": 4}, {"mass": 4, "max": 4}]}
+        app.weighed = {"limits": [{"mass": 5, "max": 4, "missing": 1}, {"mass": 4, "max": 4, "missing": 0}]}
         self.assertEqual(app.troubles(), 1)
+        app.build["shown"] = 1
+        checks = {**app.checks, "build": 1, "running": False, "seconds": 1, "error": None}
+        app.checks = checks
+        self.assertEqual([app.checked()[k] for k in ("limits", "over", "open")], [2, 1, 0])
+        app.checks, app.weighed = None, {"limits": [{"mass": 5, "max": 5, "missing": 1}]}
+        with mock.patch.object(app, "fit_and_making"), mock.patch.object(app, "studies"):
+            self.show(1)
+            self.until(self.checked(1))
+        self.assertEqual(app.activity[-1]["text"], "Passed, 1 limit not checked")
+
+    def test_a_material_is_checked_again_after_a_rest(self):
+        app = self.app
+        app.catalog = {"aliases": {"steel": "steel"}, "density": {"steel": 8}}
+        app.parts = {"a": {"label": "A", "mesh": "a", "center": [0, 0, 0], "study": {"fixed": ["bottom"]}}}
+        mesh = {"volume": 1000, "area": 600, "bbox": [[0] * 3, [1] * 3], "faces": []}
+        with mock.patch.object(app, "mesh", return_value=mesh), mock.patch.object(app, "studies"):
+            self.show(1)
+            self.until(self.checked(1))
+            app.rest()  # the work goes on in another model, and this window stays open
+            first = app.checks
+            app.set_look(["a"], {"material": "steel"})
+            self.until(lambda: app.checks is not first and self.checked(1)())
 
     def test_limits_of_units_shortened_refs_and_surfaces(self):
         app, plain = self.app, {"material": None, "density": 1, "mesh": "a", "matrix": None, "center": [0] * 3}
@@ -1390,14 +1412,15 @@ class Units(unittest.TestCase):
         app.parts = {"M/Unit/Ring": {**plain, "label": "Ring", "process": "bought", "unit": "M/Unit", "limits": [0, 1, 2]},
                      "M/Unit/Ball": {**plain, "label": "Ball", "process": "bought", "unit": "M/Unit", "limits": [0, 1]},
                      "M/Skin": {**plain, "label": "Skin", "mesh": "open", "limits": [0]},
+                     "M/Line": {**plain, "label": "Line", "mesh": "line", "limits": [0]},
                      "Deep/Rod": {**plain, "label": "Rod", "limits": [3]}}
-        with mock.patch.object(app, "mesh", side_effect=lambda name: {"volume": 1000 * (name == "a"), "bbox": [[0] * 3, [1] * 3]}):
+        with mock.patch.object(app, "mesh", side_effect=lambda name: {"volume": 1000 * (name == "a"), "area": name != "line", "bbox": [[0] * 3, [1] * 3]}):
             app.weigh()
             rows = app.parts_list()[3]
         self.assertEqual([(one["mass"], one["missing"]) for one in app.weighed["limits"]], [(2, 1), (2, 0), (1, 0), (1, 0)])
-        self.assertEqual(app.weighed["missing"], [])
+        self.assertEqual((app.weighed["missing"], app.weighed["surfaces"]), ([], ["M/Skin"]))
         self.assertEqual([(r["name"], r["level"], r["parts"], r["mass"], r.get("max"), r.get("over"), r.get("unknown")) for r in rows], [
-            ("M", 0, 3, 2, 9, False, 1), ("Unit", 1, 2, 2, 1, True, 0), ("Ring", 2, 1, 1, 1, False, 0),
+            ("M", 0, 4, 2, 9, False, 1), ("Unit", 1, 2, 2, 1, True, 0), ("Ring", 2, 1, 1, 1, False, 0),
             ("Deep", 0, 1, 1, None, None, None), ("Rod", 2, 1, 1, 5, False, 0)])
 
     def test_checker_outlives_anything_and_rests(self):
@@ -1545,7 +1568,7 @@ class Units(unittest.TestCase):
         app, path = self.app, str(self.folder / "a.py")
         self.show(1, path)
         with app.cond:
-            app.parts, app.weighed = {"a": {}}, {"total": 1, "missing": []}
+            app.parts, app.weighed = {"a": {}}, {"total": 1, "missing": [], "limits": []}
             entry = {"id": 1, "time": 0, "seconds": 0, "summary": {"parts": 1}, "change": None, "mass": None}
             app.history[1] = {**entry, "path": path.upper() if os.name == "nt" else path}
             (self.folder / "supplies.json").write_text('[{"name": "Glue", "needed": 1, "vendor": "A"}]', "utf-8")

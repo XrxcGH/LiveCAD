@@ -22,7 +22,7 @@ Each model file has its own window and its own history. So give every new design
    The person sees a new, empty window with that name. What you `say` in `view` shows in it, so say each thing you look up as you start it.
 2. **Ask everything at once**, within the first minutes, so that the person can leave and nothing waits for them later. See Ask first.
 3. **Look up the rest** at the same time as you ask. See Requirements.
-4. **Lay it out.** Put each sub-assembly in as a simple block of the right size in the right place, and check reach, clearance, and mass while a change is still cheap. Give each sub-assembly its share of the total that the requirements allow, less a reserve of 10 percent, as `assembly.max_mass` in kg: every build then says which one is over. Weigh the fasteners too.
+4. **Lay it out.** Put each sub-assembly in as a simple block of the right size in the right place, and check reach, clearance, and mass while a change is still cheap. Give each sub-assembly its share of the total that the requirements allow, less a reserve of 10 percent, as `assembly.max_mass` in kg, set last, as a cut drops it: every build then says which one is over. Weigh the fasteners too.
 5. **Write the interfaces down** in one module, `layout.py`, before you draw a part: for every place where two sub-assemblies or two parts of different files meet, the plane, the origin, the bolt pattern, the bore, and the gap, each as a named constant or a `Plane`. Both sides import it, so they cannot disagree.
 6. **Build one sub-assembly at a time**, each in its own file that the main script imports. The person watches every part arrive. With the interfaces fixed, agents can build large ones side by side, one file each: give each agent its rows of `layout.py` and `requirements.md`.
 
@@ -168,7 +168,7 @@ goal("Shoulder", 90, at=0.2); goal("Shoulder", 0, at=2)
 
 - Take torque and speed from the data sheet of the part, never from memory. Friction and efficiency are rarely known: ask, or try the best and the worst case and say so.
 - A motor that needs over half of its stall torque for longer than a moment gets hot. Change the ratio or the motor, and simulate again.
-- Use the largest `force` and `moment` through a joint as the loads of the `strength` study of the parts around it. They already include the speed at which things start and stop. The moment is about the joint's point, and the sideways push of gear teeth or a belt is not in them: add it yourself, torque divided by the pitch radius, times 1.06 for teeth of 20°.
+- Use the largest `force` and `moment` through a joint as loads in `strength` studies. They act on the part that the joint moves, in its axes as built. The part that holds the joint gets the opposite, turned by the joint's value at that time; on a slide, the point has also moved along by that value. Print the value in `control` to know it. They already include the speed at which things start and stop. The moment is about the joint's point, and the sideways push of gear teeth or a belt is not in them: add it yourself, torque divided by the pitch radius, times 1.06 for teeth of 20°.
 - Loose things (`free`), a `floor`, and `touching()` cost time: use them only for what you ask. One of these runs takes the most time the first time.
 - The person sees each run play. `film` with `motion: "simulation"` ends the video with it.
 
