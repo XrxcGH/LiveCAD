@@ -437,6 +437,7 @@ export async function makeFilm(history, options, { progress, signal } = {}) {
       picture.close();
       // An encoder that fails takes nothing off its queue: look again each second, so that its error is told.
       while (!failed && encoder.encodeQueueSize > 8) {
+        if (signal?.aborted) throw new DOMException('Canceled', 'AbortError');
         await new Promise(done => { encoder.addEventListener('dequeue', done, { once: true }); setTimeout(done, 1000); });
       }
       if (i % 15 === 0) await progress?.((i + 1) / frames);
@@ -446,6 +447,8 @@ export async function makeFilm(history, options, { progress, signal } = {}) {
     if (failed) throw failed;
     muxer.finalize();
     return { blob: new Blob([muxer.target.buffer], { type: 'video/mp4' }), seconds: frames / fps, frames, leftOut: timeline.leftOut };
+  } catch (error) {
+    throw failed ?? error;  // what a failed encoder says next is only that it is closed
   } finally {
     if (encoder.state !== 'closed') encoder.close();
     replay.forget();

@@ -799,6 +799,31 @@ def window_faults(page, api, load, folder, errors):
         fault(page, api, load, folder, errors)
     page.set_viewport_size({"width": 850, "height": 1290})
 
+# A film made with an encoder that fails after its first picture, as one does while the next build loads, or that takes
+# pictures and never finishes one. What the film then says.
+ENCODER = """async how => {
+  const [{ makeFilm }, { loadHistory }] = await Promise.all(['/static/film.js', '/static/playback.js'].map(m => import(m)));
+  const real = window.VideoEncoder, stop = new AbortController();
+  window.VideoEncoder = class extends EventTarget {
+    static isConfigSupported = async () => ({ supported: true });
+    constructor({ error }) { super(); this.fail = error; this.state = 'configured'; this.encodeQueueSize = 0; }
+    configure() {}
+    encode() {
+      if (how === 'stalls') return void (this.encodeQueueSize = 100);
+      if (this.state === 'closed') throw new DOMException("Cannot call 'encode' on a closed codec.", 'InvalidStateError');
+      this.state = 'closed';
+      this.fail(new Error('the reason'));
+      throw new DOMException("Cannot call 'encode' on a closed codec.", 'InvalidStateError');
+    }
+    flush() { return new Promise(() => {}); }
+    close() { this.state = 'closed'; }
+  };
+  setTimeout(() => stop.abort(), 5000);
+  try {
+    const film = makeFilm(await loadHistory(), { size: [320, 240], fps: 5, seconds: 2 }, { signal: stop.signal }).then(() => 'a film', e => e.message);
+    return await Promise.race([film, new Promise(done => setTimeout(done, 60000, 'still waiting'))]);
+  } finally { window.VideoEncoder = real; }
+}"""
 
 FAULTS = []
 
@@ -970,6 +995,17 @@ def said_for_a_build(page, api, load, folder, errors):
 
 
 FAULTS.append(said_for_a_build)
+
+
+def film_of_an_encoder_that_fails_or_stalls(page, api, load, folder, errors):
+    """A film whose encoder fails while a build loads gives its reason, and one whose encoder stalls can be canceled."""
+    opened(page, api, load, folder, "filmed.py", window_text())
+    for how, want in (("fails", "the reason"), ("stalls", "Canceled")):
+        got = page.evaluate(ENCODER, how)
+        assert got == want, f"an encoder that {how} gives: {got}"
+
+
+FAULTS.append(film_of_an_encoder_that_fails_or_stalls)
 
 
 def stressed(page, api, load, folder):
