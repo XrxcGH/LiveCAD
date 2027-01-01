@@ -728,6 +728,9 @@ plate = Pos'''), "utf-8")
     for key in ("Home", "ArrowUp"):
         page.get_by_role("listbox", name="Findings").press(key)
         assert "Touches nothing else." in page.locator(".check-row.active").inner_text(timeout=10_000), key
+    # A heading and the number beside it stand on one line, though their sizes differ.
+    uneven = [f for f in page.evaluate((HERE / "test_spacing.js").read_text("utf-8")) if f.startswith("baselines differ #check-")]
+    assert not uneven, uneven
     page.locator("#dockClose").click()
 
 
