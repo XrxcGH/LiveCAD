@@ -354,7 +354,8 @@ class Binder:
         with tempfile.TemporaryDirectory(dir=self.data, ignore_cleanup_errors=True) as folder:
             facts["pictures"] = self.pictured(folder, label)
             with self.cond:
-                need(self.current_build(facts["build"]), "the model changed while the report was made, make it again")
+                need(self.current_build(facts["build"]) and self.build["status"] == "ok",  # a save that fails leaves the build
+                     "the model changed while the report was made, make it again")
             facts["cover"] = facts["pictures"][0]["file"] if facts["pictures"] else None
             undrawn = []
             if body.get("drawings", True):

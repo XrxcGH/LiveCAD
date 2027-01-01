@@ -1465,6 +1465,28 @@ class Units(unittest.TestCase):
     def checked(self, number_):
         return lambda: self.app.checks and self.app.checks["build"] == number_ and not self.app.checks["running"]
 
+    def reported(self, pictured):
+        """The answer of a report of a model with one part, with stand-ins for its pictures and its pages."""
+        from unittest import mock
+        app = self.app
+        self.show()
+        app.parts, app.weighed = {"M/a": {"ref": "M/a"}}, {"total": 1, "missing": [], "surfaces": []}
+        stand_ins = {"materials": lambda: None, "parts_list": lambda: ([], [], [], []), "supplies": lambda: {},
+                     "pictured": pictured, "printed": lambda *a: {"pages": 1}}
+        with mock.patch.multiple(app, **stand_ins), mock.patch("binder.listed", lambda *a: []):
+            return app.report(str(self.folder / "r.pdf"), {"drawings": False}, "claude")
+
+    def test_a_save_that_fails_while_the_report_is_drawn(self):
+        from checks import Bad
+
+        def pictured(folder, name):
+            with self.app.cond:
+                self.app.build["status"] = "error"
+            return []
+
+        with self.assertRaisesRegex(Bad, "changed while the report was made"):
+            self.reported(pictured)
+
     def test_troubles_counts_mass_limits_that_are_over(self):
         app = self.app
         app.checks = {"overlaps": [], "loose": [], "motion": [], "making": [], "strength": [], "unclosed": ["M/Skin~2"],
