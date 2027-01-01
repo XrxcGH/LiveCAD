@@ -151,7 +151,7 @@ class Queries:
                     os.replace(source, path)
             if by and (counted := [one for one in answer.get("gaps", []) if one["rule"] != "unread"]):
                 with self.cond:
-                    self.say("check", f"{len(counted)} thing{'s' if len(counted) > 1 else ''} to settle on the drawings", by,
+                    self.say("export", f"{len(counted)} thing{'s' if len(counted) > 1 else ''} to settle on the drawings", by,
                              ok=not any(one["rule"] in ("thread", "fit", "number") for one in counted),
                              detail="\n".join(f"{', '.join(one['parts'])}: {one['text']}" for one in counted))
                     self.touch()

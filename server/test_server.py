@@ -1061,7 +1061,7 @@ result = Box(1, 1, 1)
         self.assertEqual((status, data[:5]), (200, b"%PDF-"), data)
         self.assertGreater(int(self.server.headers["X-Gaps"]), 0)
         self.assertNotIn("gaps", export(self.folder / "again.step")[1])
-        lines = [one for one in self.server.request("/api/state")[1]["activity"] if one["kind"] == "check" and "to settle" in one["text"]]
+        lines = [one for one in self.server.request("/api/state")[1]["activity"] if one["kind"] == "export" and "to settle" in one["text"]]
         self.assertEqual([one["by"] for one in lines], ["claude", "person"])
 
         # a material set in the window colors the file too
