@@ -1778,8 +1778,6 @@ def shading(page, api, load, folder):
     load("light")
     page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
     wait_until(page, "window.app?.viewer.model")
-    # Without the edge lines, which a moving frame smooths in another way than a resting one.
-    page.evaluate("app.update({ mode: 'plain' })")
 
     def settled():
         seen = -1
@@ -1793,6 +1791,7 @@ def shading(page, api, load, folder):
     load("light")
     page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
     wait_until(page, "window.app?.viewer.model")
+    page.evaluate("import('/static/camera.js').then(m => app.setCamera(m.frame(m.look(app.viewer.cam, ...m.VIEWS.iso), app.viewer.boxOf([]), 0.7)))")
     page.evaluate(SHADES)
     page.evaluate("app.viewer.request()")
     rest = settled()[-1]
@@ -1808,8 +1807,9 @@ def shading(page, api, load, folder):
         seen = settled()
         off = max(abs(shade - rest) for shade in seen)
         print(f"{name}: {len(seen)} frames, at most {off:.2f} of 255 from the resting {rest:.2f}", flush=True)
-        assert off < 0.25, f"the shading goes off and on during {name}: {[round(s, 2) for s in seen]}"
-    page.evaluate("app.update({ mode: 'shaded' })")
+        # Software rendering gives the same numbers from run to run: 0.07 at most, and 0.19 when the edge lines of a
+        # moving frame are stronger than at rest.
+        assert off < 0.12, f"the shading goes off and on during {name}: {[round(s, 2) for s in seen]}"
     filmed_shading(page, api, folder)
 
 
