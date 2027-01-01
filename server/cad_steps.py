@@ -21,7 +21,8 @@ from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS, TopoDS_Iterator
 from OCP.gp import gp_Pnt, gp_Vec
 
-from cad_mesh import HEADERS, ShapeMap, bounds, keys, mesh_of, properties, read_header, split, submap, write, xyz
+from cad_mesh import (HEADERS, ShapeMap, bounds, keys, mesh_of, properties, read_header, split, submap, weighted_center,
+                      write, xyz)
 from cad_states import read_steps
 
 MOST = 5       # earlier states of a part
@@ -262,10 +263,24 @@ def fits(shape, header):
     faces = list(keys(submap(shape, Kind.TopAbs_FACE)))
     if len(faces) != len(header["faces"]):
         return False
-    volume = sum(properties(s, BRepGProp.VolumeProperties_s)[0] for s in keys(submap(shape, Kind.TopAbs_SOLID)))
+    solids = [properties(s, BRepGProp.VolumeProperties_s) for s in keys(submap(shape, Kind.TopAbs_SOLID))]
+    volume = sum(v for v, _ in solids)
     area = sum(properties(f, BRepGProp.SurfaceProperties_s)[0] for f in faces)
-    return (math.isclose(volume, header["volume"], rel_tol=1e-6) and math.isclose(area, header["area"], rel_tol=1e-6)
-            and np.allclose(bounds(shape), header["bbox"], rtol=0, atol=1e-4))
+    if not (math.isclose(volume, header["volume"], rel_tol=1e-6) and math.isclose(area, header["area"], rel_tol=1e-6)
+            and np.allclose(bounds(shape), header["bbox"], rtol=0, atol=1e-4)):
+        return False
+    # A hole that only moved keeps all of that, but not where the material and the faces are.
+    center = weighted_center([{"volume": v, "center": c} for v, c in solids], "volume")
+    return (np.allclose(center, header["center"], rtol=0, atol=1e-4) and
+            np.allclose(ordered([properties(f, BRepGProp.SurfaceProperties_s)[1] for f in faces]),
+                        ordered([f["center"] for f in header["faces"]]), rtol=0, atol=1e-4))
+
+
+def ordered(points):
+    """The same points in the same order, however the faces were numbered."""
+    # shortcut: two points closer than 0.01 can sort either way, which only means no steps
+    points = np.array(points)
+    return points[np.lexsort(np.round(points + 1.2345e-3, 2).T)]
 
 
 def make(data, parts, meshes, seconds, told=None, stop=lambda: False):

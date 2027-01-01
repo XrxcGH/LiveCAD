@@ -314,6 +314,13 @@ class Builds(Case):
         self.assertNotIn(b"steps", before)
         self.assertEqual(self.steps(before), {"made": 0, "left": 0})  # everything is there
 
+    def test_a_hole_that_only_moved_gets_no_steps_of_the_old_mesh(self):
+        plate = "from build123d import *\nshow(Box(60, 40, 6) - Pos({}, 0, 0) * Cylinder(4, 6), names=['plate'])\n"
+        before, _ = self.build(plate.format(10))
+        self.script(plate.format(-10))  # the same size, volume, area and faces
+        self.assertEqual(self.steps(before), {"made": 0, "left": 0})
+        self.assertEqual(list(self.meshes.glob("*.steps")), [])
+
     def test_the_limit_ends_the_job_and_keeps_what_is_done(self):
         model, _ = self.build(TWO)
         self.assertEqual(self.steps(model, 0), {"made": 0, "left": 2})

@@ -125,7 +125,7 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `POST /api/report` | See Report | Writes the project report, answers `{ "path", "pages", "missing": [...], "undrawn": [...], "film" }`: sections with nothing to say, and what the drawings lack. It first waits up to 180 s for a film that is being made, which the report then lists, and then up to 60 s for a build and its checks. `film` is `null`, the last film's error, or `"still running"`. |
 | `GET /api/model.json?b=6` | | The build's parts, see Build files. 404 when it is gone. |
 | `POST /api/steps` | `{}` | Starts the job that finds how the parts of the shown build were made, and answers the state at once, see Steps. 400 without a build of a script, 409 while one runs. |
-| `GET /api/steps?b=6` | | `{ MESH: [ { "mesh", "matrix" } ] }` for the parts of build 6 that have steps, see Steps. 404 when the build is gone. |
+| `GET /api/steps?b=6` | | `{ MESH: [ { "mesh", "matrix" } ] }` for the parts of build 6 that have steps, see Steps. Steps are found only for the build that is shown; an earlier one has those found until then. 404 when the build is gone. |
 | `GET /api/field?key=KEY` | | A stress result, see Checks. |
 | `GET /api/mesh/HASH` | | One mesh, see Build files. It never changes. |
 

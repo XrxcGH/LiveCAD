@@ -135,6 +135,7 @@ export async function showSteps(refs) {
     if (moved() || waited && busy()) return say(`The steps of ${what} are ready. ${again}`, 8000);
     const tracks = await tracksOf(parts.map(p => app.viewer.model.byRef.get(p.ref)), steps);
     if (asked !== request || moved()) return;
+    if (waited && busy()) return say(`The steps of ${what} are ready. ${again}`, 8000); // while their meshes came
     start(tracks);
     say(`Showing how ${what} ${was} made. Escape stops.`);
   } catch (error) {
