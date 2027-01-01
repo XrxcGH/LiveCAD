@@ -111,7 +111,7 @@ def placed(part, mesh, table="faces"):
 
 def compare(old, new, mesh):
     """added / removed / changed refs between two builds' parts. The same shape at the same place under another name, as
-    when more copies of it come before it in the script, is none of them."""
+    when more copies of it come before it in the script, is none of them. renamed: what now stands for another part."""
     def near(x, y):
         return abs(x - y) <= 1e-6 * max(1.0, abs(x), abs(y))
 
@@ -142,7 +142,8 @@ def compare(old, new, mesh):
     was = {r: there[spot(new[r])].pop() for r in new if r in moved and there.get(spot(new[r]))}
     before, now = old.keys() - set(was.values()), new.keys() - was.keys()
     return {"added": [r for r in new if r in now and r not in before], "removed": [r for r in old if r in before and r not in now],
-            "changed": [r for r in new if r in now and r in before and differs(old[r], new[r])]}
+            "changed": [r for r in new if r in now and r in before and differs(old[r], new[r])],
+            "renamed": [r for r in new if r in moved and r in old and not (r in now and r in before)]}
 
 
 def size(folder, counted=None):

@@ -920,11 +920,14 @@ result = Box(1, 1, 1)
         # More copies before the first ones in the script: those keep their place, and only the new ones are new.
         pins = "from build123d import *\npin = lambda x: Pos(x) * Cylinder(1, 5)\nshow({}, names=['pin'] * {})\n"
         state = self.open("copies.py", pins.format("pin(0), pin(9)", 2))
+        self.server.ok("/api/view", {"selection": ["pin", "pin#face1"]})
         for order, count, added, changed in ("pin(20), pin(0), pin(9)", 3, ["pin"], []), ("pin(21), pin(0), pin(9)", 3, [], ["pin"]):
             self.write("copies.py", pins.format(order, count))
             state = self.after(state["build"]["id"])
             change = state["build"]["change"]
             self.assertEqual((change["added"], change["changed"], change["removed"]), (added, changed, []))
+            # The face was on the pin that has another name now.
+            self.assertEqual(state["view"]["selection"], ["pin"])
 
     def test_6d_code_and_warm_rebuild(self):
         self.write("sizes.py", "SIDE = 10\n")

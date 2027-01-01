@@ -252,7 +252,7 @@ class Builder:
         # the first build of an opened file says nothing of how it came to be, and the first one of a new project does
         at_once = len(made(parts) - made(before)) if change or self.began == path else 0
         self.began = None
-        changed = set(change["changed"]) if change else set()
+        changed = {*change["changed"], *change["renamed"]} if change else set()
         keep = lambda ref: part_of(ref) in parts and not ("#" in ref and part_of(ref) in changed)
         view = self.view
         view["hidden"] = [r for r in view["hidden"] if part_of(r) in parts]

@@ -187,8 +187,9 @@ function settle() {
   if (shown !== lit.build) {
     // Every build takes the stress picture away: relight brings it back.
     lit.set = Object.fromEntries(lit.ours.filter(k => rest(app.view[k], lit.set[k]) || k === 'stress' && !app.view.stress).map(k => [k, app.view[k]]));
-    // The faces and edges of a part that the build changed are numbered anew: they are not put back, as the server drops them.
-    const changed = new Set(app.state.build.change?.changed), kept = ref => !(ref.includes('#') && changed.has(splitRef(ref).part));
+    // The faces and edges of a part that the build changed are numbered anew, and a name can stand for another part: they
+    // are not put back, as the server drops them.
+    const { change } = app.state.build, changed = new Set([...change?.changed ?? [], ...change?.renamed ?? []]), kept = ref => !(ref.includes('#') && changed.has(splitRef(ref).part));
     lit.before = { ...lit.before, selection: lit.before.selection.filter(kept), highlight: Object.fromEntries(Object.entries(lit.before.highlight).filter(([ref]) => kept(ref))) };
     lit.build = shown;
   }

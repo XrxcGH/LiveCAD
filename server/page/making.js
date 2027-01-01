@@ -106,7 +106,7 @@ export function startMaking(model, before, change, left) {
   const diff = before ? changes(before, model) : change ?? { added: [...now.keys()], changed: [] };
   // What was under way goes on under the name that it has now.
   const under = new Map(left.parts), names = diff.was ?? new Map();
-  for (const name of names.values()) left.parts.delete(name);
+  for (const name of [...names.keys(), ...names.values()]) left.parts.delete(name);
   for (const [ref, name] of names) if (under.has(name)) left.parts.set(ref, under.get(name));
   const old = new Map([...left.parts].map(([ref, was]) => [ref, was.old]));
   for (const ref of diff.added) if (!old.has(ref)) old.set(ref, null);
