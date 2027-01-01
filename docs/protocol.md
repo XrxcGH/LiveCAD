@@ -144,7 +144,7 @@ The server keeps every build, so that the page can play back how the model came 
 | --- | --- |
 | `parts` | ref to build123d shape, in its place. Loaded when used. |
 | `info` | ref to the entry of `model.json` joined with that of its mesh |
-| `pose({joint: value})`, `joints` | How the model stands from there on, for all of the above and below; and what joints there are |
+| `pose({joint: value})`, `joints` | How the model stands from there on, for all that is above and below; and what joints there are |
 | `measure(a, b=None)` | The answer of Measuring, without the lists of faces and edges, which are in `info` |
 | `view(**keys)`, `look(refs, **keys)` | What `/api/view` and `/api/look` do, applied when the code ends without an error |
 | everything in `build123d` | |

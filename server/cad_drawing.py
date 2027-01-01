@@ -3203,7 +3203,7 @@ def assembly(parts, options=None):
         at += reach[2] - reach[0] + 8
         views_top = max(views_top, MARGIN + 4 + reach[3] - reach[1])
 
-    # the picture as large as the sheet allows: left of the table, or over all of the sheet above it
+    # the picture as large as the sheet allows: left of the table, or over the whole sheet above it
     wires = options.get("wires")
     ew, eh = max(extent[2] - extent[0], 1e-6), max(extent[3] - extent[1], 1e-6)
 

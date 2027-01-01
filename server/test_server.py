@@ -617,6 +617,13 @@ class Tests(unittest.TestCase):
         self.open("rest.py", "from build123d import *\nresult = Box(1, 1, 1)\n")
         self.server.ok("/api/rest", {})
         self.assertEqual(self.server.ok("/api/run", {"code": "len(parts)", "timeout": 120})["output"].strip(), "1")
+        # A session starts again: the changed file is opened, and the rest arrives while it builds.
+        path = self.write("rest.py", "from build123d import *\nresult = Box(1, 1, 2)\n")
+        self.server.ok("/api/open", {"path": path, "wait": 0})
+        self.server.ok("/api/rest", {})
+        build = self.server.ok("/api/state?wait=120")["build"]
+        self.assertEqual((build["status"], round(build["summary"]["volume"], 6)), ("ok", 2))
+        self.assertFalse(self.server.ok("/api/check", {"wait": 120})["checks"]["running"])
 
     def test_6i_a_script_can_bend_sheet_metal_and_its_own_module_wins_over_the_library(self):
         bent = ("from build123d import *\nfrom sheet_metal import Sheet\nsheet = Sheet(2, 2)\n"
