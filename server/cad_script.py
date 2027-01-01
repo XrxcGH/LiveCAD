@@ -240,6 +240,8 @@ def fastener_of(shape):
         return None
     mine = {"kind": "screw" if "Screw" in kinds else "insert" if "HeatSetNut" in kinds else "nut",
             "d": round(shape.thread_diameter, 4), "pitch": round(shape.thread_pitch, 4)}
+    if getattr(shape, "hand", "right") == "left":
+        mine["hand"] = "left"
     if not shape.simple:  # a modeled thread is not checked
         return mine
     if "Screw" not in kinds:

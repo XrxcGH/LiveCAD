@@ -192,6 +192,11 @@ class Found(Case):
         text = self.only("held", {"top": plate(0, 10, [(9, 0, 0)]), "screw": cap(10, 20, size="M8-1.25"), "nut": nut})
         self.assertIn("pitch of 1 mm and the screw one of 1.25 mm", text)
 
+    def test_a_nut_of_the_other_hand(self):
+        shapes = self.through(16)
+        shapes["nut"] = of(b.Pos(0, 0, -HexNut("M5-0.8").nut_thickness) * HexNut("M5-0.8", hand="left"), None)
+        self.assertIn("the nut has a left-hand thread and the screw a right-hand one", self.only("held", shapes))
+
     def test_a_material_set_in_the_window(self):
         self.make(joint(clamp=9))
         job = {"data": self.folder.name, "build": self.number, "limits": {}, "seconds": 60}

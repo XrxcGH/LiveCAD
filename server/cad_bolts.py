@@ -275,6 +275,11 @@ def judge(build, ref, beside, told, materials, whole):
                 told.add((ref, other))
                 findings["off", other] = (f"The screw is {number(off)} mm off the axis of its "
                                           f"{'tapped hole' if what == 'thread' else what}. Put both on one axis.")
+            if what != "thread" and build.part(other)["fastener"].get("hand") != screw.get("hand"):
+                hands = ("left-hand", "right-hand")
+                findings["held", other] = (f"Nothing holds the screw: the {what} has a {hands[not build.part(other)['fastener'].get('hand')]} "
+                                           f"thread and the screw a {hands[not screw.get('hand')]} one.")
+                continue
             if what != "thread" and abs(build.part(other)["fastener"]["pitch"] - pitch) > 0.01:
                 findings["held", other] = (
                     f"Nothing holds the screw: the {what} has a pitch of {number(build.part(other)['fastener']['pitch'])} mm "
