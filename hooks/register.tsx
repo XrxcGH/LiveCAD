@@ -112,8 +112,8 @@ function grouped(refs: string[]): string[] {
   }
   return [...copies].map(([name, all]) => (all.length > 1 ? `${name} (${all.length} of these)` : all[0]!))
 }
-// Different parts to be made, which have a number: the person should see each one come.
-const madeAtOnce = (refs: string[]) => new Set(refs.map(ref => ref.split('/').at(-1)!.replace(/~\d+$/, '')).filter(name => /^[A-Z]{2,6}-\d{3} /.test(name))).size
+// The build that Claude was last told of for parts that came at once: each one is told once.
+let scolded = ''
 const same = (a: string, b: string) => a.replaceAll('\\', '/').toLowerCase() === b.replaceAll('\\', '/').toLowerCase()
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
 // What Claude reads when a tool of this plugin fails.
@@ -145,8 +145,9 @@ function describe(s: CadState): string {
         `Since the build before: volume ${change.volume >= 0 ? '+' : ''}${round(change.volume)} mm³` +
           (['added', 'removed', 'changed'] as const).filter(k => change[k].length).map(k => `; ${k} ${some(k === 'changed' ? change[k] : grouped(change[k]))}`).join(''),
       )
-    const made = change ? madeAtOnce(change.added) : 0
-    if (made > 1) lines.push(`${made} different made parts appeared at once, finished. The person wants to watch each one being made: from now on, save after each part.`)
+    const now = `${s.model?.path} ${build.shown}`
+    if (build.at_once > 1 && scolded !== now) lines.push(`${build.at_once} different made parts appeared at once, finished. The person wants to watch each one being made: from now on, save after each part.`)
+    scolded = now
     if (s.mass?.total) lines.push(`Mass ${round(s.mass.total)} g, center of mass ${at(s.mass.center)}`)
     const required = requirements(s), kept = required.filter(one => one.ok).length
     lines.push(...openRequirements(required), ...(kept ? [`Requirements kept: ${kept}`] : []))

@@ -607,6 +607,17 @@ class Tests(unittest.TestCase):
         self.assertIn("Bearing seats", [line["text"] for line in self.server.ok("/api/state")["activity"][-2:]])
         self.write("fresh.py", "from build123d import *\nresult = Compound(label='PMP-000 Water Pump', children=[Box(1, 1, 1)])\n")
         self.assertEqual(self.server.ok("/api/state?wait=60")["build"]["status"], "ok")
+        # How many made parts came in one save: copies, bought parts, blocks of a layout, and new names or places are none.
+        group = lambda top, *names: (f"from build123d import *\nresult = Compound(label='{top}', children=[" + ", ".join(
+            f"Pos({3 * i}) * Box(1, 1, 1)" for i in range(len(names))) + "])\n"
+            f"for part, name in zip(result.children, {names!r}):\n    part.label = name\n")
+        self.open("whole.py", "from build123d import *\nresult = Compound(label='PMP-000 Water Pump')\n")
+        plates = "PMP-101 Plate", "PMP-102 Cover", "PMP-102 Cover", "Screw", "PMP-200 Motor"
+        for names, count in (((*plates,), 2), ((*plates, "PMP-201 Shaft"), 1), (("PMP-101 Front Plate", *plates[1:], "PMP-201 Shaft"), 0)):
+            self.write("whole.py", group("PMP-000 Water Pump" if count else "PMP-000 Pump", *names))
+            build = self.server.ok("/api/state?wait=60")["build"]
+            self.assertEqual((build["status"], build["at_once"]), ("ok", count), build)
+        self.assertEqual(self.open("old.py", group("PMP-000 Water Pump", *plates))["build"]["at_once"], 0)  # an older design that is opened
 
         # a history entry that cannot be written: the build is good all the same
         state = self.open("full.py", "import os, sys\nfrom build123d import *\nresult = Box(1, 1, 1)\n"
@@ -977,9 +988,14 @@ result = Box(1, 1, 1)
         deep = self.folder / "deep" / "a" / "b" / "c"
         deep.mkdir(parents=True)
         (deep / "size.py").write_text("SIDE = 2\n")
+        half = self.folder / "half" / "plates"  # and when a package fails halfway, after it took one from such a folder
+        half.mkdir(parents=True)
+        (half / "front.py").write_text("X = 1\n")
+        (half.parent / "__init__.py").write_text("from half.plates.front import X\nraise RuntimeError('half')\n")
         pids = []
         for turn in range(5):
             build = self.open("nested.py", "import os\nfrom build123d import *\nfrom deep.a.b.c.size import SIDE\n"
+                                           "try:\n    import half\nexcept RuntimeError:\n    pass\n"
                                            f"print(os.getpid())\nresult = Box(SIDE, 1, {turn + 1})\n")["build"]
             self.assertEqual(build["status"], "ok", build)
             pids.append(build["log"])
@@ -1780,6 +1796,16 @@ class Units(unittest.TestCase):
         self.assertEqual(wrong, "")
         self.assertRegex(told, r"^The raw peak was 2\.3 times .* The fixed faces hold 40 N, and the simulation has 50 N at Shoulder")
         self.assertEqual(compare(reactions=None), ("", ""))  # an answer that was kept without them
+        # only the joint that holds the part is named in the study: what it carries, and what carries it, count too
+        for change in ({"limits": [0, 180]}, {"direction": [0, -1, 0]}, {"follows": ["Shoulder", 2]}):
+            self.assertIn("Elbow is not as it was", compare({"carried": []}, elbow={**elbow, **change})[0])
+        joints["Shoulder"]["limits"] = [0, 90]
+        kept = json.loads(json.dumps({"id": "one", "joints": joints, "weights": {"Shoulder": [2, 100, 0, 0], "Elbow": [1, 150, 0, 0]},
+                                      "loads": dict.fromkeys(joints, self.DOWN)}))
+        on_elbow = dict(change={"holder": "Elbow", "carried": []}, part={"joint": "Elbow"}, run=kept)
+        self.assertNotIn("Shoulder", compare(**on_elbow)[0])
+        joints["Shoulder"]["limits"] = [0, 180]
+        self.assertIn("Shoulder is not as it was", compare(**on_elbow)[0])
 
     def test_a_weight_that_moved_makes_a_run_old(self):
         app, still = self.app, [float(i % 5 == 0) for i in range(16)]
@@ -1810,9 +1836,10 @@ class Units(unittest.TestCase):
 
         self.assertEqual([told(joint) for joint in app.joints], ["", "", ""])
         far = "The center of what Wrist moves is 350 mm from where it was in the simulation: simulate Lift again."
-        self.assertEqual(told("Wrist", gripper=(450, 0, 0)), far)
         # the base has it on the wrist, further out: 6 kg whose center is at 83 mm, and then at 375 mm
-        self.assertEqual(told("Base", gripper=(450, 0, 0)), far.replace("Wrist", "Base").replace("350", "292"))
+        base = far.replace("Wrist", "Base").replace("350", "292")
+        self.assertEqual(told("Wrist", gripper=(450, 0, 0)), f"{far} {base}")
+        self.assertEqual(told("Base", gripper=(450, 0, 0)), f"{base} {far}")
         self.assertIn("The center of what Wrist moves is 20 mm", told("Wrist", gripper=(100, 20, 0)))  # along the axis
         self.assertIn("The center of what Base moves is 5 mm", told("Base", gripper=(106, 0, 0)))  # 6 percent
         self.assertEqual(told("Base", gripper=(100.5, 0, 0)), "")

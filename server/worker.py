@@ -132,7 +132,10 @@ class Clean:
         for name in set(sys.modules) - self.modules:
             module = sys.modules.get(name)
             found[name] = [getattr(module, "__file__", None)] if getattr(module, "__file__", None) else []
-            found[name] += list(getattr(module, "__path__", []))
+            try:
+                found[name] += list(getattr(module, "__path__", []))
+            except KeyError:  # a folder without __init__.py whose package failed halfway and is gone: only a person's own one does
+                found[name].append("")
         for name, files in found.items():
             if any(not os.path.normcase(os.path.abspath(f)).startswith(installed) for f in files):
                 del sys.modules[name]

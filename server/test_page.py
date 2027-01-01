@@ -7,7 +7,9 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
+import time
 import urllib.request
 from pathlib import Path
 
@@ -422,6 +424,7 @@ def screens(page):
 
 def fixed(page, api, load, picture, folder, errors):
     """What once went wrong."""
+    assert api("open", {"path": str(folder / "bracket.py"), "wait": 240})["build"]["status"] == "ok"  # an earlier build to play back
     machine = folder / "machine.py"
     machine.write_text(MACHINE, "utf-8")
     assert api("open", {"path": str(machine), "wait": 240})["build"]["status"] == "ok"
@@ -793,14 +796,6 @@ def finding(page, text):
     page.locator(".check-row.entry:visible", has_text=text).first.click(timeout=240_000)
 
 
-def window_faults(page, api, load, folder, errors):
-    for fault in FAULTS:
-        page.set_viewport_size({"width": 850, "height": 1290})
-        fault(page, api, load, folder, errors)
-    page.set_viewport_size({"width": 850, "height": 1290})
-    if page.locator("#dock").is_visible():  # which the window would open again
-        page.locator("#dockClose").click()
-
 # A film made with an encoder that fails after its first picture, as one does while the next build loads, or that takes
 # pictures and never finishes one. What the film then says.
 ENCODER = """async how => {
@@ -826,9 +821,6 @@ ENCODER = """async how => {
     return await Promise.race([film, new Promise(done => setTimeout(done, 60000, 'still waiting'))]);
   } finally { window.VideoEncoder = real; }
 }"""
-
-FAULTS = []
-
 
 def reset_under_a_finding(page, api, load, folder, errors):
     """Claude resets the view while a strength finding is lit: the page must not put its own old view over that."""
@@ -858,8 +850,6 @@ def reset_under_a_finding(page, api, load, folder, errors):
     assert view() == {"pose": {}, "selection": []}, f"the page puts its old view over Claude's reset: {view()}"
 
 
-FAULTS.append(reset_under_a_finding)
-
 
 def escape_after_a_build(page, api, load, folder, errors):
     """Escape after a build puts back neither a face of a changed part nor a joint position past its new limit."""
@@ -878,8 +868,6 @@ def escape_after_a_build(page, api, load, folder, errors):
     assert (view["highlight"], view["ghost"], view["selection"]) == ({}, [], []), f"after Escape: {view}"
 
 
-FAULTS.append(escape_after_a_build)
-
 
 def colors_after_a_reload(page, api, load, folder, errors):
     """A page that loads again while a finding is lit keeps its colors, and Show all takes them away."""
@@ -894,8 +882,6 @@ def colors_after_a_reload(page, api, load, folder, errors):
     view = settled(page, api)["view"]
     assert (view["highlight"], view["ghost"]) == ({}, []), f"Show all leaves colors: {view}"
 
-
-FAULTS.append(colors_after_a_reload)
 
 
 def live_after_an_older_build(page, api, load, folder, errors):
@@ -918,8 +904,6 @@ def live_after_an_older_build(page, api, load, folder, errors):
     assert view["hidden"] == ["machine/plate"], f"Live hid more parts: {view['hidden']}"
 
 
-FAULTS.append(live_after_an_older_build)
-
 
 def worst_position_under_a_simulation(page, api, load, folder, errors):
     """An In motion finding that is clicked while a simulation is on screen shows its worst position."""
@@ -938,8 +922,6 @@ def worst_position_under_a_simulation(page, api, load, folder, errors):
     assert not page.evaluate("!!app.viewer.placed"), "the parts stay where the simulation put them"
 
 
-FAULTS.append(worst_position_under_a_simulation)
-
 
 def section_of_another_model(page, api, load, folder, errors):
     """Escape after another model was opened does not cut the new model where the old one was cut."""
@@ -957,8 +939,6 @@ def section_of_another_model(page, api, load, folder, errors):
     view = settled(page, api)["view"]
     assert view["section"] is None, f"the new model is cut as the old one was: {view['section']}"
 
-
-FAULTS.append(section_of_another_model)
 
 
 def a_joint_played_under_a_finding(page, api, load, folder, errors):
@@ -979,8 +959,6 @@ def a_joint_played_under_a_finding(page, api, load, folder, errors):
     assert view["pose"] == {"Swing": 30}, f"the joint is not where it was before the finding: {view['pose']}"
 
 
-FAULTS.append(a_joint_played_under_a_finding)
-
 
 def said_for_a_build(page, api, load, folder, errors):
     """A file that Claude wrote is not what the next build was for."""
@@ -996,8 +974,6 @@ def said_for_a_build(page, api, load, folder, errors):
     assert "Build" in told and "said.step" not in told, f"the build is said to be for: {told}"
 
 
-FAULTS.append(said_for_a_build)
-
 
 def film_of_an_encoder_that_fails_or_stalls(page, api, load, folder, errors):
     """A film whose encoder fails while a build loads gives its reason, and one whose encoder stalls can be canceled."""
@@ -1006,8 +982,6 @@ def film_of_an_encoder_that_fails_or_stalls(page, api, load, folder, errors):
         got = page.evaluate(ENCODER, how)
         assert got == want, f"an encoder that {how} gives: {got}"
 
-
-FAULTS.append(film_of_an_encoder_that_fails_or_stalls)
 
 
 def the_camera_when_a_finding_goes_out(page, api, load, folder, errors):
@@ -1026,7 +1000,14 @@ def the_camera_when_a_finding_goes_out(page, api, load, folder, errors):
     assert math.dist(after["position"], camera["position"]) < 1, f"the camera flew back: {after['position']} from {camera['position']}"
 
 
-FAULTS.append(the_camera_when_a_finding_goes_out)
+
+def faults(page, api, load, folder, errors, each):
+    for fault in each:
+        page.set_viewport_size({"width": 850, "height": 1290})
+        fault(page, api, load, folder, errors)
+    page.set_viewport_size({"width": 850, "height": 1290})
+    if page.locator("#dock").is_visible():  # which the window would open again
+        page.locator("#dockClose").click()
 
 
 def stressed(page, api, load, folder):
@@ -1322,6 +1303,117 @@ def by_hand(page, api, load, folder, errors):
     assert not [url for url in asked if url.endswith("/api/measure")], "the page measures again when it loads again"
 
 
+def basics(page, api, load, picture, model):
+    """The view, a film, pictures, and a report."""
+    state = api("open", {"path": str(model), "wait": 240})
+    assert state["build"]["status"] == "ok", state["build"]
+    load("light")
+    assert page.locator("#tree .part").count() >= 3, "the tree lacks parts"
+    readable(page)
+
+    run_tool(page, "Properties panel")
+    box = page.locator("#gl").bounding_box()
+    for across, down in [(.5, .5), (.45, .55), (.55, .6), (.4, .45), (.6, .55)]:
+        page.mouse.click(box["x"] + box["width"] * across, box["y"] + box["height"] * down)
+        page.wait_for_timeout(300)
+        if api("state")["view"]["selection"]:
+            break
+    assert api("state")["view"]["selection"], "a click selects nothing"
+    assert "Reference" in page.locator("#dockBody").inner_text(), "Properties stays empty"
+    page.locator("#dockClose").click()
+
+    api("view", {"selection": [], "by": "claude"})
+    whole = picture()
+    api("view", {"section": {"axis": "x", "offset": 0, "flip": False}, "by": "claude"})
+    cut = picture()
+    assert cut != whole, "the section does not draw"
+    load("dark")
+    assert picture() != cut, "the dark theme does not draw"
+    readable(page)
+    api("view", {"section": None, "by": "claude"})
+
+    page.evaluate(NOTE_TEXT)
+    film = model.with_name("film.mp4")
+    answer = api("film", {"path": str(film), "seconds": 1, "size": [320, 240], "wait": 180})["film"]
+    assert answer["done"] == 1 and not answer["error"], answer
+    drawn = page.evaluate("[...window.drawn]")
+    assert "Post Bracket" in drawn and "BRK-000" in drawn, f"the film does not name the model: {drawn}"
+    assert page.evaluate(BEGINNING) == 1, "a film starts with another model"
+    cameras = {how: page.evaluate(CAMERA, how) for how in ("orbit", "follow", "grow", "still")}
+    for how, camera in cameras.items():
+        assert camera["uneven"] < 0.002 and camera["edge"] < 0.9 and camera["whole"], f"the film's camera jumps with {how}: {camera}"
+    assert cameras["still"]["path"] < 1e-6, f"a film without movement moves: {cameras['still']}"
+    runs = {how: page.evaluate(RUN, how) for how in cameras}
+    for how, run in runs.items():
+        assert run["uneven"] < 0.003 and run["edge"] < 0.9, f"the running machine leaves the frame with {how}: {run}"
+        assert (run["seconds"], run["before"], round(run["up"]), run["end"], run["told"]) == (11, 0, -90, 0, "Arm -45°"), run
+    assert runs["still"]["path"] < 1e-6, f"a film without movement moves as the machine runs: {runs['still']}"
+    assert cameras["grow"]["back"] > 1.5, f"the camera does not zoom out as the model grows: {cameras['grow']}"
+    assert cameras["follow"]["last"] < 0.7, f"the camera does not go to the new parts: {cameras['follow']}"
+    player = page.context.browser.new_page()
+    # A see-through part is drawn on its own, and still in its color.
+    api("look", {"refs": [POST], "color": "#ff0000", "opacity": 0.6})
+    red = player.evaluate(RED, "data:image/png;base64," + base64.b64encode(picture()).decode())
+    assert red > 0.005, f"a see-through part loses its color: {red}"
+    api("look", {"refs": [POST], "color": None, "opacity": None})
+    player.set_content("<video muted></video>")
+    length, *size = player.evaluate(PLAY, "data:video/mp4;base64," + base64.b64encode(film.read_bytes()).decode())
+    assert abs(length - 1) < 0.05 and size == [320, 240], (length, size)
+    player.close()
+
+    # Pictures and the report come from a studio of their own: the window stays as it is.
+    box = page.locator("#viewport").bounding_box()
+    middle = {"x": box["x"] + box["width"] * 0.3, "y": box["y"] + box["height"] * 0.3,
+              "width": box["width"] * 0.4, "height": box["height"] * 0.4}
+    before = page.screenshot(clip=middle)
+    parts = {}
+    for name, scene in {"whole": {}, "post": {"refs": [POST]}, "front": {"view": "front"}}.items():
+        file = model.with_name(f"{name}.png")
+        assert api("shot", {"width": 400, "height": 300, "scene": scene, "path": str(file)})["size"] == file.stat().st_size
+        parts[name] = file.read_bytes()
+    assert len(set(parts.values())) == 3, "pictures of different things look the same"
+    api("record", {"entries": [{"kind": "request", "t": 1.8e12, "text": "A bracket for a 20 mm post"},
+                               {"kind": "time", "category": "Modeling", "seconds": 90.5}]})
+    model.with_name("requirements.md").write_text(
+        "| Requirement | Value | Source | Check | Result |\n|---|---|---|---|---|\n| Holds the post | 20 mm | Request | measured | met |\n", "utf-8")
+    pdf = model.with_name("report.pdf")
+    answer = api("report", {"path": str(pdf), "purpose": "Holds a post.", "result": "It fits."})
+    assert pdf.read_bytes()[:5] == b"%PDF-" and answer["pages"] > 4, answer
+    assert not {"requirements", "requests", "pictures"} & set(answer["missing"]), answer
+    for _ in range(20):  # the fine shading comes back a moment after a redraw
+        if (after := page.screenshot(clip=middle)) == before:
+            break
+        page.wait_for_timeout(500)
+    assert after == before, "a report changes the window"
+
+
+def spaced(page, api, load, model):
+    """Every panel, menu, and dialog has its text in the middle and room around it, in four kinds of windows."""
+    assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+
+    spacing, faults = (HERE / "test_spacing.js").read_text("utf-8"), []
+
+    def measure(name):
+        page.wait_for_timeout(250)
+        faults.extend(f"{name}: {fault}" for fault in page.evaluate(spacing))
+
+    for (width, height), theme in itertools.product([(850, 1290), (420, 800)], ["light", "dark"]):
+        page.set_viewport_size({"width": width, "height": height})
+        load(theme)
+        steady(page)
+        api("view", {"selection": [POST]})
+        for name in screens(page):
+            measure(f"{width} {theme}, {name}")
+    for width in 420, 320:
+        page.set_viewport_size({"width": width, "height": 720})
+        page.wait_for_timeout(500)
+        assert page.evaluate("document.documentElement.scrollWidth") <= width, f"sideways scrolling at {width} px"
+    model.write_text("show(", "utf-8")
+    page.locator("#sFailed").wait_for(timeout=60_000)
+    measure("failed build")
+    assert not faults, "\n".join(faults)
+
+
 def check(ready, model):
     base = f"http://127.0.0.1:{ready['port']}/"
 
@@ -1350,114 +1442,24 @@ def check(ready, model):
             page.wait_for_timeout(600)
             return page.locator("#gl").screenshot()
 
-        state = api("open", {"path": str(model), "wait": 240})
-        assert state["build"]["status"] == "ok", state["build"]
-        load("light")
-        assert page.locator("#tree .part").count() >= 3, "the tree lacks parts"
-        readable(page)
-
-        run_tool(page, "Properties panel")
-        box = page.locator("#gl").bounding_box()
-        for across, down in [(.5, .5), (.45, .55), (.55, .6), (.4, .45), (.6, .55)]:
-            page.mouse.click(box["x"] + box["width"] * across, box["y"] + box["height"] * down)
-            page.wait_for_timeout(300)
-            if api("state")["view"]["selection"]:
-                break
-        assert api("state")["view"]["selection"], "a click selects nothing"
-        assert "Reference" in page.locator("#dockBody").inner_text(), "Properties stays empty"
-        page.locator("#dockClose").click()
-
-        api("view", {"selection": [], "by": "claude"})
-        whole = picture()
-        api("view", {"section": {"axis": "x", "offset": 0, "flip": False}, "by": "claude"})
-        cut = picture()
-        assert cut != whole, "the section does not draw"
-        load("dark")
-        assert picture() != cut, "the dark theme does not draw"
-        readable(page)
-        api("view", {"section": None, "by": "claude"})
-
-        page.evaluate(NOTE_TEXT)
-        film = model.with_name("film.mp4")
-        answer = api("film", {"path": str(film), "seconds": 1, "size": [320, 240], "wait": 180})["film"]
-        assert answer["done"] == 1 and not answer["error"], answer
-        drawn = page.evaluate("[...window.drawn]")
-        assert "Post Bracket" in drawn and "BRK-000" in drawn, f"the film does not name the model: {drawn}"
-        assert page.evaluate(BEGINNING) == 1, "a film starts with another model"
-        cameras = {how: page.evaluate(CAMERA, how) for how in ("orbit", "follow", "grow", "still")}
-        for how, camera in cameras.items():
-            assert camera["uneven"] < 0.002 and camera["edge"] < 0.9 and camera["whole"], f"the film's camera jumps with {how}: {camera}"
-        assert cameras["still"]["path"] < 1e-6, f"a film without movement moves: {cameras['still']}"
-        runs = {how: page.evaluate(RUN, how) for how in cameras}
-        for how, run in runs.items():
-            assert run["uneven"] < 0.003 and run["edge"] < 0.9, f"the running machine leaves the frame with {how}: {run}"
-            assert (run["seconds"], run["before"], round(run["up"]), run["end"], run["told"]) == (11, 0, -90, 0, "Arm -45°"), run
-        assert runs["still"]["path"] < 1e-6, f"a film without movement moves as the machine runs: {runs['still']}"
-        assert cameras["grow"]["back"] > 1.5, f"the camera does not zoom out as the model grows: {cameras['grow']}"
-        assert cameras["follow"]["last"] < 0.7, f"the camera does not go to the new parts: {cameras['follow']}"
-        player = browser.new_page()
-        # A see-through part is drawn on its own, and still in its color.
-        api("look", {"refs": [POST], "color": "#ff0000", "opacity": 0.6})
-        red = player.evaluate(RED, "data:image/png;base64," + base64.b64encode(picture()).decode())
-        assert red > 0.005, f"a see-through part loses its color: {red}"
-        api("look", {"refs": [POST], "color": None, "opacity": None})
-        player.set_content("<video muted></video>")
-        length, *size = player.evaluate(PLAY, "data:video/mp4;base64," + base64.b64encode(film.read_bytes()).decode())
-        assert abs(length - 1) < 0.05 and size == [320, 240], (length, size)
-        player.close()
-
-        # Pictures and the report come from a studio of their own: the window stays as it is.
-        box = page.locator("#viewport").bounding_box()
-        middle = {"x": box["x"] + box["width"] * 0.3, "y": box["y"] + box["height"] * 0.3,
-                  "width": box["width"] * 0.4, "height": box["height"] * 0.4}
-        before = page.screenshot(clip=middle)
-        parts = {}
-        for name, scene in {"whole": {}, "post": {"refs": [POST]}, "front": {"view": "front"}}.items():
-            file = model.with_name(f"{name}.png")
-            assert api("shot", {"width": 400, "height": 300, "scene": scene, "path": str(file)})["size"] == file.stat().st_size
-            parts[name] = file.read_bytes()
-        assert len(set(parts.values())) == 3, "pictures of different things look the same"
-        api("record", {"entries": [{"kind": "request", "t": 1.8e12, "text": "A bracket for a 20 mm post"},
-                                   {"kind": "time", "category": "Modeling", "seconds": 90.5}]})
-        model.with_name("requirements.md").write_text(
-            "| Requirement | Value | Source | Check | Result |\n|---|---|---|---|---|\n| Holds the post | 20 mm | Request | measured | met |\n", "utf-8")
-        pdf = model.with_name("report.pdf")
-        answer = api("report", {"path": str(pdf), "purpose": "Holds a post.", "result": "It fits."})
-        assert pdf.read_bytes()[:5] == b"%PDF-" and answer["pages"] > 4, answer
-        assert not {"requirements", "requests", "pictures"} & set(answer["missing"]), answer
-        for _ in range(20):  # the fine shading comes back a moment after a redraw
-            if (after := page.screenshot(clip=middle)) == before:
-                break
-            page.wait_for_timeout(500)
-        assert after == before, "a report changes the window"
-
-        fixed(page, api, load, picture, model.parent, errors)
-        by_hand(page, api, load, model.parent, errors)
-        stressed(page, api, load, model.parent)
-        window_faults(page, api, load, model.parent, errors)
-        assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
-
-        spacing, faults = (HERE / "test_spacing.js").read_text("utf-8"), []
-
-        def measure(name):
-            page.wait_for_timeout(250)
-            faults.extend(f"{name}: {fault}" for fault in page.evaluate(spacing))
-
-        for (width, height), theme in itertools.product([(850, 1290), (420, 800)], ["light", "dark"]):
-            page.set_viewport_size({"width": width, "height": height})
-            load(theme)
-            steady(page)
-            api("view", {"selection": [POST]})
-            for name in screens(page):
-                measure(f"{width} {theme}, {name}")
-        for width in 420, 320:
-            page.set_viewport_size({"width": width, "height": 720})
-            page.wait_for_timeout(500)
-            assert page.evaluate("document.documentElement.scrollWidth") <= width, f"sideways scrolling at {width} px"
-        model.write_text("show(", "utf-8")
-        page.locator("#sFailed").wait_for(timeout=60_000)
-        measure("failed build")
-        assert not faults, "\n".join(faults)
+        for name, part in {
+            "basics": lambda: basics(page, api, load, picture, model),
+            "fixed": lambda: fixed(page, api, load, picture, model.parent, errors),
+            "by_hand": lambda: by_hand(page, api, load, model.parent, errors),
+            "stressed": lambda: stressed(page, api, load, model.parent),
+            "findings": lambda: faults(page, api, load, model.parent, errors, (
+                reset_under_a_finding, escape_after_a_build, colors_after_a_reload, worst_position_under_a_simulation,
+                a_joint_played_under_a_finding, the_camera_when_a_finding_goes_out)),
+            "others": lambda: faults(page, api, load, model.parent, errors, (
+                live_after_an_older_build, section_of_another_model, said_for_a_build,
+                film_of_an_encoder_that_fails_or_stalls)),
+            "spaced": lambda: spaced(page, api, load, model),
+        }.items():
+            if name in (sys.argv[1:] or [name]):
+                began = time.monotonic()
+                print(f"{name} …", flush=True)
+                part()
+                print(f"{name}: {time.monotonic() - began:.0f} s", flush=True)
         assert not errors, errors
         browser.close()
 

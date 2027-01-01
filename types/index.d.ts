@@ -27,6 +27,7 @@ export type CadState = {
       dropped?: string[] // names that the build before had, or had on more parts
     } | null
     change: { volume: number; added: string[]; removed: string[]; changed: string[] } | null
+    at_once: number
   }
   view: {
     hidden: string[]
