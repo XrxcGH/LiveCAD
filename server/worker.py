@@ -135,10 +135,12 @@ class Clean:
 
     def restore(self):
         installed = tuple(os.path.normcase(p) + os.sep for p in {sys.prefix, sys.base_prefix})
+        found = {}  # before any is removed: a folder without __init__.py looks for the one around it each time
         for name in set(sys.modules) - self.modules:
             module = sys.modules.get(name)
-            files = [getattr(module, "__file__", None)] if getattr(module, "__file__", None) else []
-            files += list(getattr(module, "__path__", []))
+            found[name] = [getattr(module, "__file__", None)] if getattr(module, "__file__", None) else []
+            found[name] += list(getattr(module, "__path__", []))
+        for name, files in found.items():
             if any(not os.path.normcase(os.path.abspath(f)).startswith(installed) for f in files):
                 del sys.modules[name]
         for name in ("ocp_vscode",):
