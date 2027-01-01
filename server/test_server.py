@@ -2165,7 +2165,7 @@ class Units(unittest.TestCase):
     def test_names_that_a_script_does_not_see(self):
         from pool import SECRET
         hidden = ("GITHUB_TOKEN AWS_SECRET_ACCESS_KEY ANTHROPIC_API_KEY OPENAI_KEYS PGPASSWORD DB_PASS MYSQL_PWD SSHPASS "
-                  "GPG_PASSPHRASE PRIVATEKEY GITHUB_PAT GOOGLE_APPLICATION_CREDENTIALS live_cad_token API_KEY1 DB_PASS_PROD").split()
+                  "GPG_PASSPHRASE PRIVATEKEY GITHUB_PAT GOOGLE_APPLICATION_CREDENTIALS live_cad_token API_KEY1 DB_PASS_PROD DB_PASS1 MYSQL_PWD1 DB_PWD_PROD").split()
         seen = ("PATH PATHEXT PWD OLDPWD HOME TEMP UV_INDEX_INTERNAL_PASSWORD UV_KEYRING_PROVIDER GIT_CONFIG_COUNT "
                 "GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 KEYBOARD_LAYOUT PYTHONPATH").split()
         self.assertEqual([name for name in hidden + seen if SECRET.match(name)], hidden)
