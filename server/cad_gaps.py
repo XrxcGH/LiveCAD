@@ -100,6 +100,7 @@ def thread_gaps(kind, d, long, text, notes):
     """(rule, text) of one bore or shaft under a thread callout."""
     known = read(text)
     if known is None:
+        yield "unread", f'"{text}" was not compared with its hole.'
         return
     size, diameter, pitch, depth, thru, says = known
     what = "shaft" if kind == "shaft" else "hole"
@@ -142,6 +143,8 @@ def fit_gaps(d, entry):
     if band:
         yield "fit", (f'"{written}" means {round(band[0], 3):g} to {round(band[1], 3):g} mm, but the model has '
                       f"{round(d, 3):g} mm there.")
+    else:
+        yield "unread", f'"{written}" was not compared with the {round(d, 3):g} mm of the model.'
 
 
 def unnamed_fit(d, notes):
@@ -179,7 +182,7 @@ def part_gaps(item, sheets):
         yield "sizes", "Only the overall sizes could be drawn. Send the CAD file with the drawing."
 
 
-def gaps(pages):
+def gaps(pages, unseen=False):
     """[{"rule", "text", "parts"}] of [(item, sheets)] of all made parts of an export, the worst first. `unseen`: the
     screws were not looked at."""
     found, numbers = {}, {}
@@ -193,5 +196,7 @@ def gaps(pages):
             text = (f"The number {value} is on {len(parts)} different parts. Give each its own, or place copies if they are "
                     "meant to be equal.")
             found["number", text] = dict.fromkeys(parts)
+    if unseen:
+        found["unread", "The screws were not looked at, so threads that the drawings do not name are not known."] = {}
     return [{"rule": name, "text": text, "parts": list(parts)}
             for (name, text), parts in sorted(found.items(), key=lambda one: ORDER.index(one[0][0]))]

@@ -211,5 +211,13 @@ class Sizes(unittest.TestCase):
         self.assertEqual(drawn(shape, process="print")[1], [])
 
 
+class Unread(unittest.TestCase):
+    def test_what_is_not_compared_is_said(self):
+        for callout in ("M5 HELICOIL", "M4 x 10", "M18 - 6H"):
+            self.assertEqual([n for n, _ in thread(callout, 4.2)], ["unread"], callout)
+        self.assertEqual([n for n, _ in fit(10, "k6", 10.006)], ["unread"])
+        self.assertEqual(gaps([], unseen=True)[0]["rule"], "unread")
+
+
 if __name__ == "__main__":
     unittest.main()
