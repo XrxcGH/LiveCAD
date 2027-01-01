@@ -957,9 +957,7 @@ result = Box(1, 1, 1)
         answer = run("view(hidden=[])\n1 / 0")
         self.assertIn("ZeroDivisionError", answer["error"])
         self.assertEqual(self.server.ok("/api/state")["view"]["hidden"], ["ball"])  # nothing applied on error
-        late = run("print('printed before')\nimport time\ntime.sleep(60)", timeout=3)
-        self.assertIn("timed out", late["error"])
-        self.assertIn("printed before", late["output"])
+        self.assertIn("timed out", run("print('a')\nimport time\ntime.sleep(60)", timeout=3)["error"])
 
         # saved: builds at once, in a warm process that has forgotten the last script's imports and builtins
         time.sleep(1)

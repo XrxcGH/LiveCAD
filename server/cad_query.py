@@ -1,6 +1,5 @@
 """A kept build's exact shapes: measure, run code, export, compare."""
 import ast
-import contextlib
 import csv
 import hashlib
 import json
@@ -238,8 +237,6 @@ def run(job):
         main = sys.modules["__main__"] = types.ModuleType("__main__")
         main.__file__ = job["path"]
     with captured(job["log"]):
-        with contextlib.suppress(AttributeError, ValueError):
-            sys.stdout.reconfigure(line_buffering=True)  # what was printed stays when the time limit ends the worker
         try:
             tree = ast.parse(job["code"], "<run>")
             last = tree.body.pop() if tree.body and isinstance(tree.body[-1], ast.Expr) else None

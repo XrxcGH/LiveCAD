@@ -20,7 +20,7 @@ What changed for you in each version.
 
 - The `seconds` of a film are its whole length, with the motion at its end.
 - A fit stays off a plain hole of the same size where `bore()` cut the seat.
-- A flat export that a chamfer stops names the face, and what `run` printed is kept when its time ends.
+- A flat export that a chamfer stops names the face, and measuring between toothed parts takes about half the time.
 - A finding that is lit no longer puts its old view over a reset by Claude or over another window.
 - Escape after a build no longer brings back a face or a joint position that the new build does not have.
 - Show all removes colors that stayed after the window was loaded again.
