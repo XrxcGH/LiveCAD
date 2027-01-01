@@ -149,5 +149,13 @@ class Fit(unittest.TestCase):
         self.assertIn("fit", [name for name, _ in said])
 
 
+class Number(unittest.TestCase):
+    def test_one_number_on_two_parts(self):
+        pages = [(item(label=f"GBX-101 {n}", number="GBX-101"), [{}]) for n in ("A", "B")]
+        [one] = gaps(pages)
+        self.assertEqual((one["rule"], one["parts"]), ("number", ["GBX-101 A", "GBX-101 B"]))
+        self.assertIn("on 2 different parts", one["text"])
+
+
 if __name__ == "__main__":
     unittest.main()

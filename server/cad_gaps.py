@@ -165,9 +165,16 @@ def part_gaps(item, sheets):
 def gaps(pages):
     """[{"rule", "text", "parts"}] of [(item, sheets)] of all made parts of an export, the worst first. `unseen`: the
     screws were not looked at."""
-    found = {}
+    found, numbers = {}, {}
     for item, sheets in pages:
+        if item.get("number"):
+            numbers.setdefault(item["number"], []).append(item["label"])
         for one in part_gaps(item, sheets):
             found.setdefault(one, {})[item["label"]] = None
+    for value, parts in numbers.items():
+        if len(parts) > 1:
+            text = (f"The number {value} is on {len(parts)} different parts. Give each its own, or place copies if they are "
+                    "meant to be equal.")
+            found["number", text] = dict.fromkeys(parts)
     return [{"rule": name, "text": text, "parts": list(parts)}
             for (name, text), parts in sorted(found.items(), key=lambda one: ORDER.index(one[0][0]))]
