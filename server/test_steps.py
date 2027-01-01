@@ -93,7 +93,7 @@ class Case(unittest.TestCase):
         out = self.out()
         with cad_steps.watched():
             parts = [("a", "a", None, (None, None), make().wrapped, extra)]
-            worker.save(parts, [], [], self.data, out, self.number)
+            worker.save(parts, [], [], [], self.data, out, self.number)
             part = self.model(out)["parts"][0]
             held = set(HEADERS)
             reply = cad_steps.make(self.data, parts, {"a": part["mesh"]}, 120)
