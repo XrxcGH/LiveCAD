@@ -28,7 +28,8 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Simulations, B
         self.shots = {}  # id -> [Event, png]
         self.model = None
         self.build = {"status": "setup", "id": 0, "seconds": None, "progress": None, "log": "", "error": None,
-                      "shown": None, "previous": None, "summary": None, "change": None}
+                      "shown": None, "previous": None, "summary": None, "change": None, "at_once": 0}
+        self.began = None  # the path of a project whose script had no parts yet
         self.view = new_view()
         self.measure = None
         self.notes = []

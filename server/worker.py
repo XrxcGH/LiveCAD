@@ -129,7 +129,7 @@ class Clean:
             found[name] += list(getattr(module, "__path__", []))
         for name, files in found.items():
             if any(not os.path.normcase(os.path.abspath(f)).startswith(installed) for f in files):
-                del sys.modules[name]
+                sys.modules.pop(name, None)
         for name in ("ocp_vscode",):
             sys.modules.pop(name, None)
         os.chdir(self.cwd)

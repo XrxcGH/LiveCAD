@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,11 @@ def stat(path):
 
 def same_box(a, b):
     return all(abs(x - y) < 1e-4 for x, y in zip(sum(a["bbox"], []), sum(b["bbox"], [])))
+
+
+def made(refs):
+    """The numbers of the made parts among these, without those of sub-assemblies, which a block of a layout has."""
+    return {found.group() for ref in refs if (found := re.match(r"[A-Z]{2,6}-\d{3}(?<!00)(?= )", ref.split("/")[-1]))}
 
 
 class Builder:
@@ -187,6 +193,7 @@ class Builder:
             elif reply.get("new"):  # nothing to show or to keep yet
                 shutil.rmtree(out, ignore_errors=True)
                 self.model["title"] = reply["new"]
+                self.began = path
                 self.build.update(status="new", error=None)
                 self.done = generation
                 self.touch()
@@ -228,6 +235,9 @@ class Builder:
                 previous = prior["id"]
             except (OSError, ValueError, KeyError, TypeError):
                 pass  # its files are gone or damaged
+        # the first build of an opened file says nothing of how it came to be, and the first one of a new project does
+        at_once = len(made(parts) - made(before)) if change or self.began == path else 0
+        self.began = None
         changed = set(change["changed"]) if change else set()
         keep = lambda ref: part_of(ref) in parts and not ("#" in ref and part_of(ref) in changed)
         view = self.view
@@ -250,7 +260,8 @@ class Builder:
         self.shown_path = path
         self.follow()
         self.weigh()
-        self.build.update(status="ok", error=None, shown=number_, previous=previous, summary=summary, change=change)
+        self.build.update(status="ok", error=None, shown=number_, previous=previous, summary=summary, change=change,
+                          at_once=at_once)
         name = os.path.basename(path)
         entry = {"id": number_, "time": time.time(), "path": path, "name": name, "seconds": seconds,
                  "summary": summary, "change": change, "mass": self.weighed, "previous": previous}
