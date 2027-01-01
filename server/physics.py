@@ -59,6 +59,7 @@ FAST = 500.0              # m/s: beyond this the numbers are nonsense
 GRIP = 0.5
 G = 9.80665
 MEAN = 0.01               # s: a raw peak at a stop or a contact depends on the time step, the mean over this does not
+NO_ARM = 1e-3             # m: a moment of less than this times the force is rounding, or something small that turns
 
 
 class BlewUp(ValueError):
@@ -771,6 +772,10 @@ def loads(machine, run):
     strength.from_run reads with it: the joints that it carries, and for one on the fixed frame the others there.
 
     All of it is the mean over MEAN around that instant, and `raw` is how many times higher the peak of a single step is.
+    Teeth or a belt push the part that the joint moves, and not the one that holds it. For a joint on the fixed frame,
+    "frame" has the instants at which the most goes into the frame, where those are others.
+    `size` is that most, in N·m or N. The moment in it is about the point of the joint's line closest to what the joint
+    moves: the joint's own point may be anywhere on that line, where a steady weight would hide the rest.
     """
     names, joints = run.names, [machine.script.joints[n] for n in run.names]
     axes, units = [np.array(j["direction"]) for j in joints], [machine.unit(n) for n in names]
@@ -783,6 +788,14 @@ def loads(machine, run):
         d = names.index(driver)
         drive[:, n] += got
         drive[:, d] -= got * ratio * units[n] / units[d]
+    moved = {name: np.zeros(4) for name in names}  # [kg, x, y, z] in m as built, also through other joints
+    for name in names:
+        body, above = machine.bodies["joint", name], name
+        kg, center = machine.model.body_mass[body], machine.model.body_ipos[body] + machine.origin["joint", name]
+        while above:
+            moved[above] += kg * np.array([1, *center])
+            above = machine.script.joints[above]["on"]
+    along = [(moved[n][1:] / moved[n][0] - np.array(j["point"]) / 1000) @ axis for n, j, axis in zip(names, joints, axes)]
 
     def held(n, what, span=slice(None)):
         """In the axes of the part that holds the joint: a steady push is steady there, however fast the joint spins."""
@@ -796,19 +809,40 @@ def loads(machine, run):
 
     half, found = round(MEAN / 2 / run.step), {}
     low, high = np.maximum(steps - half, 0), np.minimum(steps + half + 1, len(steps))
+
+    def peaks(k, frame):
+        """{"moment": (step, raw, size), "force": ...}: the largest means through joint k, or into the `frame`."""
+        most, sizes = {}, {}
+        for what, kind in (("moment", "hinge"), ("force", "slide")):
+            through = getattr(run, what)[1:, k] - drive[:, k, None] * axes[k] * (frame and joints[k]["kind"] == kind)
+            if what == "moment":
+                through = through - along[k] * np.cross(axes[k], run.force[1:, k])
+            total = np.vstack([np.zeros(3), turned(through, axes[k], angle[:, k]).cumsum(0)])
+            sizes[what] = np.linalg.norm(total[high] - total[low], axis=1) / (high - low)
+            i = int(np.argmax(sizes[what]))
+            size = sizes[what][i]
+            most[what] = i, np.linalg.norm(through, axis=1).max() / size if size > 1e-9 else 1, size
+        if most["moment"][2] < NO_ARM * most["force"][2]:
+            i, raw, _ = most["force"]
+            most["moment"] = i, raw, sizes["moment"][i]
+        return most
+
     for k, name in enumerate(names):
-        found[name], body = {}, machine.bodies["joint", name]
+        body = machine.bodies["joint", name]
         read = [n for n, j in enumerate(joints) if n == k or j["on"] == name or not (j["on"] or joints[k]["on"])]
-        for what in ("moment", "force"):
-            total = np.vstack([np.zeros(3), held(k, what).cumsum(0)])
-            sizes = np.linalg.norm(total[high] - total[low], axis=1) / (high - low)
-            i = int(np.argmax(sizes))
-            raw, span = np.linalg.norm(getattr(run, what)[:, k], axis=1).max(), slice(low[i], high[i])
-            found[name][what] = {
-                "t": i * run.step, "raw": raw / sizes[i] if sizes[i] > 1e-9 else 1,
-                "center": (machine.model.body_ipos[body] + machine.origin["joint", name]) * 1000,
-                **{key: getattr(run, key)[1:][span, k].mean(0) for key in ("pull", "turning", "speeding")},
-                "joints": {names[n]: means(n, span) for n in read}}
+
+        def instant(i, raw, size):
+            span = slice(low[i], high[i])
+            return {"t": i * run.step, "raw": raw, "size": size,
+                    "center": (machine.model.body_ipos[body] + machine.origin["joint", name]) * 1000,
+                    **{key: getattr(run, key)[1:][span, k].mean(0) for key in ("pull", "turning", "speeding")},
+                    "joints": {names[n]: means(n, span) for n in read}}
+
+        whole = peaks(k, False)
+        found[name] = {what: instant(*peak) for what, peak in whole.items()}
+        if not joints[k]["on"]:
+            frame = {what: instant(*peak) for what, peak in peaks(k, True).items() if peak != whole[what]}
+            found[name].update({"frame": frame} if frame else {})
     return rounded(found, 6)
 
 

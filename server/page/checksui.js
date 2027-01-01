@@ -82,7 +82,7 @@ function found(checks, weighed) {
     return {
       key: `overlap ${o.a} ${o.b} ${o.kind}`, title: `${reds[0]} and ${blues[0]}${times}`,
       value: words(length(o.depth)), text: `${fit ? 'Fit or thread' : 'Take the same space'}, ${words(volume(o.volume))}`,
-      more: [`Red: ${reds.join(', ')}. Blue: ${blues.join(', ')}.`], refs: [...a, ...b], highlight: { ...paint(a, FIRST), ...paint(b, SECOND) },
+      more: [`Red: ${reds.join(', ')}. Blue: ${blues.join(', ')}.`, ...(o.hint ? [o.hint] : [])], refs: [...a, ...b], highlight: { ...paint(a, FIRST), ...paint(b, SECOND) },
     };
   };
   const byVolume = [...overlaps].sort((a, b) => b.volume - a.volume);

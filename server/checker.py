@@ -33,6 +33,26 @@ def stands(part, place):
     return all(abs(a - b) <= (1e-4 if i < 12 else 0.01) for i, (a, b) in enumerate(zip(place, matrix)))
 
 
+def pulls_alike(joint, was, now, pulls):
+    """Has the weight that a joint moves, [kg, x, y, z], kept its moment about the joint within 5 percent?
+
+    Once as a whole, and once as the `pulls` of the run turn it, in g: one that stands straight above has hardly any.
+    """
+    along = sum((c - p) * d for c, p, d in zip(was[1:], joint["point"], joint["direction"]))
+    # from the closest point of the joint's line: its own point may be anywhere on it, and far away
+    foot = [p + along * d for p, d in zip(joint["point"], joint["direction"])]
+    moment, moment_now = ([kg * (c - f) for c, f in zip(center, foot)] for kg, *center in (was, now))
+    change = [b - a for a, b in zip(moment, moment_now)]
+
+    def turning(v):
+        return max(math.hypot(*(v[i - 2] * pull[i - 1] - v[i - 1] * pull[i - 2] for i in range(3))) for pull in pulls)
+
+    # an arm under 10 mm counts as 10: 5 percent of the nothing of a balanced wheel would be a hair's move
+    least = 10 * was[0]
+    return (math.hypot(*change) <= 0.05 * max(math.hypot(*moment), least)
+            and turning(change) <= 0.05 * max(turning(moment), least * max(math.hypot(*pull) for pull in pulls)))
+
+
 SETTINGS = {"paper": lambda v: v in ("mm", "inch"), "projection": lambda v: v in ("third", "first"),
             **{key: lambda v: type(v) is str for key in ("tolerance", "finish", "drawn_by")}}
 
@@ -254,23 +274,34 @@ class Checker:
     def against_run(self, source, run, refs, reactions):
         """(what makes the loads that a study took from a run wrong by now, what to know about them). Call with the lock held."""
         name, holder = source["run"], source["holder"]
-        if type(run) is not dict or not {"id", "joints", "mass"} <= run.keys():
-            return [f"The run {name} is gone. Simulate the machine with that name again, then save the script."], []
+        if type(run) is not dict or not {"id", "joints", "weights", "loads"} <= run.keys():
+            return [f"The run {name} is gone or not complete. Simulate the machine with that name again, then save the script."], []
         if run["id"] != source["id"]:
             return [f"{name} was simulated again after this build. Save the script again to take the new loads."], []
-        wrong, told, mass = [], [], self.moved_mass()
-        for joint in [*([holder] if holder else []), *source["carried"]]:
-            was, now, kg = run["joints"][joint], self.joints.get(joint), run["mass"][joint]
-            if not now:
-                wrong.append(f"There is no joint {joint} now: simulate {name} again.")
-            elif (math.dist(was["point"], now["point"]) > 0.01 or math.dist(was["direction"], now["direction"]) > 1e-4
-                  or any(was[key] != now[key] for key in ("kind", "on"))):
+        wrong, told, weights = [], [], self.moved_mass()
+        felt = [*([holder] if holder else []), *source["carried"]]
+        ties = [{one, joint["follows"][0]} for joints in (run["joints"], self.joints) for one, joint in joints.items() if joint["follows"]]
+        for joint in felt:  # it grows: the plate of a motor also feels the arm that follows it, through the teeth or the belt
+            for tie in ties:
+                if joint in tie:
+                    felt += tie - set(felt)
+        for joint in felt:
+            was, now = run["joints"].get(joint), self.joints.get(joint)
+            if not was or not now:
+                wrong.append(f"There is no joint {joint} {'now' if was else 'in the simulation'}: simulate {name} again.")
+                continue
+            weight, pulls = run["weights"][joint], [run["loads"][joint][what]["pull"] for what in ("moment", "force")]
+            if (math.dist(was["point"], now["point"]) > 0.01 or math.dist(was["direction"], now["direction"]) > 1e-4
+                or any(was[key] != now[key] for key in ("kind", "on", "limits", "follows"))):
                 wrong.append(f"{joint} is not as it was in the simulation: simulate {name} again.")
-            elif math.isnan(mass[joint]):
+            elif math.isnan(weights[joint][0]):
                 wrong.append(f"A part that {joint} moves has no mass: set its material, and simulate {name} again.")
-            elif abs(mass[joint] - kg) > 0.05 * kg:
-                wrong.append(f"{joint} moved {kg:.3g} kg in the simulation and moves {mass[joint]:.3g} kg now: "
+            elif abs(weights[joint][0] - weight[0]) > 0.05 * weight[0]:
+                wrong.append(f"{joint} moved {weight[0]:.3g} kg in the simulation and moves {weights[joint][0]:.3g} kg now: "
                              f"simulate {name} again.")
+            elif not pulls_alike(was, weight, weights[joint], pulls):
+                wrong.append(f"The center of what {joint} moves is {math.dist(weight[1:], weights[joint][1:]):.3g} mm from where "
+                             f"it was in the simulation: simulate {name} again.")
         parts = [self.parts[ref] for ref in refs]
         if not any(stands(part, source["place"]) for part in parts):  # a copy elsewhere took the study along
             wrong.append("Call study after the part is in its place.")

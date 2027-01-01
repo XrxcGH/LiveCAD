@@ -220,7 +220,7 @@ def material_of(shape):
 
 
 CATALOG = tuple(f"bd_warehouse.{module}" for module in (  # the modules of parts that are bought
-    "fastener", "bearing", "bushing", "open_builds", "o_rings", "retaining_ring", "shaft_key", "sprocket"))
+    "fastener", "bearing", "bushing", "flange", "open_builds", "o_rings", "retaining_ring", "shaft_key", "sprocket"))
 
 
 def bought(shape):
@@ -256,6 +256,15 @@ def extra_of(shape, ref, inside=False):
     notes = extra.get("drawing", {})
     if not isinstance(notes, dict) or not notes.keys() <= DRAWN:
         raise ValueError(f"{ref} has a drawing that is not a dict of {', '.join(sorted(DRAWN))}.")
+    module, threads = type(shape).__module__, {}  # the diameters at which it is meant to reach into another part
+    if module == "bd_warehouse.fastener" and hasattr(shape, "thread_pitch"):  # a washer has none
+        threads = {shape.thread_diameter: shape.thread_size}
+        if type(shape).__name__ == "HeatSetNut":
+            threads[shape.nut_diameter] = "Knurl"
+    elif module == "bd_warehouse.retaining_ring" and hasattr(shape, "ring_dict"):  # drawn as it is before it is fitted
+        threads = {shape.ring_dict["d2"]: "Groove"}
+    if threads:
+        extra["drawing"] = {"threads": [{"diameter": d, "text": text} for d, text in threads.items()], **notes}
     if extra.get("process", "wire") not in (*PROCESSES, "wire"):
         raise ValueError(f"{ref} has the process {extra['process']!r}. Use one of: {', '.join(PROCESSES)}, wire.")
     try:
@@ -282,7 +291,7 @@ def parts_of(roots):
     """Walk the trees. Returns (ref, label, color, material, shape in global position, extra) per part, the joints, and the mass limits."""
     used, given, parts, joints, limits = set(), set(), [], [], []
 
-    def walk(shape, parent, fallback, color, forced, unit=None, carrier=None, sold=None, counts=()):
+    def walk(shape, parent, fallback, color, forced, unit=None, carrier=None, sold=None, counts=(), kit=False):
         # a name from a file reaches Claude: no line breaks of any kind, and no essay
         label = "".join(c if c.isprintable() else "_" for c in str(shape.label or fallback or "part"))[:80]
         label = label.replace("/", "_").replace("#", "_")
@@ -292,6 +301,11 @@ def parts_of(roots):
             n += 1
             ref = f"{base}~{n}"
         used.add(ref)
+        # kit: in an assembly of open_builds that the script did not call bought itself. A process or an order that it sets
+        # on a child there makes that a piece of its own, which is still bought when it has no process.
+        own = getattr(shape, "process", None)
+        if kit and (own is not None or order_of(shape) is not None):
+            unit, sold, kit = None, None, own is None
         if unit is not None and sold is None and order_of(shape) is not None:
             raise ValueError(f"{ref} has an order but is inside {unit}, which comes in one piece. "
                              "Put the order on that assembly.")
@@ -307,9 +321,10 @@ def parts_of(roots):
             counts = (*counts, len(limits))  # by index: a part's ref may be shortened
             limits.append({"ref": ref, "max": round(float(most) * 1000, 6)})
         if shape.children:
-            outermost = unit is None and bought(shape)
+            outermost = unit is None and (kit or bought(shape))
             if outermost:
                 unit = ref  # it comes as one piece, whatever it is drawn of
+                kit = kit or own is None and type(shape).__module__ == "bd_warehouse.open_builds"
             if (order := order_of(shape)) is not None:
                 if unit is None:
                     raise ValueError(f'{ref} has an order but is not bought. Set its process to "bought", '
@@ -317,7 +332,7 @@ def parts_of(roots):
                 if outermost:
                     sold = checked(order, ref)
             for child in shape.children:
-                walk(child, ref + "/", None, color, forced, unit, carrier, sold, counts)
+                walk(child, ref + "/", None, color, forced, unit, carrier, sold, counts, kit)
         elif shape._wrapped is not None and not shape.wrapped.IsNull():
             placed = shape.wrapped.Located(shape.global_location.wrapped)
             material = material_of(shape)
@@ -330,9 +345,11 @@ def parts_of(roots):
                 n += 1
                 short = f"{base}~{n}"
             given.add(short)
-            extra = extra_of(shape, short, unit is not None)
+            extra = extra_of(shape, short, kit or unit is not None)
+            if kit:
+                extra.setdefault("process", "bought")
             if unit and short == ref:
-                extra |= {"process": "bought", "unit": unit}
+                extra |= {"process": "bought", "unit": unit, **({"kit": True} if kit else {})}
                 extra.pop("order", None)  # what comes in one piece is ordered as one
                 if sold:
                     extra["order"] = sold

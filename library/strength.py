@@ -137,7 +137,8 @@ def from_run(name, holder, carried, peak="moment", share=1):
         raise ValueError(f"There is no run {name!r} in {file.name}, which has {', '.join(map(repr, runs)) or 'none'}. "
                          f"To make it, {again}")
     run, frame = runs[name], "the fixed frame"
-    if not isinstance(run, dict) or not {"id", "standing", "gravity", "joints", "loads"} <= run.keys():
+    if (not isinstance(run, dict) or not {"id", "standing", "gravity", "joints", "loads"} <= run.keys()
+            or any("size" not in one.get("moment", ()) for one in run["loads"].values())):
         raise ValueError(f"The run {name!r} in {file.name} is damaged: {again}")
     joints, changed = run["joints"], f"If the machine has changed since, {again}"
     for joint in [*([] if holder is None else [holder]), *carried]:
@@ -156,11 +157,18 @@ def from_run(name, holder, carried, peak="moment", share=1):
         raise ValueError(f"The run {name!r} used stand(), so its frame moved too, and what it felt is not kept: "
                          "from_run cannot give the loads of a part on the frame.")
 
-    def most(joint):
-        return float(np.linalg.norm(run["loads"][joint][peak]["joints"][joint][peak]))
+    def most(what):
+        """The instant at which the most goes through a joint into the frame."""
+        found = [{**one, **one.get("frame", {})}[what] for one in map(run["loads"].get, carried)]
+        return max(found, key=lambda one: one["size"])
 
-    through = max([holder] if holder is not None else carried, key=most, default=None)
-    instant = run["loads"][through][peak] if through is not None else {"raw": 1, "joints": {}}
+    if holder is not None:
+        instant = run["loads"][holder][peak]
+    elif carried:
+        # an arm under 1 mm is no moment, as for server/physics.py
+        instant = most("force" if most("moment")["size"] < 1e-3 * most("force")["size"] else peak)
+    else:
+        instant = {"raw": 1, "joints": {}}
     then = instant["joints"]
     source = {"run": name, "id": run["id"], "holder": holder, "carried": list(carried), "raw": instant["raw"],
               "held": None if holder is None else float(np.linalg.norm(then[holder]["force"]))}

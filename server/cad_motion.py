@@ -145,7 +145,7 @@ def pairs_of(build, joints):
     boxes = np.array([build.parts[r]["bbox"] for r in refs], float)
     corners = np.array([[(b[i][0], b[j][1], b[k][2]) for i in (0, 1) for j in (0, 1) for k in (0, 1)] for b in boxes])
     body = [joints.body[r] for r in refs]
-    units = [build.parts[r].get("unit") or r for r in refs]
+    units = [r if build.parts[r].get("kit") else build.parts[r].get("unit") or r for r in refs]
     found = []
     for name, joint in joints.all.items():
         limits = joint["limits"] or ([-180, 180] if joint["kind"] == "hinge" else None)
