@@ -100,6 +100,8 @@ export function displayItems() {
 // ---- The window's menu ----
 
 const THEMES = [['light', 'Light'], ['dark', 'Dark'], ['app', 'Same as the app']];
+// What the parts are colored by. Only how they are shown: materials, masses, and files stay as they are.
+const COLORS = [['materials', 'Materials'], ['assemblies', 'Sub-assemblies']];
 export const unitItems = () => [['Millimeters and grams', false], ['Inches and pounds', true]].map(([label, on]) =>
   ({ label, checked: inInches() === on, run: () => { setInches(on); app.unitsChanged(); } }));
 export const historyItems = () => [
@@ -113,6 +115,8 @@ export function mainItems() {
     ...innerWidth < 700 ? [{ heading: 'Panels' }, ...Object.entries(PANELS).map(([id, p]) => ({ label: p.label, icon: p.icon, run: () => openDock(id) })), '-'] : [],
     { heading: 'Theme' },
     ...THEMES.map(([value, label]) => ({ label, checked: (store('cad-theme') ?? 'light') === value, run: () => { store('cad-theme', value); app.themeChanged(); } })),
+    '-', { heading: 'Colors' },
+    ...COLORS.map(([value, label]) => ({ label, checked: (store('cad-colors') ?? 'materials') === value, run: () => { store('cad-colors', value); app.refresh(); } })),
     '-', { heading: 'Units' }, ...unitItems(),
     '-', { label: 'Show parts being made', checked: showingMade(), run: () => setShowingMade(!showingMade()) },
     '-', { heading: 'Mouse' },

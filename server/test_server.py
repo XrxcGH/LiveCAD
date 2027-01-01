@@ -797,7 +797,7 @@ result = Box(1, 1, 1)
         build = state["build"]
         parts = self.parts(state)
         self.assertEqual((parts["peg"]["material"], parts["peg"]["density"]), ("alu_g6061_t6", 2.7))
-        self.assertEqual(parts["peg"]["color"], "#a9aeb5")  # like aluminum, not the catalog's near white
+        self.assertEqual(parts["peg"]["color"], "#d4d7db")  # like aluminum, not the catalog's near white
         self.assertIsNone(parts["box"]["material"])
         self.assertEqual(state["mass"]["missing"], ["box"])
         self.assertAlmostEqual(state["mass"]["total"], 2.7, places=6)
@@ -810,7 +810,7 @@ result = Box(1, 1, 1)
         colors = {m["name"]: m["color"] for m in catalog}
         self.assertEqual([colors[n] for n in ("mildsteel_g1018_cold_drawn", "gold_pure", "silver_pure", "hardwood_oak",
                                               "engineeredwood_mdf", "hardwood_beech")],
-                         ["#a3a6ab", "#f2cc6c", "#eeeeec", "#b8925f", "#b29370", "#c79e73"])
+                         ["#4e586a", "#f2cc6c", "#eeeeec", "#b8925f", "#b29370", "#c79e73"])
         petg = next(m for m in catalog if m["name"] == "petg_generic")
         self.assertEqual((petg["group"], petg["density"]), ("plastics", 1.27))
         for refs, values in ((["box"], {"material": "unobtainium"}), (["box"], {"density": 0}),
@@ -1217,7 +1217,7 @@ result = Compound(label="M", children=[post, bar])
         self.assertEqual(film()[0], 409)  # no page
         for body in ({"path": "film.mp4"}, {"path": str(self.folder / "film.exe")}, {"size": [63, 64]},
                      {"size": [641, 480]}, {"size": [8192, 64]}, {"fps": 61}, {"fps": 0}, {"seconds": 3601},
-                     {"speed": 0}, {"speed": 1, "seconds": 1}, {"gap": 0}, {"camera": "x"}, {"specs": 1}, {"steps": 1}, {"nonsense": 1}, {"from": -1},
+                     {"speed": 0}, {"speed": 1, "seconds": 1}, {"gap": 0}, {"camera": "x"}, {"specs": 1}, {"steps": 1}, {"nonsense": 1}, {"from": -1}, {"colors": "rainbow"},
                      {"path": str(self.folder / "no" / "film.mp4")}):
             self.assertEqual(film(**body)[0], 400, body)
 

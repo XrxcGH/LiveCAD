@@ -11,9 +11,9 @@ const finish = (rough, metal = 0, opacity) => ({ rough, metal, opacity });
 const FINISHES = [
   // metals
   [/black.?oxide/, finish(0.5, 0.8)],
-  [/anodi[sz]ed/, finish(0.43, 0.65)],
+  [/anodi[sz]ed/, finish(0.3, 0.5)],
   [/as_built/, finish(0.68, 0.7)], // printed metal
-  [/alumin|alu_|^al\d/, finish(0.46, 0.7)],
+  [/alumin|alu_|^al\d/, finish(0.26, 0.95)],
   [/52100/, finish(0.16, 0.95)],
   [/stainless/, finish(0.2, 0.95)],
   [/silver/, finish(0.18, 1)],
@@ -52,15 +52,44 @@ export function finishOf(name, group = '') {
   return /metal/i.test(group) ? { rough: 0.38, metal: 0.8 } : PLASTIC;
 }
 
-export function resolve(info, look = {}, materials = new Map()) {
+// What a bought part looks like where its name says which catalog part it is and the script gave it no material.
+const CATALOG = [
+  [/screw.*(stainless|a2|a4)\b/i, '#dde1e5', finish(0.2, 0.95)],
+  [/screw.*zinc/i, '#c9ced4', finish(0.25, 0.95)],
+  [/screw.*(iso ?(4762|4026|4027|4028|4029|7380|10642)|din ?912)/i, '#2c2e33', finish(0.42, 0.8)], // alloy steel: black oxide
+];
+function catalogLook(info, name) {
+  const label = info.label ?? '';
+  const found = !name && CATALOG.find(([pattern]) => pattern.test(label));
+  return found ? [found[1], found[2]] : null;
+}
+
+// Calm colors that stay apart for color-blind people, one for each sub-assembly of the top level.
+const GROUPS = ['#5f86b3', '#d09a5c', '#5fa08a', '#b187a8', '#cdbb68', '#8abcd3', '#b87766', '#8c8fc0'];
+const HARDWARE = /screw|bolt|nut\b|washer|bearing|ring\b|key\b|pin\b/i;
+export const groupOf = ref => { const path = ref.split('/'); return path.length > 2 ? path[1] : null; };
+const listed = new WeakMap(); // model -> its sub-assemblies
+// What `resolve` takes as `groups` where the colors are by sub-assembly ('assemblies'), else null.
+export function groupsFor(colors, model) {
+  if (colors !== 'assemblies' || !model) return null;
+  if (!listed.has(model)) listed.set(model, [...new Set(model.parts.map(p => groupOf(p.ref)).filter(Boolean))]);
+  return listed.get(model);
+}
+
+// `groups`: the sub-assemblies in their order, where the view colors by them.
+export function resolve(info, look = {}, materials = new Map(), groups = null) {
   const own = look[info.ref] ?? {};
   const name = own.material ?? info.material ?? null;
   const material = materials.get(name);
-  const finish = finishOf(name, material?.group);
-  // A color a person set wins; then the script's own, which the build sends; then the material's.
-  const chosen = own.color ?? (own.material ? null : info.color);
+  // A color a person set wins; then the script's own, which the build sends; then the sub-assembly's, the
+  // catalog's, and the material's.
+  // The build also sends the material's color as the script's; that one was not chosen by anyone.
+  const chosen = own.color ?? (own.material || info.color === materials.get(info.material)?.color ? null : info.color);
+  const group = chosen || !groups || HARDWARE.test(info.label ?? '') ? -1 : groups.indexOf(groupOf(info.ref));
+  const known = !chosen && !own.material && group < 0 ? catalogLook(info, name) : null;
+  const finish = group >= 0 ? { rough: 0.45, metal: 0.25, opacity: finishOf(name, material?.group).opacity } : known?.[1] ?? finishOf(name, material?.group);
   return {
-    color: chosen ?? material?.color ?? GRAYS[pick(info.label ?? info.ref)],
+    color: chosen ?? (group >= 0 ? GROUPS[group % GROUPS.length] : known?.[0] ?? material?.color ?? (own.material ? null : info.color) ?? GRAYS[pick(info.label ?? info.ref)]),
     opacity: own.opacity ?? finish.opacity ?? 1,
     rough: finish.rough,
     metal: finish.metal,

@@ -5,7 +5,7 @@ import { createNav, PRESETS } from './nav.js';
 import { api, listen, lookQueue, viewSync } from './net.js';
 import { $, say, store, dialogId, closeDialog, syncDialog, placeDialog, setPlacer, initDialog, initMenu } from './ui.js';
 import { loadBuild, sweep } from './meshes.js';
-import { faceColors, resolve } from './looks.js';
+import { faceColors, groupsFor, resolve } from './looks.js';
 import { splitRef, partRefs } from './refs.js';
 import { app } from './store.js';
 import { buildTree, updateTree, initTree } from './tree.js';
@@ -46,7 +46,7 @@ const sendLook = lookQueue(complain);
 app.preset = PRESETS[store('cad-mouse')] ? store('cad-mouse') : 'onshape';
 const viewer = app.viewer = createViewer($('gl'), () => { cube(viewer.cam); readout.placeOverlays(); },
   (ref, move) => update({ moves: { ...view.moves, [ref]: move } }), offset => setSection({ offset }));
-const lookOf = part => resolve(part.info, app.state?.look, app.materials);
+const lookOf = part => resolve(part.info, app.state?.look, app.materials, groupsFor(store('cad-colors'), app.viewer.model));
 viewer.lookOf = part => ({ ...lookOf(part), faces: faceColors(part.ref, app.state?.look) });
 viewer.cutRange = cutRange;
 Object.assign(app, { update, refresh, go, fit, fitted, setCamera, animate, stopAnimation, heading: () => animation?.to ?? viewer.cam, settle: () => animation?.finish(), look: lookOf, contextMenu, statusChanged: () => renderStatus(lost) });

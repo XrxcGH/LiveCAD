@@ -1532,6 +1532,15 @@ def being_made(page, api, load, base, folder, errors):
     assert not errors, errors
 
 
+# "Sub-assemblies" gives each its own color. A screw stays metal, and a color that the script chose stays.
+COLORED = """async () => {
+  const { resolve, groupsFor } = await import('/static/looks.js');
+  const parts = ['m/drive/shaft', 'm/frame/plate', 'm/frame/Socket Head Cap Screw ISO 4762', 'm/frame/red']
+    .map(ref => ({ ref, info: { ref, label: ref.split('/').at(-1), color: ref.endsWith('red') ? '#ff0000' : null } }));
+  return ['materials', 'assemblies'].map(by => parts.map(p => resolve(p.info, {}, new Map(), groupsFor(by, { parts })).color));
+}"""
+
+
 def basics(page, api, load, picture, model):
     """The view, a film, pictures, and a report."""
     state = api("open", {"path": str(model), "wait": 240})
@@ -1539,6 +1548,9 @@ def basics(page, api, load, picture, model):
     load("light")
     assert page.locator("#tree .part").count() >= 3, "the tree lacks parts"
     readable(page)
+    plain, grouped = page.evaluate(COLORED)
+    assert grouped[0] != grouped[1] and grouped[:2] != plain[:2], ("no color of its own", plain, grouped)
+    assert plain[2:] == grouped[2:] == ["#2c2e33", "#ff0000"], ("a screw or a chosen color changed", plain, grouped)
 
     run_tool(page, "Properties panel")
     box = page.locator("#gl").bounding_box()
