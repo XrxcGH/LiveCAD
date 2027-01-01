@@ -34,6 +34,7 @@ MODELED = "a modeled thread"
 LEVEL = "a hole as wide as the screw: plain, or tapped and drawn at the thread's diameter"
 FOREIGN = "a nut or an insert that is not of bd_warehouse"
 MISBUILT = "a nut or an insert whose shape is not as bd_warehouse builds it"
+FACETED = "a hole without a round face, as in a mesh from an STL file"
 # "Hex Nut", "locknut", "HexNut(M5-0.8)", "nut_1032", "Threaded insert"
 NAMED = re.compile(r"(?i)(nut|insert)s?(?![a-z])")
 
@@ -132,6 +133,13 @@ def around(build, y, rel, tip):
     return bool((low[:2] < 0).all() and (high[:2] > 0).all() and low[2] < -PLAY and high[2] > PLAY - tip)
 
 
+def walled(build, y, rel, tip, inner, outer):
+    """Does part `y` have the wall of a hole around the shank: points of its mesh between these two radii?"""
+    points = solid(build, y).points @ rel[:3, :3].T + rel[:3, 3]
+    radius = np.hypot(points[:, 0], points[:, 1])
+    return int(((radius >= inner) & (radius <= outer) & (points[:, 2] <= PLAY) & (points[:, 2] >= -tip - PLAY)).sum()) >= 6
+
+
 def along(a, axis, low, high, rel, tip):
     """Lines of a part in the screw's frame, cut to those parallel to it and beside its shank.
 
@@ -184,6 +192,8 @@ def look(build, x, y, rel):
             share = min(max(float(-at[i] @ way / (way @ way or 1)), 0), 1)
             if math.hypot(*(at[i] + share * way)) < radius[i]:
                 return found + [["open", 0, float(2 * radius[i]), float(start[i]), float(end[i])]]
+    if not found and walled(build, y, rel, tip, (d - MINOR * screw["pitch"]) * TOO_NARROW / 2, d):
+        return [["faceted", *unread]]
     return found
 
 
@@ -234,7 +244,7 @@ def judge(build, ref, beside, told, materials, whole):
                 why = OPEN
                 continue
             if what in ("modeled", "foreign", "misbuilt"):
-                maybe = {"modeled": MODELED, "foreign": FOREIGN, "misbuilt": MISBUILT}[what]
+                maybe = {"modeled": MODELED, "foreign": FOREIGN, "misbuilt": MISBUILT, "faceted": FACETED}[what]
                 continue
             if what == "hole":
                 if wide > 2 * d:  # a bore that the screw stands in, not its clearance hole
@@ -371,7 +381,7 @@ def bolts(build, kept, seconds, materials={}):
         says = [json.dumps(f or bool(NAMED.search(p["label"])), sort_keys=True) for f, p in zip(fasteners, parts)]
         for n, (x, y) in enumerate(zip(first.tolist(), second.tolist())):
             mark = hashlib.blake2b(stamps[n].tobytes() + (says[x] + says[y]).encode(), digest_size=12).hexdigest()
-            key = f"bolt1:{parts[x]['mesh']}:{parts[y]['mesh']}:{mark}"
+            key = f"bolt2:{parts[x]['mesh']}:{parts[y]['mesh']}:{mark}"
             if key not in kept and key not in waiting:
                 waiting[key] = x, y, rel[n]
             beside.setdefault(x, []).append((refs[y], key))

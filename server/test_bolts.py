@@ -268,6 +268,12 @@ class NotChecked(Case):
         self.skipped("a slot, a teardrop, or a hole that is open to one side",
                      joint(clamp=6) | {"top": of(plate(0, 6) - slot), "screw": cap(6, 16)})
 
+    def test_a_hole_of_flat_faces(self):
+        """As a mesh from an STL file has it: nothing says that there is no thread."""
+        hole = b.Pos(0, 0, -12) * b.extrude(b.RegularPolygon(2.1, 24), 12)
+        self.skipped("a hole without a round face, as in a mesh from an STL file",
+                     {"top": plate(0, 8.5, [(5.5, 0, 0)]), "base": of(plate(-12, 0) - hole), "screw": cap(8.5, 16)})
+
     def test_screw_of_a_step_file(self):
         file = os.path.join(self.folder.name, "screw.step")
         b.export_step(SocketHeadCapScrew("M5-0.8", 16), file)
