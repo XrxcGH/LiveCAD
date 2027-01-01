@@ -27,7 +27,7 @@ def part(shape, label):
 
 
 def joints_in(root):
-    parts, joints, _ = parts_of([(root, "Model", None)])
+    parts, joints, *_ = parts_of([(root, "Model", None)])
     return Joints(joints, {ref: extra for ref, *_, extra in parts})
 
 

@@ -391,10 +391,18 @@ def cover(data, width, tall):
     return [image or P(missing(path), SMALL), Spacer(0, 24), *lines]
 
 
+def unsure(requirements):
+    """(how many are neither met nor not met, what they are)."""
+    left = [r.get("result") for r in requirements if r.get("result") not in ("met", "not met")]
+    return len(left), "not checked or not known" if "not known" in left else "not checked"
+
+
 def requirement_counts(requirements):
     met = sum(r.get("result") == "met" for r in requirements)
     failed = sum(r.get("result") == "not met" for r in requirements)
-    return f"Met: {met}. Not met: {failed}. Not checked: {len(requirements) - met - failed}."
+    (left, what), by_hand = unsure(requirements), sum(bool(r.get("by_hand")) for r in requirements)
+    return (f"Met: {met}. Not met: {failed}. {what.capitalize()}: {left}."
+            + (f" Results written by hand, not measured: {by_hand}." if by_hand else ""))
 
 
 def findings(checks):
@@ -405,7 +413,7 @@ def findings(checks):
         count = len(items(checks, "overlaps")) + len(items(checks, "motion")) + len(items(checks, "loose"))
         count += sum(len(items(m, "findings")) for m in items(checks, "making"))
         count += len(items(checks.get("screws") or {}, "findings"))
-        count += sum(s.get("ok") is False for s in items(checks, "strength")) + (checks.get("over") or 0)
+        count += sum(s.get("ok") is False for s in items(checks, "strength")) + (checks.get("over") or 0) + (checks.get("broken") or 0)
     return f"{count:,}"
 
 
@@ -418,7 +426,7 @@ def summary_lists(data):
     """The lists of the business summary, as (heading, lines of markup, where the rest is)."""
     s = data.get("summary") or {}
     unmet = [markup(f"{said(r.get('result') or 'not checked').capitalize()}: {said(r.get('requirement'))} "
-                    f"({said(r.get('value'))})")
+                    f"({said(r.get('measured') or r.get('value'))})")
              for r in items(data, "requirements") if r.get("result") != "met"]
     decisions = [f"{markup(said(d.get('what')))}. Why: {markup(said(d.get('why')))}".replace("..", ".")
                  for d in items(s, "decisions")]
@@ -504,7 +512,12 @@ def requests_section(data, width):
 
 
 def requirements_section(data, width):
-    rows = [[str(n), *(said(r.get(k)) for k in ("requirement", "value", "source", "check", "result"))]
+    def checked(r):
+        how = (f"{'Measured in this build' if r.get('result') in ('met', 'not met') else 'Not known'}: {r['measured']}" if r.get("measured")
+               else "Result written by hand, not measured" if r.get("by_hand") else None)
+        return stacked(markup(said(r.get("check"))), markup(how)) if how else said(r.get("check"))
+
+    rows = [[str(n), *(said(r.get(k)) for k in ("requirement", "value", "source")), checked(r), said(r.get("result"))]
             for n, r in enumerate(items(data, "requirements"), 1)]
     if not rows:
         return [P("No requirements were recorded.")]
@@ -780,11 +793,11 @@ def checks_section(data, width):
         if rows else [P("No strength studies were recorded.")]
     out += block(heading("Strength", H2), strength, width)
 
-    open_checks = sum(r.get("result") not in ("met", "not met") for r in items(data, "requirements"))
+    open_checks, what = unsure(items(data, "requirements"))
     lines = [f"Strength was studied for the cases listed above ({len(cases):,}). Nothing else was studied for strength."
              if cases else "No part was studied for strength."]
     if open_checks:
-        lines.append(f"Requirements not checked: {open_checks:,} (see section 2).")
+        lines.append(f"Requirements {what}: {open_checks:,} (see section 2).")
     lacking = (data.get("summary_of_model") or {}).get("missing_mass")
     if lacking:
         lines.append(f"Parts with no recorded mass: {num(lacking)}.")

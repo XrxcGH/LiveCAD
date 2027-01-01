@@ -648,6 +648,27 @@ def fixed(page, api, load, picture, folder, errors):
     page.locator(".check-row.entry", has_text="Not a closed solid: overlaps with it can be missed, as built or in motion.").wait_for(timeout=240_000)
     page.locator(".checks-head b", has_text="Passed, 1 part not checked").wait_for(timeout=240_000)
     assert page.locator(".checks-head.passed").count() == 0, "a surface that is not checked passes"
+
+    # What the script requires comes first, and a click shows it in the pose that it was measured in.
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    last = machine.read_text("utf-8")
+    machine.write_text(sound.replace("children=pins)]", "children=pins), plate]").replace("show(", "from require import require\n"
+                       "require(plate, 'Clear', gap=12, to='pin', pose={'Swing': 90})\nrequire(plate, 'Width', size=(30, None, None))\n"
+                       "require(pins[0], 'Pin mass', mass=0.0005)\nshow("), "utf-8")
+    broken = page.locator(".check-row.entry.bad", has_text="10 mm between plate and pin")
+    broken.wait_for(timeout=240_000)
+    for i, texts in enumerate((("Requirements", "1 of 3 broken"), ("Clear", "Broken"), ("Pin mass", "1 part has no mass"), ("Width", "Kept"))):
+        row = page.locator(f"#check-{i}").inner_text()
+        assert all(text in row for text in texts), row
+    wait_until(page, "app.viewer.model.parts.length === 3 && app.viewer.model.id === app.state.build.shown")
+    broken.click()
+    view = settle()["view"]
+    assert view["pose"] == {"Swing": 90} and "machine/plate" in view["highlight"] and len(view["highlight"]) == 2, view
+    page.keyboard.press("Escape")
+    assert settle()["view"]["pose"] == {}, "the model stays in the pose of a requirement"
+    machine.write_text(last, "utf-8")
+    broken.wait_for(state="detached", timeout=240_000)
+    wait_until(page, "app.viewer.model.id === app.state.build.shown")
     page.locator("#dockClose").click()
 
     # A build that is played back lists its own parts, without those that it took out.

@@ -7,6 +7,9 @@ export type Note = { id: number; ref: string | null; text: string; by: string; d
 
 export type Activity = { id: number; kind: string; by: string; text: string; refs: string[]; ok: boolean | null }
 
+// `ok` is null when it is not known whether it is kept. `ref` is empty when no part that is shown has it.
+export type Requirement = { name: string; ref: string; ok: boolean | null; text: string; refs: string[]; pose: Record<string, number> }
+
 export type CadState = {
   rev: number
   pages: number
@@ -19,7 +22,10 @@ export type CadState = {
     log: string
     error: { message: string; file: string | null; line: number | null; traceback: string | null } | null
     shown: number | null
-    summary: { parts: number; volume: number; area: number; bbox: [Point, Point]; warnings: string[] } | null
+    summary: { parts: number; volume: number; area: number; bbox: [Point, Point]; warnings: string[]
+      requirements?: Requirement[] // what the script requires, measured in this build; the mass limits with a name are in `mass`
+      dropped?: string[] // names that the build before had, or had on more parts
+    } | null
     change: { volume: number; added: string[]; removed: string[]; changed: string[] } | null
   }
   view: {
@@ -30,7 +36,7 @@ export type CadState = {
     pose: Record<string, number>
   }
   // In grams; `missing` of a limit is how many of its parts have no mass: those in `missing` and in `surfaces`.
-  mass: { total: number; center: Point; missing: string[]; surfaces?: string[]; limits?: { ref: string; mass: number; max: number; missing: number }[] } | null
+  mass: { total: number; center: Point; missing: string[]; surfaces?: string[]; limits?: { ref: string; mass: number; max: number; missing: number; name?: string }[] } | null
   checks: Checks | null
   simulation: Simulation | null
   look: Record<string, { material?: string | null; density?: number | null; color?: string | null }>

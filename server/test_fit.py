@@ -44,7 +44,7 @@ class Case(unittest.TestCase):
         self.number = 0
 
     def make(self, extra={}, **shapes):
-        return self.saved([(ref, ref, None, (None, None), shape.wrapped, extra.get(ref, {})) for ref, shape in shapes.items()], [], [])
+        return self.saved([(ref, ref, None, (None, None), shape.wrapped, extra.get(ref, {})) for ref, shape in shapes.items()], [], [], [])
 
     def saved(self, *model):
         self.number += 1
@@ -320,31 +320,36 @@ class Kept(Case):
         self.assertEqual(len(found["overlaps"]), 5)
 
 
+def modules():
+    """100 modules of 25 parts in 20 sizes: two plates, four posts with screws, and blocks in between."""
+    screw = SocketHeadCapScrew("M5-0.8", 10, simple=True)
+    shapes = {}
+    kinds = {}
+    for kind in range(20):
+        high, wide = 20 + kind, 60 + kind * 0.5
+        plate = box(0, 0, 0, wide, wide, 4)
+        corners = [(x, y) for x in (8, wide - 8) for y in (8, wide - 8)]
+        for x, y in corners:
+            plate -= rod(2.75, 0, 4, x, y)
+        post = rod(5, 4, 4 + high) - rod(2.1, 4, 4 + high)
+        block = box(0, 0, 4, 8, 8, 8 + kind * 0.1)
+        one = [plate, b.Pos(0, 0, high + 4) * plate]
+        for x, y in corners:
+            one += [b.Pos(x, y, 0) * post, b.Pos(x, y, high + 8) * screw, b.Pos(x, y, 0) * b.Rot(180) * screw]
+        one += [b.Pos(18 + 9 * (i % 3), 18 + 9 * (i // 3), 0) * block for i in range(9)]
+        one += [b.Pos(20, 46, 4) * rod(3, 0, high), b.Pos(40, 46, 4) * rod(3 + kind * 0.01, 0, high)]
+        kinds[kind] = one
+    for module in range(100):
+        kind = module % 20
+        place = b.Pos((module % 10) * (60 + 9.5), (module // 10) * 80, 0)
+        for i, shape in enumerate(kinds[kind]):
+            shapes[f"m{module}/p{i}"] = place * shape
+    return shapes
+
+
 class Speed(Case):
     def test_2500_parts(self):
-        """100 modules of 25 parts in 20 sizes: two plates, four posts with screws, and blocks in between."""
-        screw = SocketHeadCapScrew("M5-0.8", 10, simple=True)
-        shapes = {}
-        kinds = {}
-        for kind in range(20):
-            high, wide = 20 + kind, 60 + kind * 0.5
-            plate = box(0, 0, 0, wide, wide, 4)
-            corners = [(x, y) for x in (8, wide - 8) for y in (8, wide - 8)]
-            for x, y in corners:
-                plate -= rod(2.75, 0, 4, x, y)
-            post = rod(5, 4, 4 + high) - rod(2.1, 4, 4 + high)
-            block = box(0, 0, 4, 8, 8, 8 + kind * 0.1)
-            one = [plate, b.Pos(0, 0, high + 4) * plate]
-            for x, y in corners:
-                one += [b.Pos(x, y, 0) * post, b.Pos(x, y, high + 8) * screw, b.Pos(x, y, 0) * b.Rot(180) * screw]
-            one += [b.Pos(18 + 9 * (i % 3), 18 + 9 * (i // 3), 0) * block for i in range(9)]
-            one += [b.Pos(20, 46, 4) * rod(3, 0, high), b.Pos(40, 46, 4) * rod(3 + kind * 0.01, 0, high)]
-            kinds[kind] = one
-        for module in range(100):
-            kind = module % 20
-            place = b.Pos((module % 10) * (60 + 9.5), (module // 10) * 80, 0)
-            for i, shape in enumerate(kinds[kind]):
-                shapes[f"m{module}/p{i}"] = place * shape
+        shapes = modules()
         self.assertEqual(len(shapes), 2500)
         build, kept = self.make(**shapes), {}
 

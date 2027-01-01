@@ -329,6 +329,21 @@ class Report(unittest.TestCase):
         _, text = self.make({"checks": {"findings": 2, "over": 0, "loose": [["A"], ["B"], ["C"]]}})
         self.assertRegex(" ".join(text.split()), "Check findings Time worked Tokens( Not recorded){3} 2 ")
 
+    def test_what_was_measured_and_what_was_written_by_hand(self):
+        row = {"value": "5 mm", "source": "Page 4", "check": "Gap"}
+        _, text = self.make({"checks": {"fits": 0, "broken": 1}, "requirements": [
+            {**row, "requirement": "Clear", "result": "not met", "measured": "4.99 mm between A and B, at least 5"},
+            {"requirement": "Width", "result": "not known", "measured": "X 9.9 ± 0.2 mm, at most 10", "source": "None in requirements.md"},
+            {**row, "requirement": "Finish", "result": "met", "by_hand": True}]})
+        flat = " ".join(text.split())
+        for said in ("Met: 1. Not met: 1. Not checked or not known: 1. Results written by hand, not measured: 1.",
+                     "Not met: Clear (4.99 mm between A and B, at least 5)", "Measured in this build: 4.99 mm between A and B",
+                     "Not known: X 9.9 ± 0.2 mm, at most 10",
+                     "None in requirements.md", "Result written by hand, not measured", "Requirements not checked or not known: 1"):
+            self.assertIn(said, flat)
+        self.assertNotIn("Measured in this build: X", flat)
+        self.assertRegex(flat, "Check findings Time worked Tokens( Not recorded){3} 1 ")
+
     def test_what_to_order(self):
         link = "https://example.com/91290A140"
         line = {"part": "Socket screw", "number": "91290A140", "needed": 120, "pack": 100, "packs": 2, "price": 14.25,

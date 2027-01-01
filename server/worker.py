@@ -32,6 +32,7 @@ from cad_materials import catalog
 from cad_memory import memory
 from cad_mesh import HEADERS, Placer, hex_color, write
 from cad_query import Build, diff, export, measure, nested, run
+from cad_require import judged, lost
 from cad_script import SHOWN, Empty, captured, collect, described, imported, new_project, parts_of, run_script
 
 
@@ -55,6 +56,7 @@ def build(job):
     path, out, data = job["path"], job["out"], job["data"]
     before = set(sys.modules)
     deps, reply = [], {}
+    asked = sys._live_cad_required = {}  # the names that library/require.py is called with
     with captured(job["log"]):
         try:
             stem, suffix = os.path.splitext(os.path.basename(path))
@@ -67,7 +69,10 @@ def build(job):
                 read = b.import_brep if suffix.lower() == ".brep" else b.import_step
                 roots = [(read(path), stem, None)]
             if not reply.get("new"):
-                reply["summary"] = save(*parts_of(roots), data, out, job["id"])
+                parts, joints, limits, required = parts_of(roots)
+                reply["summary"] = save(parts, joints, limits, required, data, out, job["id"])
+                if gone := lost(asked, [*required, *limits]):
+                    reply["summary"]["requirements"] = [*reply["summary"].get("requirements", ()), *gone]
             if job["materials"]:
                 reply["materials"] = catalog()
         except BaseException as e:
@@ -76,7 +81,7 @@ def build(job):
     return reply
 
 
-def save(parts, joints, limits, data, out, build_id):
+def save(parts, joints, limits, required, data, out, build_id):
     """Write model.json and the meshes it needs; return the summary."""
     placer, entries, warnings, headers = Placer(data), [], [], []
     told = 0.0
@@ -102,7 +107,8 @@ def save(parts, joints, limits, data, out, build_id):
             "area": sum(h["area"] for h in headers),
             "bbox": [[min(x[0][k] for x in boxes) for k in range(3)],
                      [max(x[1][k] for x in boxes) for k in range(3)]],
-            "warnings": warnings}
+            "warnings": warnings,
+            **({"requirements": judged(Build(data, build_id), required, limits)} if required else {})}
 
 
 # ---------- the process ----------

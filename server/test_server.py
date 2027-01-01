@@ -992,7 +992,7 @@ result = Box(1, 1, 1)
 
     def test_6da_the_persons_modules_win(self):
         names = ("history", "look", "app", "checks", "pool", "films", "queries", "builder", "routes", "server", "worker",
-                 "binder", "checker", "report", "stock", "strength", "orders")
+                 "binder", "checker", "report", "stock", "strength", "orders", "require")
         folder = self.folder / "mine"
         folder.mkdir()
         for name in names:
@@ -1087,6 +1087,25 @@ result = Box(1, 1, 1)
             build = self.open("limits.py", script.format(most=most))["build"]
             self.assertEqual(build["status"], "error", most)
             self.assertRegex(build["error"]["message"], "arm has a max_mass of .*in kg", most)
+
+    def test_6gb_requirements(self):
+        script = ("from build123d import *\nfrom require import require\nblock = Box(10, 10, 10)\nblock.label = 'block'\n"
+                  "require(block, 'Width', size=({most}, None, None))\nrequire(block, 'Block mass', mass=0.002)\n"
+                  "arm = Compound(label='arm', children=[block])\n{last}\nresult = arm\n")
+        plain = self.open("plain.py", "from build123d import *\nresult = Box(1, 1, 1)\n")
+        self.assertEqual(set(plain["build"]["summary"]), {"parts", "volume", "area", "bbox", "warnings"})
+        state = self.open("required.py", script.format(most=9, last="require(arm, 'Arm', value=2, least=1)"))
+        found = {one["name"]: (one["ok"], one["text"]) for one in state["build"]["summary"]["requirements"]}
+        self.assertEqual(found, {"Width": (False, "X 10 mm, at most 9"), "Arm": (True, "2, at least 1")}, state["build"])
+        self.assertEqual(state["mass"]["limits"], [{"ref": "arm/block", "name": "Block mass", "max": 2, "mass": 0, "missing": 1}])
+        self.look(["arm/block"], density=3)
+        checks = self.server.ok("/api/check", {"wait": 300})
+        self.assertEqual(checks["activity"][-1]["text"], "Checks found 2 things to look at")  # the width, and the mass
+        # The arm loses what it had: said once, by the build that lost it.
+        for last, dropped in ("block = None", ["Arm"]), ("block = 1", None):
+            self.write("required.py", script.format(most=10, last=last))
+            summary = self.server.ok("/api/state?wait=60")["build"]["summary"]
+            self.assertEqual((summary.get("dropped"), [one["ok"] for one in summary["requirements"]]), (dropped, [True]))
 
     def test_6h_joints(self):
         script = """from build123d import *
@@ -1477,6 +1496,64 @@ class Units(unittest.TestCase):
             self.show(2)
             self.until(self.checked(2))
         self.assertEqual(app.activity[-1]["text"], "Passed, 1 limit and 2 parts not checked")
+
+    def test_a_broken_requirement_is_a_trouble_and_one_not_known_is_said(self):
+        app, one = self.app, {"name": "Width", "ref": "M", "text": "9 mm, at most 8", "refs": ["M"], "pose": {}}
+        app.weighed = {"limits": []}
+        with mock.patch.object(app, "fit_and_making"), mock.patch.object(app, "studies"):
+            for number_, (oks, said) in enumerate((([True], "All checks passed"), ([True, None], "Passed, 1 not known"),
+                                                   ([None, False], "Checks found 1 thing to look at")), 1):
+                with app.cond:
+                    self.show(number_)
+                    app.build["summary"]["requirements"] = [{**one, "ok": ok} for ok in oks]
+                self.until(self.checked(number_))
+                self.assertEqual(app.activity[-1]["text"], said)
+        self.assertEqual(app.checked()["broken"], 1)  # the report counts it too
+
+    def test_a_requirement_that_is_gone_is_said_once(self):
+        app, path = self.app, str(self.folder / "a.py")
+        app.by = "user"
+        one = lambda name, ref: {"name": name, "ref": ref, "ok": True if ref else None, "text": "", "refs": [], "pose": {}}
+        builds = (([one("Clear", "M/Leg"), one("Clear", "M/Leg~2"), one("Width", "M")], None, "Built 0 parts"),
+                  ([one("clear ", "M/Leg"), one("Width", "M")], ["Clear (left on 1 of 2 parts)"], "No change. Requirements gone: Clear (left on 1 of 2 parts)"),
+                  ([one("Clear", "M/Leg"), one("Clear", "M/Leg~2"), one("Width", "M"), one("New", "M")], None, "No change"),
+                  ([one("Clear", ""), one("New", "M")], ["Width"], "No change. Requirements gone: Width"),  # "Clear" says so itself
+                  ([one("New", "M"), one("New", "M/Leg")], ["Clear"], "No change. Requirements gone: Clear"), ([], ["New"], "No change. Requirements gone: New"),
+                  ([], None, "No change"))
+        for number_, (requirements, dropped, said) in enumerate(builds, 1):
+            (self.folder / f"b{number_}").mkdir()
+            (self.folder / f"b{number_}" / "model.json").write_text('{"parts": [], "joints": [], "limits": []}', "utf-8")
+            with self.subTest(number_), app.cond:
+                app.accept(number_, path, {"parts": 0, "volume": 0, "requirements": requirements}, 1)
+                self.assertEqual((app.build["summary"].get("dropped"), app.activity[-1]["text"]), (dropped, said))
+
+    def test_the_report_takes_what_was_measured(self):
+        from binder import with_results
+        from checks import required
+        summary = {"requirements": [{"name": name, "ref": ref, "ok": ok, "text": text} for name, ref, ok, text in (
+            ("height,  Arm up", "M", False, "Z 2012 mm, at most 2000"), ("Clear", "M/Leg", True, "6 mm"), ("Clear", "M/Leg~2", None, "4.8 ± 0.3 mm"),
+            ("New", "M", True, "3, at least 2"))]}
+        mass = {"limits": [{"ref": "M", "name": "Mass", "mass": 50000.01, "max": 50000, "missing": 0}, {"ref": "M/A", "mass": 1, "max": 2, "missing": 0},
+                           {"ref": "M/B", "name": "B", "mass": 1, "max": 2, "missing": 3}]}
+        written = [{"requirement": " Height, arm up ", "result": "Met", "source": "Page 4"}, {"requirement": "clear"}, {"requirement": "Mass", "result": "met"},
+                   {"requirement": "Finish", "result": "Met", "measured": "a column of the person"}, {"requirement": "Noise"}]
+        twice = [{"requirement": "Mass", "value": "50 kg"}, {"requirement": "mass", "value": "5 kg", "result": "met"}, {"requirement": "Noise", "result": "met"}, {"requirement": "Noise"}]
+        self.assertEqual([(r["result"], r["measured"], r["by_hand"]) for r in with_results(twice, required({}, {"limits": mass["limits"][:1]}))], [
+            *[("not known", "50.00001 kg, at most 50. 2 rows have this name", False)] * 2, ("met", None, True), ("not checked", None, False)])
+        for hand in "-", "open", "Not checked yet":
+            self.assertEqual([(r["result"], r["by_hand"]) for r in with_results([{"requirement": "Noise", "result": hand}], [])], [(hand.lower(), False)])
+        reason = {"name": "Clear", "ok": None, "text": "There is nothing outside of it."}
+        self.assertEqual(with_results([], [reason] * 2)[0]["measured"], "There is nothing outside of it. There are 2 with this name, and this is the worst")
+        weights = lambda mass, most: required({}, {"limits": [{"ref": "M", "name": "M", "mass": mass, "max": most, "missing": 0}]})[0]["text"]
+        self.assertEqual([weights(0.04, 0.05), weights(1234567000, 2e9), weights(999.5, 1000), weights(0.000012, 0.00002)], [
+            "0.04 g, at most 0.05", "1234570 kg, at most 2000000", "0.9995 kg, at most 1", "0.000012 g, at most 0.00002"])
+        rows = with_results(written, required(summary, mass))
+        self.assertEqual([(r["requirement"].strip(), r["result"], r["measured"], r["by_hand"]) for r in rows], [
+            ("Height, arm up", "not met", "Z 2012 mm, at most 2000", False),
+            ("clear", "not known", "4.8 ± 0.3 mm. There are 2 with this name, and this is the worst", False),
+            ("Mass", "not met", "50.00001 kg, at most 50", False), ("Finish", "met", None, True), ("Noise", "not checked", None, False),
+            ("New", "met", "3, at least 2", False), ("B", "not known", "1 g, at most 2, without 3 of its parts that have no mass", False)])
+        self.assertEqual((rows[0]["source"], rows[-1]["source"]), ("Page 4", "None in requirements.md"))
 
     def test_a_material_is_checked_again_after_a_rest(self):
         app = self.app

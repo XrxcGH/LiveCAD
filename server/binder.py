@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path
 
 from cad_processes import PROCESSES
-from checks import Bad, need, number, strings
+from checks import Bad, need, number, required, same_name, strings
 from history import NUMBERED, add_line, built_text, read_lines
 from cad_orders import listed
 from pool import HERE
@@ -85,6 +85,29 @@ def noted(file):
         if kind:
             out[kind] += [{k: v for k, v in row.items() if v} for row in rows if row.get(kind)]
     return out
+
+
+def with_results(written, measured):
+    """The rows of requirements.md with their results: what the build measured wins over what was written there.
+    One that has no row there gets one."""
+    found = {}
+    for one in measured:
+        found.setdefault(same_name(one["name"]), []).append(one)
+
+    def outcome(ones):
+        worst = min(ones, key=lambda one: (False, None, True).index(one["ok"]))
+        more = f". There are {len(ones)} with this name, and this is the worst" if len(ones) > 1 else ""
+        return {"result": {False: "not met", None: "not known", True: "met"}[worst["ok"]], "measured": worst["text"].rstrip(".") + more, "by_hand": False}
+
+    rows, there = [], Counter(same_name(row["requirement"]) for row in written)
+    for row in written:
+        name, by_hand = same_name(row["requirement"]), (row.get("result") or "not checked").lower()
+        new = outcome(found[name]) if name in found else {"result": by_hand, "by_hand": by_hand in ("met", "not met"), "measured": None}
+        if name in found and there[name] > 1:  # which row it is of cannot be known
+            new |= {"result": "not known", "measured": f"{new['measured']}. {there[name]} rows have this name"}
+        rows.append({**row, **new})
+    return rows + [{"requirement": ones[0]["name"], "source": "None in requirements.md", **outcome(ones)}
+                   for name, ones in found.items() if name not in there]
 
 
 def end_tree(process):
@@ -275,6 +298,7 @@ class Binder:
         limits = self.weighed["limits"]
         return {"build": c["build"], "seconds": c["seconds"], "error": c["error"],
                 "findings": self.troubles(), "limits": len(limits), "over": sum(one["mass"] > one["max"] for one in limits), "open": self.open_limits(),
+                "broken": self.requirements(False),
                 "fits": sum(o["kind"] == "fit" for o in c["overlaps"]),
                 "overlaps": list(cuts.values()),
                 "screws": {"checked": c["screws"]["checked"],
@@ -316,12 +340,13 @@ class Binder:
                                 for e in self.history.values()
                                 if os.path.normcase(e["path"]) == os.path.normcase(self.shown_path)],
                      "files": saved(read_lines(self.data / "activity.jsonl", "id"))}
+            measured = required(self.build["summary"], self.weighed)
             beside = Path(self.shown_path).parent
         notes, told = noted(beside / "requirements.md"), self.recorded()
         facts |= {k: v for k, v in told.items() if k != "windows"}
         facts |= {k: body.get(k) for k in ("prepared_for", "prepared_by", "paper")}
         facts["plan"] = {"name": body.get("plan"), "windows": told["windows"]}
-        facts["requirements"] = [{**r, "result": (r.get("result") or "not checked").lower()} for r in notes["requirement"]]
+        facts["requirements"] = with_results(notes["requirement"], measured)
         facts["documents"] = [{**d, "title": d["document"], "used_for": d.get("used for")} for d in notes["document"]]
         facts["summary"] = {**{k: body.get(k) for k in (*TEXTS, *LISTS)},
                             "decisions": [{"what": d["decision"], "why": d.get("why")} for d in notes["decision"]]}
@@ -343,7 +368,7 @@ class Binder:
         with self.cond:
             self.say("export", f"Saved {os.path.basename(path)}", by, detail=path)
             self.touch()
-        lost = [what for what, there in (("requirements", notes["requirement"]), ("documents", notes["document"]),
+        lost = [what for what, there in (("requirements", facts["requirements"]), ("documents", notes["document"]),
                                          ("decisions", notes["decision"]), ("pictures", facts["pictures"]),
                                          ("checks of this build", facts["checks"]), ("requests", told["requests"])) if not there]
         return {"path": path, "pages": answer["pages"], "missing": lost, "undrawn": undrawn,

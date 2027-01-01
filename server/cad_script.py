@@ -4,6 +4,7 @@ import contextlib
 import json
 import numbers
 import os
+import re
 import sys
 import tokenize
 import traceback
@@ -308,14 +309,24 @@ def shown_color(shape, name, color):
     return color_of(name) or color if stands_in(color, finished) else color
 
 
-def parts_of(roots):
-    """Walk the trees. Returns (ref, label, color, material, shape in global position, extra) per part, the joints, and the mass limits."""
-    used, given, parts, joints, limits = set(), set(), [], [], []
+def in_ref(label):
+    """A label as it stands in a ref. A name from a file reaches Claude: no line breaks of any kind, and no essay."""
+    return "".join(c if c.isprintable() else "_" for c in str(label))[:80].replace("/", "_").replace("#", "_")
 
-    def walk(shape, parent, fallback, color, forced, unit=None, carrier=None, sold=None, counts=(), kit=False, threaded=None):
-        # a name from a file reaches Claude: no line breaks of any kind, and no essay
-        label = "".join(c if c.isprintable() else "_" for c in str(shape.label or fallback or "part"))[:80]
-        label = label.replace("/", "_").replace("#", "_")
+
+def called(path, label):
+    """Is a part or an assembly of this path called so? One that is there more than once is, each time."""
+    return any(f"/{name}/" in f"/{p}/" for p in (path, re.sub(r"~\d+(?=/|$)", "", path)) for name in (label, in_ref(label)))
+
+
+def parts_of(roots):
+    """Walk the trees. Returns (ref, label, color, material, shape in global position, extra) per part, the joints, the
+    mass limits, and what library/require.py asks for, each with the refs of its parts."""
+    used, given, parts, joints, limits, paths, required = set(), set(), [], [], [], [], []
+
+    def walk(shape, parent, fallback, color, forced, unit=None, carrier=None, sold=None, counts=(), kit=False, threaded=None,
+             needs=()):
+        label = in_ref(shape.label or fallback or "part")
         ref = base = parent + label
         n = 1
         while ref in used:
@@ -335,12 +346,19 @@ def parts_of(roots):
             carrier = len(joints)
             trsf = shape.global_location.wrapped.Transformation()
             joints.append((ref, shape.joint, [[trsf.Value(row, column) for column in range(1, 5)] for row in range(1, 4)]))
+        wanted = list(getattr(shape, "_required", ()))
         if (most := getattr(shape, "max_mass", None)) is not None:
             if isinstance(most, bool) or not isinstance(most, numbers.Real) or not 0 < most < 1e30:
                 raise ValueError(f"{ref} has a max_mass of {most!r:.40}. Write its limit in kg, "
                                  "a number above 0, such as part.max_mass = 2.5.")
             counts = (*counts, len(limits))  # by index: a part's ref may be shortened
             limits.append({"ref": ref, "max": round(float(most) * 1000, 6)})
+            if named := next((one for one in reversed(wanted) if one.get("mass") == most), None):
+                limits[-1]["name"] = named["name"]
+                wanted.remove(named)
+        for one in wanted:
+            needs = (*needs, len(required))
+            required.append({**one, "ref": ref, "refs": []})
         if shape.children:
             outermost = unit is None and (kit or bought(shape))
             if outermost:
@@ -354,7 +372,7 @@ def parts_of(roots):
                     sold = checked(order, ref)
             modeled = fastener_of(shape)  # with a modeled thread it is a body and a thread: the body stands for it
             for i, child in enumerate(shape.children):
-                walk(child, ref + "/", None, color, forced, unit, carrier, sold, counts, kit, None if i else modeled)
+                walk(child, ref + "/", None, color, forced, unit, carrier, sold, counts, kit, None if i else modeled, needs)
         elif shape._wrapped is not None and not shape.wrapped.IsNull():
             placed = shape.wrapped.Located(shape.global_location.wrapped)
             material = material_of(shape)
@@ -381,16 +399,22 @@ def parts_of(roots):
                 extra["joint"] = carrier
             if counts:
                 extra["limits"] = list(counts)
+            for i in needs:
+                required[i]["refs"].append(short)
+            paths.append(ref)
             parts.append((short, label, shown_color(shape, material[0], color), material, placed, extra))
 
     # a color given to show() wins over the shapes' own, as in ocp_vscode
     for shape, name, color in roots:
         walk(shape, "", name, None, color)
-    joints = joints_of(joints)
+    joints = joints_of(joints, required)
     for *_, extra in parts:
         if "joint" in extra:
             extra["joint"] = joints[extra["joint"]]["name"]
-    return parts, joints, limits
+    for one in required:
+        if "to" in one:
+            one["others"] = [part[0] for part, path in zip(parts, paths) if called(path, one["to"])]
+    return parts, joints, limits, required
 
 
 class Empty(Exception):

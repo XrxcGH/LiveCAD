@@ -457,6 +457,8 @@ def decode(tree, shapes):
         made.append(out := cls.__new__(cls))
         for name, value in node[2].items():
             out.__dict__[name] = walk(value)
+        for one in out.__dict__.get("_required", ()):  # as if require was called again, which notes the name
+            sys.__dict__.setdefault("_live_cad_required", {})[one["name"]] = None
         for child in out.__dict__.get("_NodeMixin__children", ()):
             child.__dict__["_NodeMixin__parent"] = out
         return out

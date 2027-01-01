@@ -460,6 +460,39 @@ test('a build, a check, and a look name the mass limits', async ($, on) => {
   expect(String((await $.tool.call({ tool: 'mcp__live-cad__look', refs: ['asm/post'], density: 2 })).result)).toContain(over)
 })
 
+test('a build, a check, and a look name the requirements that are not kept', async ($, on) => {
+  const one = (name: string, ok: boolean | null, text: string) => ({ name, ref: 'asm', ok, text, refs: ['asm'], pose: {} })
+  const requirements = [one('Height', false, 'Z 2012 mm, at most 2000'), one('Gap', null, 'No time left in this build.'), one('Width', true, 'X 9 mm, at most 10'),
+    ...Array.from({ length: 21 }, (_, n) => one(`Room ${n}`, false, '1 mm between A and B, at least 2'))]
+  const limits = [{ ref: 'asm', name: 'Mass', mass: 5000.004, max: 5000, missing: 0 }, { ref: 'asm/post', name: 'Post mass', mass: 1, max: 2, missing: 3 },
+    { ref: 'asm/pin', name: 'Pin mass', mass: 1, max: 2, missing: 0 }, { ref: 'asm/base', mass: 1, max: 2, missing: 0 }]
+  const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [] }
+  const build = { ...OK.build, summary: { ...OK.build.summary!, requirements, dropped: ['Reach', 'Reduction'] } }
+  await begin($, on, { state: { ...OK, build, checks, mass: { ...OK.mass!, limits } } })
+  const broken = 'REQUIREMENT BROKEN: Height: Z 2012 mm, at most 2000\n'
+  const built = String((await $.tool.call({ tool: 'mcp__live-cad__inspect' })).result)
+  expect(built).toContain(broken)
+  expect(built).toContain('REQUIREMENT BROKEN: Room 18: 1 mm between A and B, at least 2\nand 3 more\n')
+  expect(built).toContain('Requirement not known to be kept: Gap: No time left in this build.\n')
+  expect(built).toContain('Requirement not known to be kept: Post mass: asm/post 1 of 2 g, without 3 parts that have no mass\n')
+  expect(built).toContain('Requirements kept: 2\n')
+  expect(built).toContain('Requirements that are gone since the build before: Reach, Reduction. ')
+  expect(built).toContain('a boolean, a fillet, or a mirror drops it')
+  expect(built).not.toContain('OVER ITS MASS LIMIT')
+  expect(built).toContain('Mass limits kept: asm/base 1 of 2 g')
+  expect(built).not.toContain('Mass limits not known')
+  const checked = String((await $.tool.call({ tool: 'mcp__live-cad__check' })).result)
+  expect(checked).toContain(broken)
+  expect(checked).not.toContain('nothing wrong')
+  expect(checked).not.toContain('Reach')  // the build said it
+  // A look can change a mass, and no size or gap.
+  const looked = String((await $.tool.call({ tool: 'mcp__live-cad__look', refs: ['asm/post'], density: 2 })).result)
+  expect(looked).toContain('REQUIREMENT BROKEN: Mass: asm 5.000004 of 5 kg')
+  expect(looked).toContain('Requirement not known to be kept: Post mass: ')
+  expect(looked).not.toContain('Height')
+  expect(looked).not.toContain('Gap')
+})
+
 test('a strength study tells buckling and the lowest frequency', async ($, on) => {
   const one = { refs: ['asm/post'], ok: false, safety: 10.8, needs: 2, stress: 25, where: [0, 0, 0], deflection: 0.1, limit: null, buckling: 1.4, frequency: 202.7, above: 250, notes: [] }
   const checks = { build: 1, seconds: 2, running: false, error: null, overlaps: [], loose: [], motion: [], making: [], strength: [one], unclosed: ['asm/skin'] }

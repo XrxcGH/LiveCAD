@@ -49,7 +49,7 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
     "error": null,                 // or { "message", "file", "line", "traceback" }
     "shown": 6,                    // last good build, the one to draw; null before the first
     "previous": 5,                 // the good build before it, for compare; or null
-    "summary": { "parts": 2, "volume": 21000.0, "area": 9000.0, "bbox": [[x,y,z],[x,y,z]], "warnings": ["post is not a valid solid"] },
+    "summary": { "parts": 2, "volume": 21000.0, "area": 9000.0, "bbox": [[x,y,z],[x,y,z]], "warnings": ["post is not a valid solid"] },   // with requirements and dropped, see Requirements
     "change": { "volume": -120.0, "added": [], "removed": [], "changed": ["bracket/post"] }   // against previous; or null
   },
   "view": {
@@ -171,6 +171,22 @@ After the other checks, each joint goes through its limits while the others stay
 A script gives a part or a labeled Compound a mass limit in kg, `elevator.max_mass = 8.6`; everything in it counts, a bought unit whole. It goes on last: a boolean makes a new shape without it. A limit that is not a finite number above 0 fails the build. `model.json` lists them as `"limits": [ { "ref": "crane/elevator", "max": 8600 } ]`, `max` in grams, and each part that counts has `"limits": [0]`, indexes into that list; a part in none has no such key, and a build of an older version has no list.
 
 The state's `mass.limits` has each with its `mass` in grams, weighed with the materials and densities that the window has, and `missing`, the number of its parts without a mass: for want of a density, which `mass.missing` names, or of a volume, as an open surface, which `mass.surfaces` names. A drawn line or point weighs nothing and does not count. A limit is over when `mass` is above `max` (both are rounded to a microgram). One that is not over while parts are missing is not known to be kept: checks with no finding then read "Passed, 1 limit not checked", and not in green, as with `unclosed` of the checks. Each one over counts as a thing to look at, as a finding of a check does.
+
+### Requirements
+
+A script says with `require` of `library/` what a part or a labeled Compound has to keep: a size, a gap, a mass, or a number that it computes. They hang on the shape as `_required`, so copies, kept parts, and sub-assemblies in other files bring theirs, and a boolean, a fillet, or a mirror makes a shape without them. One whose name then is on no part that is shown is listed as not known, with an empty `ref` and no `refs`.
+
+A mass with a name is the mass limit of its part, with `"name"` in `limits` of `model.json` and in the state's `mass.limits`. The worker measures the others at the end of the build, in the pose that each one names, and writes them into the summary. A script without any has no such key, and nothing is measured:
+
+`"requirements": [ { "name": "Clear of the frame", "ref": "crane/boom", "ok": false, "text": "4.99 mm between tip and post, at least 5", "refs": ["crane/boom/tip", "crane/frame/post"], "pose": { "Luff": 90 } } ]`
+
+`ok` is `null` when it is not known whether it is kept. It is so when the limit is within what a mesh can be off and the exact shapes cannot tell either, when a joint or a part of that name is not there, when two different requirements have one name (two mass limits with one name are each judged by their own limit), when a number is not finite, and when the 3 seconds for all of them are over. `text` then says why. It never fails a build. Distances are measured on the meshes, and on the exact shapes where those leave it open, unless too many of their faces are close to each other. They are kept for the next builds.
+
+A joint's name in `pose` means the closest joint of that name in the tree, so each copy of an arm is measured with its own shoulder moved. `pose` in the summary has the names that the model gives them.
+
+A gap without `to` is between each part inside and each part outside, except the pairs that touch as built (within 0.05 mm), which hold it. Such a pair is broken when the two cut into each other in the pose, by more than their meshes can be off, and not known when they do so as built too and the pose makes it more.
+
+`"dropped": ["Clear of the frame", "Mass (left on 1 of 2 parts)"]` in the summary names those that the build before had, or had on more parts. The activity line of the build says it too. A broken one counts as a thing to look at. With one that is not known, checks with no finding read "Passed, 1 not known", and not in green.
 
 ### Checks
 
@@ -380,7 +396,7 @@ The report is a PDF: a summary of one or two pages, then a binder with the reque
 The rest comes from three places. What is not there is left out or named as missing, and never filled in.
 
 1. **The model**: the shown build, its parts, its checks, its history, and pictures from the open page.
-2. **`requirements.md` beside the model**: each Markdown table there whose heads have `Requirement` (with `Value`, `Source`, `Check`, `Result`), `Document` (with `Version`, `Place`, `Address`, `Used for`), or `Decision` (with `Why`).
+2. **`requirements.md` beside the model**: each Markdown table there whose heads have `Requirement` (with `Value`, `Source`, `Check`, `Result`), `Document` (with `Version`, `Place`, `Address`, `Used for`), or `Decision` (with `Why`). A requirement that the build measured, one with the same name but for case and spaces at its ends, takes its result from there. Measured ones that are in no table get a row of their own without a source. Two rows with the name of a measured one are both "not known". A result that nothing measured stays as it is written, and the report says that it was written by hand.
 3. **The project record**, `record.jsonl` in the data folder. The plugin adds to it when a turn ends that worked on the model. One line each, with `t` in milliseconds:
 
 | Line | Fields |
