@@ -78,7 +78,8 @@ def _sweep(face):
 
 def _concave(face):
     """Does the outward normal of a cylinder point at its axis?"""
-    axis = _surface(face).Cylinder().Axis()
+    surface = _surface(face)
+    axis = (surface.Cone() if face.geom_type == b.GeomType.CONE else surface.Cylinder()).Axis()
     point = face.position_at(0.5, 0.5)
     out = point - b.Vector(axis.Location())
     way = b.Vector(axis.Direction())
@@ -93,7 +94,8 @@ def _across(solid, up):
     tops, rounds, walls = [], {}, []
     pocket = ValueError("not one flat profile: it has a pocket or a step of partial depth that is not a round hole")
     for index, face in enumerate(local.faces(), 1):  # first: the upright faces beside a chamfer only look like a pocket
-        if face.geom_type == b.GeomType.PLANE and 1e-6 < abs(face.normal_at().Z) < 1 - 1e-7:
+        slanted = face.geom_type == b.GeomType.PLANE and 1e-6 < abs(face.normal_at().Z) < 1 - 1e-7
+        if slanted or face.geom_type == b.GeomType.CONE and not _concave(face):
             high = face.bounding_box().size.Z
             raise ValueError(f"not one flat profile: face #face{index} is slanted, a {high:.3g} mm high chamfer or taper. "
                              "Take it off the cut part and ask for it in a drawing note.")

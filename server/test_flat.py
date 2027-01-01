@@ -162,6 +162,13 @@ class EdgeBreaks(unittest.TestCase):
             flat_of(plate)
 
 
+    def test_a_chamfer_on_a_round_edge_too(self):
+        disc = b.Solid.make_cylinder(20, 6)
+        disc = disc.chamfer(0.5, None, [disc.edges().sort_by(b.Axis.Z)[-1]])
+        with self.assertRaisesRegex(ValueError, r"face #face\d+ is slanted, a 0.5 mm high chamfer"):
+            flat_of(disc)
+
+
 class Bent(Files):
     def test_bracket(self):
         face, bends = unfold(turned(bracket()))
