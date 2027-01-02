@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -163,7 +164,7 @@ class Base:
 
     def facts(self, words, **more):
         return {"requests": [{"text": ASKED}], "summary": words, "opened": [{"what": str(Path.home() / "motor.pdf")}],
-                "notes": f"zzperson@example.com at http://127.0.0.1:5/?t={TOKEN} and {TOKEN}", **more}
+                "notes": f"zzperson at http://127.0.0.1:5/?t={TOKEN} and {TOKEN}", **more}
 
     def report(self, path, words, by, files=None):
         self.printed("report.py", self.source(self.facts(words, files=files)), path)
@@ -255,18 +256,33 @@ class Unit(unittest.TestCase):
         self.assertEqual(scrub(f"see {folder / 'a' / 'x.step'}"), f"see a{os.sep}x.step")
         for text in ("C:\\Users\\zzperson\\x.pdf", "D:/work/x.pdf", "/home/zzperson/x.pdf", "\\\\server\\share\\x.pdf"):
             self.assertEqual(scrub(f"read {text}."), "read x.pdf.", text)
-        self.assertEqual(scrub(f"by ZZperson@example.com, {TOKEN}"), "by user@example.com, (token)")
-        self.assertEqual(scrub(r"see ..\Users\zzperson\x.pdf"), r"see ..\Users\user\x.pdf")
+        self.assertEqual(scrub(f"by ZZperson, {TOKEN}"), "by user, (token)")
         link = "https://example.com/home/parts/tmp/x.pdf, ±0.1 mm, M3x0.5"
         self.assertEqual(scrub(link), link)
         self.assertEqual(scrub({"prepared_by": "zzperson", "n": [1.5]}), {"prepared_by": "zzperson", "n": [1.5]})
 
+    def test_the_account_goes_from_every_form_of_a_path(self):
+        for account, short, coded in (("zzperson", "ZZPERS~1", "zzperson"), ("max", "MAX~1", "max"), ("Jane Doe", "JANEDO~1", "Jane%20Doe")):
+            with mock.patch.object(release.getpass, "getuser", return_value=account):
+                scrub = release.scrubber([self.root], TOKEN)
+            for text, clean in (
+                    (rf"C:\Users\{account}\x.pdf", "x.pdf"), (rf"C:\\Users\\{account}\\x.pdf", "x.pdf"),
+                    (f"C:/Users/{account}/x.pdf", "x.pdf"), (f"/home/{account}/x.pdf", "x.pdf"),
+                    (f"file:///C:/Users/{coded}/x.pdf", "file:///x.pdf"), (f"C%3A%2FUsers%2F{coded}%2Fx.pdf", "C%3A%2FUsers%2Fuser%2Fx.pdf"),
+                    (rf"C:\Users\{short}\x.pdf", "x.pdf"), (rf"..\Users\{account}\x.pdf", r"..\Users\user\x.pdf"),
+                    (rf"{short}\AppData", r"user\AppData"), (rf"C:\Users\{account}", "user"), (f"/Users/{account}.", "user."),
+                    (f"Made by {account}", "Made by user"), (f"author: '{account}'", "author: 'user'")):
+                self.assertEqual(scrub(text), clean, text)
+
     def test_an_account_named_like_a_word_changes_no_note(self):
-        with mock.patch.object(release.getpass, "getuser", return_value="max"):
-            scrub = release.scrubber([self.root], TOKEN)
-        for text in ("RADIUS 0.5 MAX", "Max torque 5 N·m", "min/max", "MIN/MAX 3", "size = max(a, b)", "5 mm @ max. load"):
-            self.assertEqual(scrub(text), text)
-        self.assertEqual(scrub("Max@example.com, C:\\Users\\max\\x.pdf"), "user@example.com, x.pdf")
+        for account in ("max", "art", "mark", "will"):
+            with mock.patch.object(release.getpass, "getuser", return_value=account):
+                scrub = release.scrubber([self.root], TOKEN)
+            name = account.upper()
+            for text in (f"RADIUS 0.5 {name}", f"{name} torque 5 N·m", f"min/{account}", f"size = {account}(a, b)", f"5 mm @ {account}. load"):
+                self.assertEqual(scrub(text), text)
+            self.assertEqual(scrub(f"{account}@example.com"), "user@example.com")
+        self.assertFalse(release.is_word("zzperson"))
 
     def test_a_package_holds_what_its_manifest_says_and_nothing_private(self):
         app = Fake(self.root)
@@ -377,11 +393,73 @@ plate = ready(Box(100, 60, 6) - Pos(20, 0, 0) * Cylinder({hole}, 6), "GBX-101 Pl
 block = ready(Pos(0, 0, 40) * Box(20, 20, 20), "GBX-102 Block", "mill")
 result = Compound(label="GBX-000 Gearbox", children=[plate, block])
 '''
+# What a project can say of the account it was made with: {name} as it is, {short} as Windows shortens it in a path.
+SAID = [r"C:\Users\{name}\a.pdf", r"C:\\Users\\{name}\\b.pdf", "file:///C:/Users/{name}/c.pdf", "/home/{name}/d.pdf",
+        r"C:\Users\{short}\e.pdf", "made by {name}", "{name}@example.com"]
+
+
+def inside(data):
+    """Every text that a file holds, also in the files and the streams that are packed in it."""
+    yield data.decode("utf-8", "replace")
+    yield data.decode("utf-16-le", "replace")
+    if data[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            yield "\n".join(z.namelist()) + z.comment.decode("utf-8", "replace")
+            for name in z.namelist():
+                yield from inside(z.read(name))
+    if data[:4] == b"%PDF":
+        from pypdf import PdfReader
+        from pypdf.generic import StreamObject
+        reader = PdfReader(io.BytesIO(data))
+        yield from (page.extract_text() for page in reader.pages)
+        yield str(reader.metadata)
+        for number in reader.xref_objStm.keys() | {n for some in reader.xref.values() for n in some}:
+            one = reader.get_object(number)
+            yield str(one)
+            if isinstance(one, StreamObject) and one.get("/Subtype") != "/Image":
+                yield one.get_data().decode("utf-8", "replace")
 
 
 class Package(unittest.TestCase):
     """With the server and the CAD kernel. It needs report.py's documents, binder.py's `paper`, cad_query.py's
     `tables`, and the REV cell of cad_drawing.py."""
+
+    def test_no_file_holds_the_name_of_the_account(self):
+        from test_server import Server
+        for account, short in ("zzperson", "ZZPERS~1"), ("max", "MAX~1"):
+            with self.subTest(account), tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+                project, data = Path(folder, account, "project"), Path(folder, "data")
+                project.mkdir(parents=True)
+                said = [line.format(name=account, short=short) for line in SAID]
+                model = project / "gearbox.py"
+                clip = ('clip = ready(Pos(0, 0, 80) * Box(20, 20, 5), "GBX-103 Clip", "print")\n'
+                        f'plate.drawing = {{"notes": {["RADIUS 0.5 MAX", *said]!r}}}\n')
+                model.write_text("".join(f"# {line}\n" for line in said)
+                                 + MODEL.format(hole=3).replace("result =", clip + "result =").replace("[plate, block]", "[plate, block, clip]"), "utf-8")
+                (project / "requirements.md").write_text("# Needed\n\n" + "".join(f"- {line}\n" for line in said), "utf-8")
+                # as the account of the person who runs the server
+                server = Server("--data", str(data), env={**os.environ, **dict.fromkeys(("LOGNAME", "USER", "LNAME", "USERNAME"), account)})
+                self.addCleanup(shutil.rmtree, data, True)
+                try:
+                    server.ok("/api/open", {"path": str(model), "wait": 600})
+                    server.ok("/api/record", {"entries": [{"kind": "request", "t": 0, "text": f"{ASKED}: {'; '.join(said)}"}]})
+                    made = server.ok("/api/release", {"wait": 600, "purpose": "; ".join(said)})
+                    _, found = check_package(self, made["path"], Path(folder, "out"))
+                finally:
+                    server.close()
+                kinds = {Path(name).suffix for name in found}
+                self.assertLessEqual({".pdf", ".step", ".3mf", ".dxf", ".csv", ".json", ".py", ".md"}, kinds, made["open"])
+                name = re.escape(account)
+                # lines of a PDF break anywhere, so the spaces are taken out first
+                left = re.compile(name if account == "zzperson" else
+                                  rf"(?:users|home)(?:[\\/]|%5C|%2F)+{name}(?![a-z])|{name}@|madeby{name}(?![a-z])|[\\/]{name}[\\/]", re.I)
+                for path, content in found.items():
+                    for text in inside(content):
+                        text = re.sub(r"\s", "", text)
+                        self.assertIsNone(left.search(text), path)
+                        self.assertNotIn(short[:-1].lower(), text.lower(), path)
+                sheet = re.sub(r"\s", "", "".join(inside(found["4 Drawings/GBX-101_Plate_rev_A.pdf"])))
+                self.assertIn("RADIUS0.5MAX", sheet)
 
     def test_release(self):
         from pypdf import PdfReader

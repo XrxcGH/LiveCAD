@@ -11,6 +11,7 @@ import secrets
 import tempfile
 import threading
 import time
+import urllib.parse
 import zipfile
 from pathlib import Path
 
@@ -24,6 +25,9 @@ TEXT_FILES = (".py", ".md", ".csv", ".step", ".stp", ".brep", ".dxf")  # those t
 RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"{d}{n}" for d in ("COM", "LPT") for n in range(10))}  # no file on Windows
 # what report.py reads as a file, and the names that the person gave to be printed
 UNSCRUBBED = ("cover", "drawings", "pictures", "prepared_by", "prepared_for", "drawn_by")
+# names of people that are also words of a drawing or a shop, beside those that the plugin's own texts use
+WORDS = {"april", "art", "august", "bill", "chase", "chip", "chuck", "clay", "drew", "grant", "jack", "june", "lane", "mason",
+         "miller", "pierce", "ray", "reed", "rich", "rose", "rusty", "stone", "trace"}
 WHAT = {"1 Report": "The project report, with the drawings at its end",
         "2 Requirements": "What was required, and how it came out",
         "3 Research": "Documents used, decisions, and what was looked up",
@@ -208,15 +212,50 @@ def last_release(folder, stem, model):
     return letters(highest + 1), None, None
 
 
+def alone(names):
+    return rf"(?<![A-Za-z0-9])(?:{names})(?![A-Za-z0-9])"
+
+
+def is_word(name):
+    """Can the name of an account stand for something else in a note, as in "RADIUS 0.5 MAX"?"""
+    root, seen = Path(__file__).parent.parent, re.compile(alone(re.escape(name)), re.I)
+    texts = itertools.chain(root.glob("docs/*.md"), root.glob("skills/**/*.md"), root.glob("library/*.py"))
+    return len(name) < 3 or name.lower() in WORDS or any(seen.search(f.read_text("utf-8")) for f in texts)
+
+
 def scrubber(folders, token=""):
-    """A function that takes absolute paths, the account name in paths and addresses, and the window's token out of a text."""
+    """A function that takes absolute paths, the name of the account, and the window's token out of a text."""
     roots = sorted({str(f).rstrip("\\/") for f in folders if len(Path(f).parts) > 1}, key=len, reverse=True)
     steps = []
     for root in roots:
         pattern = r"[\\/]+".join(map(re.escape, re.split(r"[\\/]+", root)))
         steps.append((re.compile(r"(?<![\w.:-])" + pattern + r"(?:([\\/]+)|(?![\w.-]))", re.I if os.name == "nt" else 0),
                       lambda m: "" if m[1] else "(folder)"))
-    last = lambda m: re.split(r"[\\/]+", m[0].rstrip("\\/.,;:)"))[-1] + m[0][len(m[0].rstrip(".,;:)")):]
+    try:
+        user = getpass.getuser()
+    except Exception:  # no account name to take out
+        user = ""
+    if user.lower() in ("user", "admin", "administrator", "root", "runner", "runneradmin"):
+        user = ""
+    if user:
+        short = re.escape(re.sub(r"[ .]", "", user)[:6]) + r"~\d+"  # as Windows shortens it in a path
+        names = "|".join([short, *map(re.escape, sorted({user, urllib.parse.quote(user)}, key=len, reverse=True))])
+        ends = r"(?![A-Za-z0-9])"
+        steps += [
+            (re.compile(rf"((?:(?<![A-Za-z0-9])|(?<=%5C)|(?<=%2F))(?:users|home)(?:[\\/]|%5C|%2F)+)(?:{names}){ends}", re.I), lambda m: m[1] + "user"),
+            (re.compile(rf"(?<![A-Za-z0-9]){short}", re.I), lambda m: "user"),
+            (re.compile(rf"(?<![\w.+-])(?:{names})(?=@[\w-]+\.)", re.I), lambda m: "user"),
+            # a name that is a word, such as max, goes only where it is the name: a note has to stay as it is
+            (re.compile(rf"(\b(?:(?:made|created|written|drawn|designed|modell?ed|checked|approved|saved|exported|prepared) by"
+                        rf"|(?:author|creator|owner|account|user|username)\s*[:=])\s*[\"']?)(?:{names}){ends}", re.I)
+             if is_word(user) else re.compile(alone(names), re.I),
+             lambda m: (m[1] if m.re.groups else "") + "user")]
+
+    def last(m):
+        found = m[0].rstrip("\\/.,;:)")
+        name = re.split(r"[\\/]+", found)[-1]
+        return ("user" if name.lower() == user.lower() else name) + m[0][len(m[0].rstrip(".,;:)")):]
+
     end = r"[^\s\"'<>|*?`]*"
     steps += [
         (re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:(?:/|\\{1,2})(?=[^\\/\s\"']{2})" + end), last),
@@ -226,15 +265,6 @@ def scrubber(folders, token=""):
         (re.compile(r"(?<=[?&]t=)[\w-]{20,}"), lambda m: "(token)")]
     if token:
         steps.append((re.compile(re.escape(token)), lambda m: "(token)"))
-    try:
-        user = getpass.getuser()
-    except Exception:  # no account name to take out
-        user = ""
-    if len(user) > 2 and user.lower() not in ("user", "admin", "administrator", "root", "runner", "runneradmin"):
-        # Only there: an account can be called max, and "RADIUS 0.5 MAX" has to stay as it is.
-        name = re.escape(user)
-        steps.append((re.compile(rf"(?<![A-Za-z0-9])((?:users|home)[\\/]+){name}(?![A-Za-z0-9])", re.I), lambda m: m[1] + "user"))
-        steps.append((re.compile(rf"(?<![\w.+-]){name}(?=@[\w-]+\.)", re.I), lambda m: "user"))
 
     def scrub(data):
         if isinstance(data, str):
