@@ -39,17 +39,20 @@ def draw_text(pdf, item):
     wide = sum(pdfmetrics.stringWidth(run, font, size) for font, run in runs)
     room = item.get("width_mm", 0) * mm
     squeeze = min(1.0, room / wide) if room and wide else 1.0
+    # before a drawn symbol the text fills its room, or the font's shortfall would stand there as a gap
+    spare = max(0.0, room - wide) / len(text) if item.get("fill") and text else 0.0
     pdf.saveState()
     pdf.translate(item["at"][0] * mm, item["at"][1] * mm)
     pdf.rotate(item.get("angle", 0))
-    x = -wide * squeeze * {"left": 0, "center": 0.5, "right": 1}[item["align"]]
+    x = -(wide * squeeze + spare * len(text)) * {"left": 0, "center": 0.5, "right": 1}[item["align"]]
     for font, run in runs:
         words = pdf.beginText(x, 0)
         words.setFont(font, size)
         words.setHorizScale(100 * squeeze)
+        words.setCharSpace(spare)
         words.textOut(run)
         pdf.drawText(words)
-        x += pdfmetrics.stringWidth(run, font, size) * squeeze
+        x += pdfmetrics.stringWidth(run, font, size) * squeeze + spare * len(run)
     pdf.restoreState()
 
 
