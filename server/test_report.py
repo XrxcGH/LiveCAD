@@ -358,7 +358,7 @@ class Report(unittest.TestCase):
         source.write_text(json.dumps({**example(self.folder), "drawings": str(sheets), "gaps": gaps}), "utf-8")
         subprocess.run([sys.executable, str(SCRIPT), str(source), str(target)], check=True, capture_output=True)
         text = "\n".join(page.extract_text() for page in PdfReader(target).pages)
-        self.assertIn("Open on these drawings:", text)
+        self.assertIn("Open on these drawings", text)
         self.assertIn("GBX-102 Front Plate: The depth is not said.", " ".join(text.split()))
 
     def test_time_of_agents_is_not_shown_as_none(self):
@@ -603,6 +603,10 @@ class Report(unittest.TestCase):
         self.assertEqual(len(reader.pages), 1)
         self.assertIn("Not ready to make: 200 open points", flat)
         self.assertRegex(flat, r"\d+ more All of them are in the project report")
+        names = "Drawings: GBX-102 Back Plate, GBX-302 Stage 1 Pinion 18T, GBX-502 Output Rear Spacer, and 10 more"
+        flat = self.paper({**example(self.folder), "document": "start", "release": {"letter": "B", "ready": False,
+                           "folders": [], "open": [{"name": names, "detail": "No tolerance."}]}}, "names")[1]
+        self.assertIn(names, flat)  # a part's name is not cut
 
     def test_one_document_is_written_from_the_report_data(self):
         from binder import Binder, saved

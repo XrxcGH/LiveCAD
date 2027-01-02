@@ -1271,7 +1271,7 @@ def drawings_section(data, doc, count):
              P(f"{len(sheets)} {'sheet follows' if len(sheets) == 1 else 'sheets follow'}. "
                "Where a sheet says that something is not stated, nobody has decided it yet.")]
     if data.get("gaps"):
-        story += [heading("Open on these drawings:", TH), *bullets(
+        story += [heading("Open on these drawings", SUB), *bullets(
             markup(f"{', '.join(one['parts'])}: {one['text']}" if one["parts"] else one["text"]) for one in data["gaps"])]
     for n, sheet in enumerate(sheets):
         check(sheet)
@@ -1330,7 +1330,7 @@ def start_here(data, width, tall):
         middle = [heading("What is in each folder", SUB),
                   table(width, [("Folder", 55, False), ("What is in it", 115, False)], folders) if folders
                   else P("No folders were recorded.")]
-        rows = [[short(str(o.get("name") or "")[:1].upper() + str(o.get("name") or "")[1:], 60), short(o.get("detail"))] for o in open_points[:most]]
+        rows = [[short(str(o.get("name") or "")[:1].upper() + str(o.get("name") or "")[1:], 110), short(o.get("detail"))] for o in open_points[:most]]
         if len(open_points) > len(rows):
             rows.append([f"{len(open_points) - len(rows):,} more", "All of them are in the project report."])
         rest = [*middle, heading("Open points", SUB),
