@@ -2,6 +2,33 @@
 
 What changed for you in each version.
 
+## 0.9.0
+
+### New
+
+- **An agent of its own builds a new assembly.** After Claude has asked you, `live-cad:designer` does the work, and starts without your other tools and skills. The guides are read one topic at a time, several parts are saved in one step, and the tools answer in fewer words. This is meant to use fewer tokens. How many it saves has not been measured.
+- **The whole project as one .zip.** A start page, the report, requirements, research, drawings with revisions, STEP, flat patterns, print files, parts and order lists, time and tokens, and a manifest with checksums and what changed since the last release. What is not right is listed in it as an open point.
+
+### Better
+
+- **A new look for the documents.** The report and the single documents are set on a warm paper color with heavy headlines, small spaced labels, thin rules, and one accent color, in fonts that come with the plugin, so they look the same on every computer.
+- **Report.** Sizes and names in the parts tables no longer wrap where there is room, empty columns are left out, and requirements show their result as a label that also reads in gray print. New tokens and cache reads stand apart. Pictures are cropped to the model, their captions are centered, and local files are shown by name only.
+- **Parts list as CSV.** One head row for each table and no empty cell, with the part number, make or buy, and mass. Sizes are exact: a part that is not a sheet or a tube was given up to some tenths of a mm too large. What is made comes before what is bought. The column `Make`, the quantity, is now `Quantity`, and the subtotals are gone.
+- **requirements.md.** Claude writes it with a title, headings, and units such as `N·m`.
+
+### Fixed
+
+- **A project's tokens are its own.** Other work of the same conversation, and of one that waits while an agent builds, is no longer counted. What a long conversation held before the project is kept apart, and where the share cannot be told, the record says so.
+- A lid no longer comes before the posts that it lies on, nor a shaft before the plate that it stands in.
+- While saves keep coming, a copy of a part that is being made goes in on its own way, and no longer just appears at its place.
+- A part no longer begins before the order of assembly is found because others are still being made. It had no way in then, and only faded in at its place.
+- While parts are made, the view is framed once for the parts that come together, and no longer goes in and out between them.
+- With "Studio" on, the floor in the window moves softly when parts arrive, and no longer jumps.
+- The window keeps the drawing programs of highlights and see-through parts, so it no longer builds them again and again. For the example gearbox it built 7 instead of 25, and none the second time, on one test computer without a graphics card. The window stood still there as long as before, and a computer with a graphics card has not been measured.
+- **Drawing sheets that are easier to read.** Every sheet of a set has one template, on A3 or ANSI B: the same frame, a column at the right for the isometric view, the table, the notes, and the title block, and the views on fixed points left of it. A long table goes on to a further sheet. The assembly's balloons stand close to their parts and point at a face that shows, and the parts list breaks a long material onto a second line and no longer cuts it.
+- **Callouts.** A thread as deep as its through hole reads `THRU`. The same blind hole from both ends is said once. Keyways that are turned about their shaft get width, length, depth, and angle, and every other keyway of a shaft says its depth. A gear hub as large as the root or the tips is called a hub, and the gear says the width of its teeth without the hub. A `THRU` keyway of a bore stays on one line, and the gap before a depth symbol is gone.
+- **Title block.** Values are set in one size, no cell stays empty, and a part with a revision shows it.
+
 ## 0.8.0
 
 ### New

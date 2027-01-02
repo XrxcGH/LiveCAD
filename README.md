@@ -16,6 +16,7 @@ Watch Claude design a part or a whole machine, live, in a 3D window beside the c
 - **Measures the real geometry.** Exact distances, angles, diameters, areas, and volumes, not estimates from the picture.
 - **Knows what parts are made of.** Give a part one of 95 materials or your own density, and read its mass and center of mass. Set a mass limit for a part or an assembly, and every build says whether it is kept. A part takes the real color of its material until you choose another, also for single faces.
 - **Asks first, and never guesses.** Claude puts all its questions to you at the start, looks up the rest in official sources, and writes down where each number comes from. Then it can work to the end without you.
+- **Works with small agents.** After the questions, an agent with only the tools it needs, `live-cad:designer`, builds an assembly, and `live-cad:researcher` agents look facts up.
 - **Builds parts that can be made.** Bent sheet metal with its flat pattern, plates, tubes, milled, turned, and printed parts, wires with real bends, and standard hardware.
 - **Checks each build by itself**: parts that cut into each other or hang loose, and holes and walls that a shop cannot make. The stress in the parts that carry the load shows as colors on the model.
 - **Moves.** Hinges, slides, and gears that follow each other. Drag a part and its joint follows your hand, up to its limits, or use the slider for the joint. Claude sees what collides on the way.
@@ -88,7 +89,7 @@ The mouse works like Onshape at first. Choose Fusion or SolidWorks in the view's
 
 ## How it works
 
-A small server watches the file and keeps the shared state. Worker processes stay warm to build the model. The page draws it. The plugin gives Claude twelve tools: `open`, `view`, `inspect`, `run`, `check`, `simulate`, `look`, `export`, `film`, `report`, `note`, and `screenshot`. [The protocol](docs/protocol.md) describes how they talk.
+A small server watches the file and keeps the shared state. Worker processes stay warm to build the model. The page draws it. The plugin gives Claude thirteen tools: `open`, `view`, `inspect`, `run`, `check`, `simulate`, `look`, `export`, `film`, `report`, `release`, `note`, and `screenshot`. [The protocol](docs/protocol.md) describes how they talk.
 
 To check a change:
 

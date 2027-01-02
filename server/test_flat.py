@@ -322,7 +322,10 @@ class CutList(unittest.TestCase):
                         + [("rail", "saw", "6061", tube) for _ in range(2)]
                         + [("side", "router", "6061", plate), ("top", "router", "6061", turned(box(0, 80, 0, 50, 0, 3))),
                            ("ear", "brake", "5052", turned(bracket())), ("axle", "saw", "6061", round_),
-                           ("knob", "print", "PETG", box(0, 10, 0, 20, 0, 30))])
+                           ("knob", "print", "PETG", box(0, 10, 0, 20, 0, 30)),
+                           ("tilted", "print", "PETG", turned(box(0, 10, 0, 20, 0, 60))),
+                           ("disk", "print", "PETG", hole(0, 0, 20, 0, 5)),
+                           ("stepped", "turn", "6061", hole(0, 0, 12, 0, 30) + hole(0, 0, 8, 30, 34) - hole(0, 0, 5, 0, 40))])
         found = {row["label"]: row for row in rows}
         self.assertEqual(found["rail"]["count"], 4)
         self.assertEqual((found["rail"]["section"], found["rail"]["wall"]), ([50, 25, 3], 3))
@@ -333,6 +336,9 @@ class CutList(unittest.TestCase):
         self.assertEqual((found["ear"]["thickness"], found["ear"]["bends"]), (2, 1))
         self.assertEqual(found["ear"]["flat"], [round(40 + ALLOWANCE + 25, 1), 30])
         self.assertEqual(found["knob"]["size"], [30, 20, 10])
+        self.assertEqual(found["tilted"]["size"], [60, 20, 10])
+        self.assertEqual(found["disk"]["size"], [20, 20, 5])
+        self.assertEqual((found["stepped"]["section"], found["stepped"]["size"]), ([], [34, 12, 12]))
         keys = [(row["process"], row["material"], row["section"]) for row in rows]
         self.assertEqual(keys, sorted(keys))
 

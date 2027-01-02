@@ -269,6 +269,7 @@ function loadModel() {
     const was = viewer.boxOf([]);
     show(model);
     app.sweep();
+    if (opened) viewer.cutFloor();
     if (opened || !view.camera) frameNew();
     else if (first) {
       // The page was reopened, maybe in another shape: follow if the camera it finds still frames the whole model.

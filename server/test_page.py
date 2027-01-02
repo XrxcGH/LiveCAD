@@ -1698,6 +1698,7 @@ RECORD = """() => { window.seen = []; const look = () => {
     i.mesh.hash === model.byRef.get(i.part.ref)?.mesh.hash && i.matrix.equals(i.matrix.clone().identity())]),
     ghosts: (v.staged()?.items ?? []).filter(i => i.quiet).map(i => i.part.ref),
     visible: model.parts.filter(p => p.visible).map(p => p.ref), line: app.making, at: performance.now(),
+    aim: JSON.stringify([app.heading().height, app.heading().target]),  // where the camera is going
     // what a screen reader is given of the line
     said: [...document.getElementById('nowText').childNodes].filter(n => n.ariaHidden !== 'true').map(n => n.textContent).join('') });
   requestAnimationFrame(look); }; look(); }"""
@@ -1878,6 +1879,20 @@ def being_made(page, api, load, base, folder, errors):
     api("view", {"hidden": []})
     done()
 
+    # 0.9.0, one view for a wave: two small parts far apart, which the camera does not go to one after the other.
+    begin()
+    save(plate, block, post)
+    done()
+    page.wait_for_timeout(700)
+    frames()
+    small = ["dot = Pos(-25, 15, 10) * Box(1, 1, 1)\ndot.label = 'dot'\n",
+             "bit = Pos(40, -15, -10) * Box(2, 2, 2)\nbit.label = 'bit'\n"]
+    save(plate, block, post, *small)
+    done()
+    seen = frames()
+    aims = {f["aim"] for f in seen if f["items"]}
+    assert staged_at(seen, "dot") and staged_at(seen, "bit") and len(aims) == 1, f"the view goes in and out: {aims}"
+
     # Someone aims the camera during a making: the fit has every part, and the camera stays there.
     save(post)
     done()
@@ -1928,6 +1943,29 @@ def being_made(page, api, load, base, folder, errors):
             popped.append(ref)
     assert not popped, f"parts appear finished out of nowhere: {popped}"
 
+    # 0.9.0, how long the window stands still as parts start: the longest gap between frames around each start. It is
+    # printed, not held to a limit, as test machines differ.
+    gaps, known = [], set()
+    for i, f in enumerate(seen):
+        new = {item[0] for item in f["items"]} - known
+        known |= new
+        if new:
+            near = seen[max(i - 1, 0):i + 4]
+            gaps.append(max((b["at"] - a["at"] for a, b in zip(near, near[1:])), default=0))
+    usual = sorted(b["at"] - a["at"] for a, b in zip(seen, seen[1:]))[len(seen) // 2]
+    paces = []
+    page.on("console", lambda m: m.text.startswith("cad-making") and paces.append(json.loads(m.text[11:])))
+    print(f"making: {len(gaps)} starts, the longest gap at one {max(gaps):.0f} ms, a usual frame {usual:.0f} ms", flush=True)
+
+    # 0.9.0, no shader program is compiled again for a light that was lit before.
+    light = "app.viewer.glow([app.viewer.model.parts[0].ref], true)"
+    newest = []
+    for _ in range(3):
+        page.evaluate(light)
+        page.wait_for_timeout(500)
+        newest.append(page.evaluate("app.viewer.programs()"))
+    assert newest[0] == newest[2], f"a glow compiles its shaders again: {newest}"
+
     # A bought part is added, not made.
     pin = "pin = Pos(0, 140, 0) * Box(4, 4, 12)\npin.label = 'pin'\npin.process = 'bought'\n"
     save(post)
@@ -1937,6 +1975,8 @@ def being_made(page, api, load, base, folder, errors):
     done()
     lines = {f["line"] for f in frames() if f["line"]}
     assert lines == {"Adding pin"}, f"the line of a bought part: {lines}"
+    assert paces and paces[-1]["frames"] and paces[-1]["longest"] >= 0, f"the pace of a playback in the console: {paces}"
+    print("pace:", paces[-1], flush=True)
 
     # A see-through part is so while it is made, and the meshes of a play are let go after it.
     save(post, plate)
@@ -2474,6 +2514,22 @@ def slow(page, api, load, base, folder, errors):
     assert all("a0" in f["visible"] or "a0" in f["staged"] for f in mine[began:]), "a save in the middle: a0 stops in its making"
     save(1)
     over()
+    # A copy of a part that is being made comes with one save, and the next save comes before it is over: the copy goes in
+    # on its own, and not from where the first is.
+    long = "Box(90, 90, 6)" + "".join(f" - Pos({x}, {y}, 0) * Cylinder({2 + (x + y) / 100}, 6)" for x in range(-30, 31, 20) for y in range(-30, 31, 20))
+    plates = lambda count: ("from build123d import *\n" + part(0) + "".join(f"m{i} = Pos({i * 120}, 120, 0) * ({long})\nm{i}.label = 'm{i}'\n" for i in range(count))
+                            + f"show(p0, {', '.join(f'm{i}' for i in range(count))})\n")
+    page.evaluate(WATCH)
+    for count in (1, 2, 3):
+        model.write_text(plates(count), "utf-8")
+        assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+        wait_until(page, f"app.viewer.model.id === {api('state')['build']['shown']}", 60)
+        if count == 1:
+            wait_until(page, "app.viewer.staged()?.items.some(i => i.part.ref === 'm0' && !i.quiet && !i.flat)", 60)
+    over()
+    check(["m0", "m1", "m2"], "a copy of what is being made")
+    save(1)
+    over()
     # One new part whose search takes seconds, a second save at once, and that build takes 40 s.
     big = "import gears\nbig = Pos(200, 0, 0) * gears.spur(2, 150, 10, bore=20, keyway=(6, 2.8))\nbig.label = 'big'\n"
     page.evaluate(WATCH)
@@ -2665,6 +2721,63 @@ def filmed_floor(page, api, under, source):
     assert way > 60 and first < 0.1 and most < 0.2 and min(moves) > -0.02, f"the floor jumps: {[round(m, 2) for m in moves if m]}"
 
 
+# 0.9.0: where the floor of the window is at each frame.
+FLOOR = "() => { window.floors = []; const look = () => { floors.push(app.viewer.floor()); requestAnimationFrame(look); }; look(); }"
+STUDIO_ON = "on => { app.viewer.studio = on; app.viewer.apply(app.view); }"
+
+
+def window_floor(page, api, load, folder):
+    """In the window too the floor moves softly and rests where a still frame has it; Studio puts it there at once."""
+    model = folder / "floor.py"
+
+    def save(children):
+        old = page.evaluate("app.state.build.shown")
+        model.write_text(UNDER.replace("{}", children), "utf-8")
+        assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+        wait_until(page, f"app.viewer.model?.id > {old} && app.viewer.model.id === app.state.build.shown", 120)
+
+    def rest():
+        seen = None
+        while seen != (seen := page.evaluate("app.viewer.floor()")):
+            page.wait_for_timeout(1000)
+        return seen
+
+    def moves():
+        """What the floor did as the post came: each step as a share of the whole way."""
+        before = rest()
+        page.evaluate("window.floors.length = 0")
+        save("plate, post")
+        page.wait_for_timeout(1000)
+        after = rest()
+        seen = [before, *page.evaluate("floors")]
+        way = before - after
+        assert way > 60, (before, after)
+        return [(a - b) / way for a, b in zip(seen, seen[1:]) if abs(a - b) > 1e-6], after
+
+    load("light")
+    page.evaluate("import('/static/store.js').then(m => { window.app = m.app; })")
+    wait_until(page, "window.app?.viewer.model")
+    save("plate")
+    page.evaluate(STUDIO_ON, True)
+    page.wait_for_timeout(500)
+    page.evaluate(FLOOR)
+    steps, soft = moves()
+    print(f"window: the floor goes down in {len(steps)} frames, at most {max(steps):.0%} in one", flush=True)
+    assert len(steps) > 3 and max(steps) < 0.5 and min(steps) > -0.02, f"the floor jumps: {[round(m, 2) for m in steps]}"
+    # Switched off and on again it is there at once, and where it came to rest.
+    page.evaluate(STUDIO_ON, False)
+    page.wait_for_timeout(500)
+    page.evaluate(STUDIO_ON, True)
+    page.wait_for_timeout(500)
+    assert abs(page.evaluate("app.viewer.floor()") - soft) < 1e-3, "the floor rests elsewhere than a still one"
+    save("plate")
+    page.emulate_media(reduced_motion="reduce")
+    steps, _ = moves()
+    assert len(steps) == 1, f"the floor moves with reduced motion: {steps}"
+    page.emulate_media(reduced_motion="no-preference")
+    page.evaluate(STUDIO_ON, False)
+
+
 def shading(page, api, load, folder):
     """The darkening where parts meet neither goes off and on, nor is drawn again for nothing."""
     comb = folder / "comb.py"
@@ -2707,6 +2820,7 @@ def shading(page, api, load, folder):
         # moving frame are stronger than at rest.
         assert off < 0.12, f"the shading goes off and on during {name}: {[round(s, 2) for s in seen]}"
     filmed_shading(page, api, folder)
+    window_floor(page, api, load, folder)
     lit(page, api, load, folder)
 
 

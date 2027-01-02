@@ -15,10 +15,11 @@ from history import History, mesh_names, read_entry, read_lines
 from look import Looks
 from pool import Pool
 from queries import Queries
+from release import Release
 from simulations import Simulations
 
 
-class App(Pool, Builder, Checker, Looks, History, Films, Queries, Simulations, Binder):
+class App(Release, Pool, Builder, Checker, Looks, History, Films, Queries, Simulations, Binder):
     def __init__(self, data):
         self.data = data
         (data / "mesh").mkdir(exist_ok=True)
@@ -44,6 +45,7 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Simulations, B
         self.history = {e["id"]: e for e in sorted(entries, key=lambda e: e["id"])}  # oldest first
         self.viewed = None  # when the view last changed, until that is recorded
         self.film = None  # {id, path, done, error}
+        self.released = None  # the last release, see release.py
         self.simulation = None  # the last one, see simulations.py
         self.solver = None  # its warm process
         self.filming = None  # what the server alone knows of the film being made
@@ -114,6 +116,8 @@ class App(Pool, Builder, Checker, Looks, History, Films, Queries, Simulations, B
                      "view": self.view, "look": self.look(), "mass": self.weighed, "checks": self.checks,
                      "measure": self.measure,
                      "notes": self.notes, "activity": list(self.activity), "film": self.film,
+                     "release": self.released and {k: self.released[k] for k in (
+                         "running", "release", "done", "total", "error", "path")},
                      "simulation": self.simulation, "steps": self.steps,
                      "tracing": self.tracing}).encode()
             return self.encoded[1]

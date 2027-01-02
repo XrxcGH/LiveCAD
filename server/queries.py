@@ -134,7 +134,8 @@ class Queries:
         return {"job": "export", **self.shown(), "log": str(self.data / f"export-{secrets.token_hex(8)}.txt"),
                 "supplies": self.supplies() if any(kind == "csv" for _, kind, _ in targets) else [],
                 "name": safe_name(Path(self.shown_path).stem),
-                "colors": colors, "materials": self.titles(named), "printer": self.shop().get("print") if own else None,
+                "colors": colors, "materials": self.titles(named),
+                "densities": {r: self.density(r, self.parts[r]) for r in named}, "printer": self.shop().get("print") if own else None,
                 "files": [{"path": str(Path(path).parent / f".{secrets.token_hex(8)}.{kind}"), "format": kind, "refs": refs,
                            "own": own, "drawing": self.drawing(refs) if kind == "pdf" else None} for path, kind, refs in targets]}
 

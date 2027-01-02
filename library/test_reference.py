@@ -1,4 +1,4 @@
-"""skills/live-cad/library.md says what the library can do. After a change there: python library/test_reference.py --write"""
+"""skills/live-cad/library.md and library/ say what the library can do. After a change there: python library/test_reference.py --write"""
 import ast
 import importlib
 import re
@@ -7,7 +7,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PAGE = HERE.parent / "skills" / "live-cad" / "library.md"
+PAGE = HERE.parent / "skills" / "live-cad" / "library.md"  # the index; one page for each module beside it
+PAGES = PAGE.with_suffix("")
 SHOWN = {
     "sheet_metal": "Sheet Panel",
     "bought": "bearing bearing_size bearings shaft_ring bore_ring shaft_groove bore_groove dowel_pin",
@@ -37,7 +38,7 @@ OTHERS = """- `bd_warehouse.shaft_key`: `ShaftKey(shaft_diameter, length)`, `Key
 
 def standard():
     """The names and sizes in bd_warehouse, or Claude tries them out one by one."""
-    lines = ["", "## bd_warehouse", "", "Standard parts, millimeters. They count as bought. Cut their holes with `bore` and `tapped` of `machining`.", ""]
+    lines = ["# bd_warehouse", "", "Standard parts, millimeters. They count as bought. Cut their holes with `bore` and `tapped` of `machining`.", ""]
     for (module, arguments), names in STANDARD.items():
         lines.append(f"- `bd_warehouse.{module}`, all with `({arguments})`:")
         for name in names.split():
@@ -55,12 +56,14 @@ def described(node, name, indent=""):
     return f"{indent}- `{name}({arguments})`: {text}" if text else f"{indent}- `{name}({arguments})`"
 
 
-def page():
-    lines = ["# Library", "", "What a script can import by name. Written by `library/test_reference.py` from the modules themselves."]
+def pages():
+    """Each page by its path: a script's writer reads only those of the modules in use."""
+    index = ["# Library", "", "What a script can import by name, one page each. Written by `library/test_reference.py` from the modules themselves.", ""]
+    found_pages = {}
     for module, names in SHOWN.items():
         tree = ast.parse((HERE / f"{module}.py").read_text("utf-8"))
         found = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
-        lines += ["", f"## {module}", "", ast.get_docstring(tree), ""]
+        lines = [f"# {module}", "", ast.get_docstring(tree), ""]
         for name in names.split():
             node = found[name]
             if isinstance(node, ast.FunctionDef):
@@ -71,24 +74,34 @@ def page():
             arguments = ast.unparse(made.args).removeprefix("self, ").removeprefix("self") if made else ""
             lines.append(f"- `{name}({arguments})`: {' '.join(ast.get_docstring(node).split())}")
             lines += [described(m, f".{m.name}", "  ") for m in methods if not m.name.startswith("_") and ast.get_docstring(m)]
-    return "\n".join(lines + standard()) + "\n"
+        found_pages[PAGES / f"{module}.md"] = "\n".join(lines) + "\n"
+        index.append(f"- [{module}](library/{module}.md): {ast.get_docstring(tree).splitlines()[0]}")
+    found_pages[PAGES / "bd_warehouse.md"] = "\n".join(standard()) + "\n"
+    index.append("- [bd_warehouse](library/bd_warehouse.md): Standard parts: screws, nuts, washers, bearings, keys, rings, sprockets.")
+    found_pages[PAGE] = "\n".join(index) + "\n"
+    return found_pages
 
 
 class Reference(unittest.TestCase):
     def test_page_is_up_to_date(self):
-        self.assertEqual(PAGE.read_text("utf-8"), page(), "run: python library/test_reference.py --write")
+        written = pages()
+        self.assertEqual({PAGE, *PAGES.glob("*.md")}, set(written), "run: python library/test_reference.py --write")
+        for path, text in written.items():
+            self.assertEqual(path.read_text("utf-8"), text, f"{path.name}: run: python library/test_reference.py --write")
 
     def test_what_the_page_calls_bought_is_bought(self):
         sys.path.insert(0, str(HERE.parent / "server"))
         from cad_script import CATALOG
         for module in CATALOG:
             importlib.import_module(module)
-        named = set(re.findall(r"^- `(bd_warehouse\.\w+)`", PAGE.read_text("utf-8"), re.M))
+        named = set(re.findall(r"^- `(bd_warehouse\.\w+)`", (PAGES / "bd_warehouse.md").read_text("utf-8"), re.M))
         self.assertEqual(named - set(CATALOG), set())
 
 
 if __name__ == "__main__":
     if "--write" in sys.argv:
-        PAGE.write_text(page(), "utf-8", newline="\n")
+        PAGES.mkdir(exist_ok=True)
+        for path, text in pages().items():
+            path.write_text(text, "utf-8", newline="\n")
     else:
         unittest.main()

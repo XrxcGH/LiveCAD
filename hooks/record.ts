@@ -26,11 +26,66 @@ const LOCAL = /^(https?:\/\/)?(localhost|127\.0\.0\.1|\[::1\])([:/?#]|$)/i
 const DOCUMENT = /\.(pdf|docx?|xlsx?|pptx?|csv|step|stp)$/i
 const categoryOf = (tool?: string) => (tool && CATEGORIES.find(([names]) => names.test(tool))?.[1]) || OTHER
 
+// Tokens count only for a speaker (the main conversation, '', or an agent) that touched the project in its turn.
+type Tokens = Extract<Entry, { kind: 'tokens' }>
+type Turn = { held: { who: Speaker; before: number; entry: Tokens }[]; key?: string; shell?: boolean; before?: number }
+type Speaker = {
+  turn: Turn
+  from?: Turn // the turn that started this agent
+  fork?: Speaker // whose conversation a fork began with
+  start?: number // the size of the conversation at its first step
+  last?: number // and now; not known right after a compaction
+  carried: Map<string, number> // by model: what was held before the work on it
+  mid?: boolean // the record began in the middle of the conversation
+}
+const speakers = new Map<string, Speaker>()
+const owed = new Map<string, Entry[]>() // by model: counted, not yet written
+
+function speaker(id = ''): Speaker {
+  const one = speakers.get(id) ?? { turn: { held: [] }, carried: new Map() }
+  speakers.set(id, one)
+  return one
+}
+
+const owe = (key: string, entry: Entry) => owed.set(key, add(owed.get(key) ?? [], entry))
+
+// Counts what a turn holds, once it has a model.
+function pay(turn: Turn) {
+  const key = turn.key
+  if (!key) return
+  for (const { who, before, entry } of turn.held.splice(0)) {
+    const own = who.fork ?? who
+    let carried = own.carried.get(key)
+    if (carried === undefined) {
+      carried = Math.max(0, (who.fork ? (own.last ?? 0) : before) - (own.start ?? 0))
+      own.carried.set(key, carried)
+    }
+    if (own.mid) owe(key, { kind: 'mixed', why: 'start' })
+    const old = Math.min(entry.cache_read, carried)
+    owe(key, { ...entry, cache_read: entry.cache_read - old, carried: old })
+  }
+}
+
+function touched(one: Speaker, key: string) {
+  one.turn.key = key || (one.turn.key ?? '')
+  pay(one.turn)
+}
+
+// An agent that did not work on a model itself counts with the turn that started it, if that one did.
+function hand(one: Speaker) {
+  const { from, turn } = one
+  one.from = undefined
+  if (!from || turn.key) return
+  from.held.push(...turn.held.splice(0))
+  pay(from)
+}
+
 // Adds up what is only a sum, so that a long project stays a short record.
 export function add(all: Entry[], entry: Entry): Entry[] {
   const same = (one: Entry) =>
     (entry.kind === 'time' && one.kind === 'time' && one.category === entry.category) ||
     (entry.kind === 'plan' && one.kind === 'plan' && one.window === entry.window) ||
+    (entry.kind === 'mixed' && one.kind === 'mixed' && one.why === entry.why) ||
     (entry.kind === 'tokens' && one.kind === 'tokens' && one.category === entry.category && one.model === entry.model)
   const i = all.findLastIndex(same)
   if (i < 0) return [...all, entry]
@@ -60,11 +115,22 @@ async function spend($: EngineInterface, category: string): Promise<number> {
 }
 
 // A server that was stopped stays stopped: only work on its model starts it again, not what is written about it.
-export async function flush($: EngineInterface, key: string) {
+export async function flush($: EngineInterface, key: string, isCurrent = true) {
   if (!running.has(key)) return
   let all: Entry[] = []
-  await update($, entries, now => ((all = now), []))
-  if (all.length) await call($, key, 'record', { entries: all }).catch(() => update($, entries, now => now.reduce(add, all)))
+  if (isCurrent) await update($, entries, now => ((all = now), []))
+  const tokens = owed.get(key) ?? []
+  owed.delete(key)
+  const sent = tokens.reduce(add, all)
+  if (sent.length) await call($, key, 'record', { entries: sent }).catch(async () => {
+    owed.set(key, tokens.reduce(add, owed.get(key) ?? []))
+    await update($, entries, now => now.reduce(add, all))
+  })
+}
+
+// What is counted for a model that is not the turn's own.
+async function flushOthers($: EngineInterface) {
+  for (const key of [...owed.keys()]) if (key !== project) await flush($, key, false)
 }
 
 // Work on a model: what the turn did before on another one goes there. What was asked is this one's request too.
@@ -103,7 +169,9 @@ async function touchFile($: EngineInterface, file: string) {
   })
   if (!keys.length) return
   const now = await read($, current)
-  await touch($, keys.includes(project!) ? project! : keys.includes(now) ? now : keys[0]!)
+  const key = keys.includes(project!) ? project! : keys.includes(now) ? now : keys[0]!
+  await touch($, key)
+  return key
 }
 
 async function used($: EngineInterface, e: ToolCallInput, result: unknown, started: number) {
@@ -113,9 +181,12 @@ async function used($: EngineInterface, e: ToolCallInput, result: unknown, start
   // The plugin's own calls to show its window: their time belongs to the call around them.
   if (/__tabs_(context|select)$/.test(e.tool) || (typeof input.url === 'string' && LOCAL.test(input.url))) return
   const file = String(input.file_path ?? '').replaceAll('\\', '/')
-  if (e.tool === 'Bash' || e.tool === 'PowerShell') usedShell = true
-  if (e.tool.startsWith('mcp__live-cad__')) project ??= ''
-  else if (file) await touchFile($, file)
+  if (e.tool === 'Bash' || e.tool === 'PowerShell') usedShell = speaker(e.agentId).turn.shell = true
+  if (e.tool.startsWith('mcp__live-cad__')) touched(speaker(e.agentId), (project ??= ''))
+  else if (file) {
+    const key = await touchFile($, file)
+    if (key !== undefined) touched(speaker(e.agentId), key)
+  }
   if (isMain) await spend($, e.tool === 'AskUserQuestion' ? WAITING : categoryOf(e.tool))
   if (e.tool === 'AskUserQuestion') {
     const { answers = {}, response = null } = (result ?? {}) as { answers?: Record<string, string>; response?: string | null }
@@ -134,8 +205,11 @@ export function record(on: Parameters<Register>[0]) {
       isRunning = true
       await spend($, didAgentWork ? 'Work in the background' : WAITING)
       usedShell = false
+      for (const one of speakers.values()) one.turn.shell = false
       builds = Object.fromEntries(Object.entries(await read($, models)).map(([key, { state }]) => [key, state?.build.id]))
     }
+    const one = speaker(e.agentId)
+    if (one.turn.key !== '') one.turn = { held: [] } // CAD work with no model yet stays one turn
     return next(e)
   }).catch((_$, e, next) => next(e))
 
@@ -148,10 +222,14 @@ export function record(on: Parameters<Register>[0]) {
       if (!project && usedShell)
         for (const key of running.keys()) {
           const state = key ? await call($, key, 'state').catch(() => undefined) : undefined
-          if (state?.model && state.build.id !== builds[key]) await touch($, key)
+          if (state?.model && state.build.id !== builds[key]) {
+            await touch($, key)
+            for (const one of speakers.values()) if (one.turn.shell) touched(one, key)
+          }
         }
       if (project) await flush($, project)
-    }
+      await flushOthers($)
+    } else hand(speaker(e.agentId))
     return next(e)
   }).catch((_$, e, next) => next(e))
 
@@ -166,19 +244,51 @@ export function record(on: Parameters<Register>[0]) {
 
   // The app can close during a turn.
   on('session.end', async ($, e, next) => {
+    for (const one of speakers.values()) hand(one)
     if (project) {
       if (isRunning) await spend($, OTHER)
       await flush($, project)
     }
+    await flushOthers($)
+    if (e.reason === 'clear' || e.reason === 'resume') speakers.clear() // another conversation follows
     return next(e)
   }).catch((_$, e, next) => next(e))
 
+  on('agent.spawn', async ($, e, next) => {
+    const parent = speaker(e.parentAgentId)
+    const from = parent.turn
+    const result = await next(e)
+    if (result.agentId) Object.assign(speaker(result.agentId), { from, fork: e.subagentType === 'fork' ? parent : undefined })
+    return result
+  }).catch((_$, e, next) => next(e))
+
+  on('session.compact', async ($, e, next) => {
+    const result = await next(e)
+    const one = speakers.get(e.agentId ?? '')
+    if (!one || e.trigger === 'precompute' || result.skip !== undefined) return result
+    // The summary holds the other work too, and how much of it is the project's cannot be told.
+    for (const [key, carried] of one.carried) if (carried) owe(key, { kind: 'mixed', why: 'compaction' })
+    one.last = one.turn.before = undefined
+    return result
+  }).catch((_$, e, next) => next(e))
+
   on('turn.step', async function* ($, e, next) {
+    const one = speaker(e.agentId)
+    // Before the first answer, a conversation that the record sees from its start holds none.
+    one.mid ??= await (e.agentId === undefined ? $.session.messages() : $.session.messages({ agentId: e.agentId }))
+      .then(found => 'deny' in found || found.some(message => message.role === 'assistant'))
+      .catch(() => true)
     const step = yield* next(e)
     if (e.agentId !== undefined) didAgentWork = true
     if (step.usage) {
       const { model, input_tokens: input, output_tokens: output, cache_read_input_tokens: cache_read, cache_creation_input_tokens: cache_write } = step.usage
-      await log($, { kind: 'tokens', model, category: categoryOf(step.toolUses[0]?.name), input, output, cache_read, cache_write }).catch(() => undefined)
+      const size = input + cache_read + cache_write
+      const { turn } = one
+      one.start ??= size
+      turn.before ??= one.last ?? size
+      one.last = size + output
+      turn.held.push({ who: one, before: turn.before, entry: { kind: 'tokens', model, category: categoryOf(step.toolUses[0]?.name), input, output, cache_read, cache_write, carried: 0 } })
+      pay(turn)
     }
     return step
   })

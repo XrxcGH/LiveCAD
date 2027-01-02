@@ -10,6 +10,9 @@ Third-party software that ships with the plugin keeps its own license:
   server/page/vendor/LICENSE.
 - mp4-muxer (MIT), in server/page/vendor. Its license text is in
   server/page/vendor/LICENSE.mp4-muxer.
+- Archivo, Inter, and Spline Sans Mono (SIL Open Font License 1.1), the fonts
+  of the PDF documents, in server/fonts. Their license text is in
+  server/fonts/OFL.txt.
 
 Python, build123d, bd_warehouse, NGSolve, ReportLab, MuJoCo, CoACD, and the
 packages they need do not ship with the plugin. uv downloads them when they

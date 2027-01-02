@@ -30,7 +30,7 @@ export const heldMaking = () => queue && { parts: queue.items.flatMap(i => [...i
 // Everything shows at once. True when something played. `keep`: what it fetched is about to be used again.
 export function finishMaking(keep) {
   if (!queue) return false;
-  const { saved, watchdog, next, moved } = queue;
+  const { saved, watchdog, next, moved, items, pace } = queue;
   queue = null;
   clearTimeout(watchdog);
   cancelAnimationFrame(next);
@@ -41,6 +41,7 @@ export function finishMaking(keep) {
   app.statusChanged();
   app.viewer.request();
   if (keep !== true) app.sweep(); // the meshes of the steps
+  console.debug('cad-making', JSON.stringify({ items: items.length, ...pace, programs: app.viewer.programs() - pace.programs }));
   return true;
 }
 
@@ -78,12 +79,13 @@ const draw = (me, shown) => app.viewer.stage(shown.filter(i => !app.view.hidden.
 const newFaces = (part, old) => newFacesOf(part.mesh, old.mesh).map(i => `${part.ref}#face${i + 1}`);
 
 // One item per made shape, with its copies; bought parts come with the nearest of them. Parts that were carried over
-// from the build before have items of their own: a new one does not start where they are.
+// from the build before have items of their own, and what was under way is not joined by what had not begun: nothing
+// starts where another part is, or goes by a way in that was found without it.
 function itemsOf(parts, old, carried) {
-  const items = new Map(), loose = [];
+  const items = new Map(), loose = [], stage = ref => carried.has(ref) ? `${carried.get(ref).done}` : '';
   for (const part of parts) {
     if (!made(part)) { loose.push(part); continue; }
-    const before = old.get(part.ref), key = `${part.mesh.hash} ${before?.mesh.hash} ${carried.has(part.ref)}`;
+    const before = old.get(part.ref), key = `${part.mesh.hash} ${before?.mesh.hash} ${stage(part.ref)}`;
     if (!items.has(key)) items.set(key, { lead: part, parts: [] });
     items.get(key).parts.push(part);
   }
@@ -92,7 +94,7 @@ function itemsOf(parts, old, carried) {
     let best = null, least = Infinity;
     for (const item of list) {
       const far = item.lead.bbox.distanceToPoint(part.center);
-      if (far < least && carried.has(item.lead.ref) === carried.has(part.ref)) [best, least] = [item, far];
+      if (far < least && stage(item.lead.ref) === stage(part.ref)) [best, least] = [item, far];
     }
     if (!best) list.push(best = { lead: part, parts: [] });
     best.parts.push(part);
@@ -131,10 +133,11 @@ export function startMaking(model, before, change, left) {
   // What was under way plays on, before all that has not begun.
   items.sort((a, b) => (b.from !== undefined) - (a.from !== undefined) || a.deadline - b.deadline);
   const arriving = parts.filter(p => !old.get(p.ref));
-  queue = { build: model.id, items, at: 0, held: new Set(parts.map(p => p.ref)), saved: left.camera ?? app.heading(), moved: !!left.camera, size: 0,
+  queue = { build: model.id, items, at: 0, held: new Set(parts.map(p => p.ref)), saved: left.camera ?? app.heading(), moved: !!left.camera, framed: null, size: 0,
     // The ways that new parts go in also say in which order. One or two parts that are made in place need no order.
     fit: reduced.matches ? unknown() : fitOf(model, arriving.map(p => p.ref), true), born: Math.min(...items.map(i => i.born)),
-    needed: arriving.length > 2 || arriving.some(p => !made(p)) };
+    needed: arriving.length > 2 || arriving.some(p => !made(p)),
+    pace: { frames: 0, longest: 0, stops: [], programs: app.viewer.programs() } };
   // Whatever goes wrong or stops drawing, nothing stays hidden.
   queue.watchdog = setTimeout(finishMaking, Math.max(at, ...items.map(i => i.last)) - at + 12_000);
   step(at); // at once: what was under way does not go for a frame
@@ -292,20 +295,35 @@ function begin(me, rest, now, still) {
   }
   const many = Math.max(1, Math.ceil(need)), { wave } = rest[0];
   let rate = Math.max(1, need * Math.ceil(rest.length / many) / rest.length), least = 0, size = 1;
-  // A wave is together, and no more than it. Without waves: as many as the time asks for.
-  while (size < rest.length && rest[size].wave === wave && (wave !== undefined || size < many || rest[size].from !== undefined)
+  // A wave is together, and no more than it. Without waves: as many as the time asks for, and none that still waits for
+  // its order beside what was under way: it would have no way in yet.
+  while (size < rest.length && rest[size].wave === wave && (wave !== undefined || me.ordered && size < many || rest[size].from !== undefined)
     && prepare(me, rest[size])) size++;
   if (wave !== undefined) ({ rate, least } = paced(rest, now, (me.until - now) / 1000, item => natural(item, still)));
-  const batch = rest.slice(0, size), box = new THREE.Box3();
+  const batch = rest.slice(0, size);
   for (const item of batch) {
     item.rate = rate;
     item.fit ??= me.ordered ?? unknown(); // an answer that comes later moves nothing that has begun
     item.whole = Math.max(least, natural(item, still));
     item.began = now - (item.from ?? 0) / rate * 1000;
-    box.union(item.lead.worldBox);
   }
-  look(me, box);
+  // One view for a whole wave, or for all that is left without waves: it does not go in and out between its parts.
+  if (me.framed !== wave) {
+    me.framed = wave;
+    const box = new THREE.Box3();
+    for (const item of rest) if (item.wave === wave) for (const part of item.parts) box.union(part.worldBox);
+    look(me, box);
+  }
   return size;
+}
+
+// How smoothly it plays, for the console at its end: the stops are [ms, of which drawing, what was showing].
+function timed(me, now) {
+  const { pace } = me, gap = Math.round(now - (me.before ?? now));
+  me.before = now;
+  pace.frames++;
+  pace.longest = Math.max(pace.longest, gap);
+  if (gap > 100 && pace.stops.length < 50) pace.stops.push([gap, Math.round(app.viewer.frameMs), app.making || '']);
 }
 
 function step(now) {
@@ -313,6 +331,7 @@ function step(now) {
   try {
     const still = reduced.matches, { viewer } = app;
     if (viewer.model?.id !== me.build) return finishMaking();
+    timed(me, now);
     // Ahead of their turns, so that none waits for its meshes. What is still searched for gets time to be played, and
     // when that time runs out it glides in: nothing appears without having moved.
     for (const item of me.items.slice(me.at)) {
