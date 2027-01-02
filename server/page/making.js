@@ -79,12 +79,13 @@ const draw = (me, shown) => app.viewer.stage(shown.filter(i => !app.view.hidden.
 const newFaces = (part, old) => newFacesOf(part.mesh, old.mesh).map(i => `${part.ref}#face${i + 1}`);
 
 // One item per made shape, with its copies; bought parts come with the nearest of them. Parts that were carried over
-// from the build before have items of their own: a new one does not start where they are.
+// from the build before have items of their own, and what was under way is not joined by what had not begun: nothing
+// starts where another part is, or goes by a way in that was found without it.
 function itemsOf(parts, old, carried) {
-  const items = new Map(), loose = [];
+  const items = new Map(), loose = [], stage = ref => carried.has(ref) ? `${carried.get(ref).done}` : '';
   for (const part of parts) {
     if (!made(part)) { loose.push(part); continue; }
-    const before = old.get(part.ref), key = `${part.mesh.hash} ${before?.mesh.hash} ${carried.has(part.ref)}`;
+    const before = old.get(part.ref), key = `${part.mesh.hash} ${before?.mesh.hash} ${stage(part.ref)}`;
     if (!items.has(key)) items.set(key, { lead: part, parts: [] });
     items.get(key).parts.push(part);
   }
@@ -93,7 +94,7 @@ function itemsOf(parts, old, carried) {
     let best = null, least = Infinity;
     for (const item of list) {
       const far = item.lead.bbox.distanceToPoint(part.center);
-      if (far < least && carried.has(item.lead.ref) === carried.has(part.ref)) [best, least] = [item, far];
+      if (far < least && stage(item.lead.ref) === stage(part.ref)) [best, least] = [item, far];
     }
     if (!best) list.push(best = { lead: part, parts: [] });
     best.parts.push(part);
@@ -294,8 +295,9 @@ function begin(me, rest, now, still) {
   }
   const many = Math.max(1, Math.ceil(need)), { wave } = rest[0];
   let rate = Math.max(1, need * Math.ceil(rest.length / many) / rest.length), least = 0, size = 1;
-  // A wave is together, and no more than it. Without waves: as many as the time asks for.
-  while (size < rest.length && rest[size].wave === wave && (wave !== undefined || size < many || rest[size].from !== undefined)
+  // A wave is together, and no more than it. Without waves: as many as the time asks for, and none that still waits for
+  // its order beside what was under way: it would have no way in yet.
+  while (size < rest.length && rest[size].wave === wave && (wave !== undefined || me.ordered && size < many || rest[size].from !== undefined)
     && prepare(me, rest[size])) size++;
   if (wave !== undefined) ({ rate, least } = paced(rest, now, (me.until - now) / 1000, item => natural(item, still)));
   const batch = rest.slice(0, size);

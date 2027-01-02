@@ -2514,6 +2514,22 @@ def slow(page, api, load, base, folder, errors):
     assert all("a0" in f["visible"] or "a0" in f["staged"] for f in mine[began:]), "a save in the middle: a0 stops in its making"
     save(1)
     over()
+    # A copy of a part that is being made comes with one save, and the next save comes before it is over: the copy goes in
+    # on its own, and not from where the first is.
+    long = "Box(90, 90, 6)" + "".join(f" - Pos({x}, {y}, 0) * Cylinder({2 + (x + y) / 100}, 6)" for x in range(-30, 31, 20) for y in range(-30, 31, 20))
+    plates = lambda count: ("from build123d import *\n" + part(0) + "".join(f"m{i} = Pos({i * 120}, 120, 0) * ({long})\nm{i}.label = 'm{i}'\n" for i in range(count))
+                            + f"show(p0, {', '.join(f'm{i}' for i in range(count))})\n")
+    page.evaluate(WATCH)
+    for count in (1, 2, 3):
+        model.write_text(plates(count), "utf-8")
+        assert api("open", {"path": str(model), "wait": 240})["build"]["status"] == "ok"
+        wait_until(page, f"app.viewer.model.id === {api('state')['build']['shown']}", 60)
+        if count == 1:
+            wait_until(page, "app.viewer.staged()?.items.some(i => i.part.ref === 'm0' && !i.quiet && !i.flat)", 60)
+    over()
+    check(["m0", "m1", "m2"], "a copy of what is being made")
+    save(1)
+    over()
     # One new part whose search takes seconds, a second save at once, and that build takes 40 s.
     big = "import gears\nbig = Pos(200, 0, 0) * gears.spur(2, 150, 10, bore=20, keyway=(6, 2.8))\nbig.label = 'big'\n"
     page.evaluate(WATCH)
