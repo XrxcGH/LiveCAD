@@ -21,7 +21,7 @@ TEXTS = ("purpose", "result")  # what only the writer of the design can say
 LISTS = ("open", "risks", "next")
 KINDS = {"request": ("text",), "question": ("question", "answer"), "opened": ("how", "what", "by"),
          "time": ("category", "seconds"), "plan": ("window", "used"),
-         "tokens": ("model", "category", "input", "output", "cache_read", "cache_write")}
+         "tokens": ("model", "category", "input", "output", "cache_read", "cache_write"), "mixed": ("why",)}
 COUNTS = ("input", "output", "cache_read", "cache_write")
 ASSEMBLIES = 12  # pictures of them at most
 FILM_WAIT = 180  # seconds a report waits for a film that is being made: a request may end after 300 without an answer
@@ -39,7 +39,7 @@ METHOD = [
 def valid_entry(e):
     """Is this a line of the record, as record.ts sends it?"""
     fields = KINDS.get(e.get("kind")) if type(e) is dict else None
-    return bool(fields) and number(e.get("t", 0), 1e15) and all(k in e and (number(e[k]) and e[k] >= 0 if k in (*COUNTS, "seconds", "used")
+    return bool(fields) and number(e.get("t", 0), 1e15) and number(e.get("carried", 0)) and e.get("carried", 0) >= 0 and all(k in e and (number(e[k]) and e[k] >= 0 if k in (*COUNTS, "seconds", "used")
                                             else type(e[k]) is str or k == "answer" and e[k] is None) for k in fields)
 
 
@@ -152,7 +152,7 @@ class Binder:
             seconds[e["category"]] += e["seconds"]
         for e in found["tokens"]:
             spent[e["category"]] += sum(e[k] for k in COUNTS)
-            models.setdefault(e["model"], Counter()).update({k: e[k] for k in COUNTS})
+            models.setdefault(e["model"], Counter()).update({k: e.get(k, 0) for k in (*COUNTS, "carried")})
         for e in found["plan"]:
             windows[e["window"]] += e["used"]
         waiting = seconds.pop(WAITING, 0)
@@ -161,7 +161,8 @@ class Binder:
         return {"requests": [moment(e) for e in found["request"]], "questions": [moment(e) for e in found["question"]],
                 "opened": [moment(e) for e in found["opened"]], "waiting": waiting,
                 "time": [{"category": n, "seconds": seconds[n], "tokens": spent[n]} for n in names],
-                "tokens": [{"model": m, **{k: c[k] for k in COUNTS}} for m, c in models.items()],
+                "tokens": [{"model": m, **{k: c[k] for k in (*COUNTS, "carried")}} for m, c in models.items()],
+                "tokens_mixed": bool(found["mixed"]),
                 "windows": [{"kind": w, "used": round(u, 1)} for w, u in windows.items()]}
 
     def row_of(self, ref, title):
