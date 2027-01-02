@@ -9,6 +9,12 @@ What changed for you in each version.
 - **Far fewer tokens for a design.** A new assembly is built by an agent of its own, `live-cad:designer`, after Claude has asked you. It starts without your other tools and skills. The guides are read one topic at a time, several parts are saved in one step, and the tools say the same in fewer words.
 - **The whole project as one .zip.** A start page, the report, requirements, research, drawings with revisions, STEP, flat patterns, print files, parts and order lists, time and tokens, and a manifest with checksums and what changed since the last release. What is not right is listed in it as an open point.
 
+### Better
+
+- **Report.** Sizes and names in the parts tables no longer wrap where there is room, empty columns are left out, and requirements show their result as a label that also reads in gray print. New tokens and cache reads stand apart. Pictures are cropped to the model, their captions are centered, and local files are shown by name only.
+- **Parts list as CSV.** One head row for each table and no empty cell, with the part number, make or buy, and mass. The column `Make`, the quantity, is now `Quantity`, and the subtotals are gone.
+- **requirements.md.** Claude writes it with a title, headings, and units such as `N·m`.
+
 ### Fixed
 
 - **A project's tokens are its own.** Other work of the same conversation, and of one that waits while an agent builds, is no longer counted. What a long conversation held before the project is kept apart, and where the share cannot be told, the record says so.

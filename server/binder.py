@@ -51,8 +51,9 @@ def saved(activity):
             continue
         if layout := re.fullmatch(r"Laid out (\d+ sheets?) in (.+)", a["text"]):
             files[layout[2]] = f"Stock layout, {layout[1]}"
-        elif a["text"].startswith("Saved "):
-            files[os.path.basename(a["detail"].splitlines()[0])] = "Video of the design" if a["text"].endswith(".mp4") else ""
+        elif a["text"].startswith("Saved "):  # a PDF that was saved is a report, one that was exported holds drawings
+            name = os.path.basename(a["detail"].splitlines()[0])
+            files[name] = "Video of the design" if name.endswith(".mp4") else "Project report" if name.endswith(".pdf") else ""
         elif a["text"].startswith("Exported "):
             files[a["text"].split(" ", 1)[1]] = ""
     return [{"file": file, "what": what} for file, what in files.items()]
@@ -158,7 +159,9 @@ class Binder:
         waiting = seconds.pop(WAITING, 0)
         names = sorted({*seconds, *spent}, key=lambda n: -seconds[n])
         moment = lambda e: {**e, "time": e.get("t", 0) / 1000}
-        return {"requests": [moment(e) for e in found["request"]], "questions": [moment(e) for e in found["question"]],
+        mixed = any(e.get("tokens_mixed") is True for entries in found.values() for e in entries)
+        return {**({"tokens_mixed": True} if mixed else {}),
+                "requests": [moment(e) for e in found["request"]], "questions": [moment(e) for e in found["question"]],
                 "opened": [moment(e) for e in found["opened"]], "waiting": waiting,
                 "time": [{"category": n, "seconds": seconds[n], "tokens": spent[n]} for n in names],
                 "tokens": [{"model": m, **{k: c[k] for k in (*COUNTS, "carried")}} for m, c in models.items()],
@@ -316,13 +319,18 @@ class Binder:
                     "ok", "safety", "needs", "stress", "yield", "deflection", "limit", "buckling", "frequency", "above",
                     "notes")}} for s in c["strength"]]}
 
-    def report(self, path, body, by):
-        """Write the report to `path`; the answer says how long it is."""
-        with self.cond:  # the page draws the pictures, and the report lists the film
-            self.cond.wait_for(lambda: self.closing or not self.filming, FILM_WAIT)
-            film = "still running" if self.filming else self.film and self.film["error"]  # it may have failed before this
+    def gathered(self, body):
+        """All that the report and the single documents are laid out from, but for pictures and drawings. Kept until
+        something changes, so that a package gathers it once."""
         self.wait(lambda: self.closing or self.settled(), 60)  # a save or a new material during the film starts the build or its checks again
         self.materials()  # for their names
+        with self.cond:
+            notes_in = [self.data / "record.jsonl", Path(self.shown_path or ".").parent / "requirements.md",
+                        Path(self.shown_path or ".").parent / "supplies.json"]
+            stamp = (self.rev, json.dumps(body, sort_keys=True),
+                     *(f.stat().st_mtime_ns if f.is_file() else None for f in notes_in))
+        if (kept := getattr(self, "kept_facts", None)) and kept[0] == stamp:
+            return dict(kept[1])
         with self.cond:
             need(self.build["shown"] is not None, "nothing is built yet")
             need(self.done >= self.wanted, "the model is still building: ask for the report again")
@@ -352,8 +360,36 @@ class Binder:
         facts["documents"] = [{**d, "title": d["document"], "used_for": d.get("used for")} for d in notes["document"]]
         facts["summary"] = {**{k: body.get(k) for k in (*TEXTS, *LISTS)},
                             "decisions": [{"what": d["decision"], "why": d.get("why")} for d in notes["decision"]]}
+        self.kept_facts = stamp, facts
+        return dict(facts)
+
+    def paper(self, document, target, texts, more=None):
+        """Write one of the single documents, see report.py, to `target`: from the data that the report uses, with the
+        keys of `more` added. The answer says how long it is."""
+        facts = {**self.gathered(texts), "document": document, **(more or {})}
         with tempfile.TemporaryDirectory(dir=self.data, ignore_cleanup_errors=True) as folder:
-            facts["pictures"] = self.pictured(folder, label)
+            if document == "start":
+                try:
+                    facts["cover"] = str(Path(folder, "cover.png"))
+                    Path(facts["cover"]).write_bytes(self.picture(1600, 1200, {}, 60))
+                except Bad:  # no page, or it is busy
+                    facts["cover"] = None
+            source = Path(folder, "paper.json")
+            source.write_text(json.dumps(facts), "utf-8")
+            answer = self.printed("report.py", source, target)
+        with self.cond:
+            need(self.current_build(facts["build"]) and self.build["status"] == "ok",
+                 "the model changed while the document was made, make it again")
+        return answer
+
+    def report(self, path, body, by):
+        """Write the report to `path`; the answer says how long it is."""
+        with self.cond:  # the page draws the pictures, and the report lists the film
+            self.cond.wait_for(lambda: self.closing or not self.filming, FILM_WAIT)
+            film = "still running" if self.filming else self.film and self.film["error"]  # it may have failed before this
+        facts = self.gathered(body)
+        with tempfile.TemporaryDirectory(dir=self.data, ignore_cleanup_errors=True) as folder:
+            facts["pictures"] = self.pictured(folder, facts["title"])
             with self.cond:
                 need(self.current_build(facts["build"]) and self.build["status"] == "ok",  # a save that fails leaves the build
                      "the model changed while the report was made, make it again")
@@ -377,9 +413,9 @@ class Binder:
                  f"the model changed while the report was printed, so {path} is of the build before: make it again with overwrite")
             self.say("export", f"Saved {os.path.basename(path)}", by, detail=path)
             self.touch()
-        lost = [what for what, there in (("requirements", facts["requirements"]), ("documents", notes["document"]),
-                                         ("decisions", notes["decision"]), ("pictures", facts["pictures"]),
-                                         ("checks of this build", facts["checks"] or facts["checking"]), ("requests", told["requests"])) if not there]
+        lost = [what for what, there in (("requirements", facts["requirements"]), ("documents", facts["documents"]),
+                                         ("decisions", facts["summary"]["decisions"]), ("pictures", facts["pictures"]),
+                                         ("checks of this build", facts["checks"] or facts["checking"]), ("requests", facts["requests"])) if not there]
         return {"path": path, "pages": answer["pages"], "missing": lost, "undrawn": undrawn,
                 "film": film, "checking": facts["checking"], **({"gaps": facts["gaps"]} if facts.get("gaps") else {})}
 

@@ -32,6 +32,7 @@ from cad_mesh import HEADERS, Placer, bounds, keys, placement, properties, read_
 from cad_motion import Joints
 from cad_script import LIBRARY, captured
 from cad_orders import listed
+from cad_processes import PROCESSES
 
 # build123d passes labels without the multi-byte flag, so STEP and GLB get accented names encoded twice.
 _extended = build123d.exporters3d.TCollection_ExtendedString
@@ -258,6 +259,8 @@ def titled(job):
     model = Build(job["data"], job["build"])
     for ref, title in job["materials"].items():
         model.part(ref)["material"] = title
+    for ref, density in job.get("densities", {}).items():  # g/cm3, as the window or else the script has it
+        model.part(ref)["density"] = density
     return model
 
 
@@ -318,40 +321,96 @@ def nested(job):
     return {"files": files, "left": left}
 
 
-def table(model, refs, path, supplies=()):
-    """What to cut, print, and buy, as CSV."""
-    rows = cut_list([(p["label"], p.get("process") or "", p["material"] or "", b.Compound.cast(model.raw(r)), p.get("k", 0.44))
-                     for r, p in ((r, model.part(r)) for r in refs) if not p.get("wire") and not p.get("unit")])
-    units = Counter(re.sub(r"~\d+$", "", u.split("/")[-1]) for u in {model.part(r).get("unit") for r in refs} if u)
+PARTS = ["Number", "Part", "Quantity", "Make or buy", "Process", "Material", "Section or thickness (mm)",
+         "Length or size (mm)", "Bends", "Ends (degrees)", "Mass each (g)", "Mass total (g)"]
+ORDERS = ["Vendor", "Part", "Number", "Needed", "Pack", "Packs to order", "Price of a pack", "Total", "Currency", "Link"]
+WIRES = ["Wire", "Gauge", "Color", "From", "To", "Cut length (mm)"]
+UNSAID = "Not stated"  # the model does not say; "n/a" is what cannot apply to such a part
+
+
+def _named(name):
+    """(number, name) of a name such as "GBX-101 Front Plate", as the report parts them."""
+    found = re.match(r"([A-Za-z0-9]{1,8}(?:-[A-Za-z0-9]{1,8}){0,3}-\d{2,6})\s+(.+)", name, re.S)
+    return found.groups() if found else (UNSAID, name)
+
+
+def _filled(head, rows):
+    """A table whose every cell says something, and no text of which a spreadsheet runs as a formula."""
+    def cell(v):
+        if v is None or isinstance(v, str) and not v.strip():
+            return UNSAID
+        return f"'{v}" if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+
+    return [head, *([cell(v) for v in row] for row in rows)]
+
+
+def tables(model, refs, supplies=()):
+    """What to cut, print, buy, order, and wire: {"parts", "orders", "wires"}, each [head, row, ...]."""
     by = lambda sizes: " x ".join(v if isinstance(v, str) else f"{v:g}" for v in sizes)
-    text = lambda v: f"'{v}" if v[:1] in ("=", "+", "-", "@") else v  # or a spreadsheet would run it
+    rounded = lambda g: UNSAID if g is None else round(g, 1) or float(f"{g:.3g}")
+
+    def grams(ref):
+        density, volume = model.part(ref).get("density"), b.Compound.cast(model.raw(ref)).volume
+        return volume * density / 1000 if density and volume > 0 else None
+
+    alike, units = {}, {}
+    for ref in refs:
+        part = model.part(ref)
+        if unit := part.get("unit"):
+            units.setdefault(unit, []).append(ref)
+        elif not part.get("wire"):
+            key = (part["label"], part.get("process") or "", part["material"] or "", part.get("k", 0.44),
+                   part.get("mesh", ref), part.get("density"))
+            alike.setdefault(key, []).append(ref)
+    found = {}
+    for (label, process, material, k, *_), same in alike.items():
+        [row] = cut_list([(label, process, material, b.Compound.cast(model.raw(same[0])), k)])
+        mass = grams(same[0])
+        found.setdefault(repr((row, rounded(mass))), [row, mass, 0])[2] += len(same)
+    rows = []
+    for row, mass, count in sorted(found.values(),
+                                   key=lambda f: [f[0][key] for key in ("process", "material", "section", "label")]):
+        process, ends = row["process"], row.get("ends")
+        flat = "flat" in row and process in ("laser", "waterjet", "router", "bend")
+        rows.append([*_named(row["label"]), count, "Buy" if process == "bought" else "Make", PROCESSES.get(process, process),
+                     row["material"], by(row["section"]) or "n/a",
+                     by(row.get("flat") or row.get("size") or [row["length"]]), row.get("bends", 0 if flat else "n/a"),
+                     "n/a" if ends is None else "Square" if not any(ends)  # two angles, each may be "coped"
+                     else by(ends[:1]) + " and " + by(ends[1:2]) + "".join(f", {v}" for v in ends[2:]),
+                     rounded(mass), rounded(mass * count if mass is not None else None)])
+    bought = {}  # units: bought in one piece
+    for unit, inside in units.items():
+        masses = [grams(ref) for ref in inside]
+        materials = {model.part(ref)["material"] for ref in inside}
+        key = (re.sub(r"~\d+$", "", unit.split("/")[-1]),
+               "Mixed" if len(materials) > 1 else materials.pop(),
+               None if None in masses else sum(masses))
+        bought[key] = bought.get(key, 0) + 1
+    rows += [[*_named(name), count, "Buy", "Bought", material, "n/a", UNSAID, "n/a", "n/a", rounded(mass),
+              rounded(mass * count if mass is not None else None)]
+             for (name, material, mass), count in sorted(bought.items(), key=lambda item: item[0][0])]
+    # shortcut: a spreadsheet may reread a number such as 00570 or 1E5; an apostrophe would become part of it,
+    # so write an .xlsx if that bites
+    order = listed((model.part(r) for r in refs), supplies)
+    orders = [[section["vendor"], *(line[key] for key in ("part", "number", "needed", "pack", "packs", "price", "total",
+                                                          "currency", "link"))]
+              for section in order["vendors"] for line in section["lines"]]
+    orders += [[UNSAID, name, _named(name)[0], count, UNSAID, UNSAID, UNSAID, UNSAID, "n/a", UNSAID]
+               for name, count in order["without"]]
+    wires = [[*(str(w[k]) for k in ("name", "gauge", "color", "start", "end")), round(w["length"])]
+             for r in refs if (w := model.part(r).get("wire"))]
+    return {"parts": _filled(PARTS, rows), "orders": _filled(ORDERS, orders), "wires": _filled(WIRES, wires)}
+
+
+def table(model, refs, path, supplies=()):
+    """The tables as one CSV file, each with its head, a blank line between them."""
+    found = tables(model, refs, supplies)
     with open(path, "w", newline="", encoding="utf-8-sig") as f:
         out = csv.writer(f)
-        out.writerow(["Part", "Make", "Process", "Material", "Section or thickness (mm)", "Length or size (mm)", "Bends", "Ends (degrees)"])
-        for r in rows:
-            out.writerow([text(r["label"]), r["count"], r["process"], r["material"], by(r["section"]),
-                          by(r.get("flat") or r.get("size") or [r["length"]]), r.get("bends", ""), by(r.get("ends", ()))])
-        out.writerows([text(name), count, "bought"] + [""] * 5 for name, count in sorted(units.items()))
-        order = listed((model.part(r) for r in refs), supplies)
-        # shortcut: a spreadsheet may reread a number such as 00570 or 1E5; an apostrophe would become part of it,
-        # so write an .xlsx if that bites
-        for section in order["vendors"]:
-            out.writerows([[], ["Vendor", text(section["vendor"])], ["Part", "Number", "Needed", "Pack", "Packs to order",
-                                                                    "Price of a pack", "Total", "Currency", "Link"]])
-            for line in section["lines"]:
-                out.writerow([text(line["part"]), text(line["number"]), line["needed"], line["pack"], line["packs"],
-                              line["price"], line["total"], line["currency"], text(line["link"])])
-            out.writerows(["Subtotal", "", "", "", "", "", total, currency] for currency, total in section["totals"])
-            if section["note"]:
-                out.writerow([section["note"]])
-        if order["without"]:
-            out.writerows([[], ["No vendor yet"], ["Part", "Needed"]])
-            out.writerows([text(name), count] for name, count in order["without"])
-        wires = [w for r in refs if (w := model.part(r).get("wire"))]
-        if wires:
-            out.writerow([])
-            out.writerow(["Wire", "Gauge", "Color", "From", "To", "Cut length (mm)"])
-            out.writerows([text(str(w[k])) for k in ("name", "gauge", "color", "start", "end")] + [round(w["length"])] for w in wires)
+        out.writerows(found["parts"])
+        for extra in (found["orders"], found["wires"]):
+            if len(extra) > 1:
+                out.writerows([[], *extra])
 
 
 SHEETS = 600  # kept answers
