@@ -1153,6 +1153,8 @@ result = Box(1, 1, 1)
         self.assertEqual(found, {"Width": (False, "X 10 mm, at most 9"), "Arm": (True, "2, at least 1")}, state["build"])
         self.assertEqual(state["mass"]["limits"], [{"ref": "arm/block", "name": "Block mass", "max": 2, "mass": 0, "missing": 1}])
         self.look(["arm/block"], density=3)
+        # The checks of that build may have been over before it had a mass: those of the next one count it.
+        self.open("required.py", script.format(most=9, last="require(arm, 'Arm', value=2, least=1)") + "# again\n")
         checks = self.server.ok("/api/check", {"wait": 300})
         self.assertEqual(checks["activity"][-1]["text"], "Checks found 2 things to look at")  # the width, and the mass
         # The arm loses what it had: said once, by the build that lost it.
