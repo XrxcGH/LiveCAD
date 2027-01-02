@@ -17,7 +17,6 @@ The shared 3D window, with failed builds shown in place, compare, exact measurin
 - Standard screws, nuts, washers, bearings, and inserts by size, with matching holes.
 - Belts and chains that exist: whole teeth, the right distance between the shafts, and pulleys in one plane.
 - Bought parts with the mass the maker gives.
-- The steps inside a part, so you can watch a plate go from sketch to finished part.
 - Sliders for the named sizes of a script, and saved sets of values, each with its own files. One question to Claude compares many values.
 - Several concepts of a design side by side, before the details.
 - The reason for each part, shown on the part.

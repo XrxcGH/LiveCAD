@@ -94,9 +94,12 @@ def facts(part, mesh):
     return [mesh["volume"], mesh["area"], *part["center"], *part["bbox"][0], *part["bbox"][1]]
 
 
+UNMOVED = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+
+
 def placed(part, mesh, table="faces"):
     """The faces or edges where they are, in an order that does not depend on how the shape was made."""
-    m = part["matrix"] or [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    m = part["matrix"] or UNMOVED
 
     def turn(v, move):
         return [m[row] * v[0] + m[row + 4] * v[1] + m[row + 8] * v[2] + move * m[row + 12] for row in range(3)]
@@ -107,7 +110,8 @@ def placed(part, mesh, table="faces"):
 
 
 def compare(old, new, mesh):
-    """added / removed / changed refs between two builds' parts."""
+    """added / removed / changed refs between two builds' parts. The same shape at the same place under another name, as
+    when more copies of it come before it in the script, is none of them. renamed: what now stands for another part."""
     def near(x, y):
         return abs(x - y) <= 1e-6 * max(1.0, abs(x), abs(y))
 
@@ -127,8 +131,19 @@ def compare(old, new, mesh):
                 return True
         return False
 
-    return {"added": [r for r in new if r not in old], "removed": [r for r in old if r not in new],
-            "changed": [r for r in new if r in old and differs(old[r], new[r])]}
+    def spot(part):
+        return part["mesh"], *(round(v, 5) + 0.0 for v in part["matrix"] or UNMOVED)
+
+    moved = {r for r in {**old, **new} if not (r in old and r in new and spot(old[r]) == spot(new[r]))}
+    there = {}
+    for r in old:
+        if r in moved:
+            there.setdefault(spot(old[r]), []).append(r)
+    was = {r: there[spot(new[r])].pop() for r in new if r in moved and there.get(spot(new[r]))}
+    before, now = old.keys() - set(was.values()), new.keys() - was.keys()
+    return {"added": [r for r in new if r in now and r not in before], "removed": [r for r in old if r in before and r not in now],
+            "changed": [r for r in new if r in now and r in before and differs(old[r], new[r])],
+            "renamed": [r for r in new if r in moved and r in old and not (r in now and r in before)]}
 
 
 def size(folder, counted=None):
@@ -203,6 +218,7 @@ class History:
 
     def tidy(self, age=600):
         """Keep the builds under the disk limit and remove meshes that no build uses."""
+        steps = {}  # mesh -> the meshes of its steps, so that each file is read once
         # with `spared` unknown no mesh is removed, so removing builds would not end
         while self.spared is not None and size(self.data, self.counted()) > DISK_LIMIT:
             with self.cond:
@@ -212,20 +228,30 @@ class History:
                     break
                 del self.history[oldest]
             shutil.rmtree(self.data / f"b{oldest}", ignore_errors=True)
-            self.collect(age=0)
-        self.collect(age)  # younger ones may belong to a comparison still being made
+            self.collect(0, steps)
+        self.collect(age, steps)  # younger ones may belong to a comparison still being made
 
     def counted(self):
         """What can be freed: the meshes and the listed builds."""
         with self.cond:
             return {"mesh", *(f"b{n}" for n in self.history)}
 
-    def collect(self, age):
+    def collect(self, age, steps=None):
         with self.cond:
             if self.spared is None:
                 return
             used = set(self.spared).union(*(e["meshes"] for e in self.history.values()))
-        for file in (self.data / "mesh").iterdir():
+        folder, steps = self.data / "mesh", {} if steps is None else steps
+        files, parts = list(folder.iterdir()), set(used)
+        for file in files:  # the meshes that the steps of a used mesh name are used too
+            if file.suffix == ".steps" and file.stem in parts:
+                if file.stem not in steps:
+                    try:  # the names only: to open each mesh would take seconds with thousands of parts
+                        steps[file.stem] = {s["mesh"] for s in json.loads(file.read_bytes())["steps"]}
+                    except (OSError, ValueError, KeyError, TypeError, RecursionError):  # damaged
+                        steps[file.stem] = set()
+                used |= steps[file.stem]
+        for file in files:
             try:
                 if file.name.split(".")[0] not in used and time.time() - file.stat().st_mtime >= age:
                     file.unlink()

@@ -8,6 +8,7 @@ import { measurement } from './readout.js';
 import { TOOLS, findTool } from './toolbar.js';
 import { selectionMenu, setPlacing } from './select.js';
 import { revert } from './props.js';
+import { forgetSteps } from './steps.js';
 
 function onKey(e) {
   if (e.key === 'Escape') {
@@ -21,6 +22,7 @@ function onKey(e) {
     if (innerWidth < 700 && !$('dock').hidden) return $('dockClose').click();
     if (innerWidth < 700 && !$('panel').hidden) return setPanel(false);
     if (app.placing) return setPlacing(false);
+    if (forgetSteps()) return;
     if (live()) return;
     if (app.view.selection.length || measurement()) app.update({ selection: [] });
     return;

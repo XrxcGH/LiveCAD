@@ -37,6 +37,8 @@ def made(refs):
 class Builder:
     """The part of the app that builds."""
 
+    owing = None  # a search for steps that is to go on, see films.resume
+
     def first_ready(self):
         with self.cond:
             worker = self.idle[0]
@@ -64,6 +66,8 @@ class Builder:
             self.by, self.fresh = by, fresh or self.fresh
             if self.current:
                 self.current.kill()
+            if self.tracer:  # the build goes first
+                self.tracer.stop()
             self.build.update(status="building" if Worker.ever_ready else "setup", error=None, progress=None,
                               id=self.last_id + 1)
             self.touch()
@@ -172,7 +176,9 @@ class Builder:
             self.drop(worker)
             shutil.rmtree(out, ignore_errors=True)
             return
-        self.done_with(worker, reply)
+        held = reply.get("held")  # it keeps what it noted until `trace` has asked
+        if not held:
+            self.done_with(worker, reply)
         try:
             text = log.read_bytes()[-16000:].decode("utf-8", "replace").replace("\r\n", "\n")[-4000:]
         except OSError:
@@ -184,7 +190,7 @@ class Builder:
         with self.cond:
             if generation != self.wanted:
                 shutil.rmtree(out, ignore_errors=True)
-                return
+                return held and self.trace(worker, number_)
             self.watch(path, reply.get("deps", []), bool(reply.get("error")), started_ns)
             self.build.update(seconds=seconds, log=text, progress=None)
             self.catalog = reply.get("materials") or self.catalog
@@ -199,9 +205,16 @@ class Builder:
                 self.done = generation
                 self.touch()
             else:
-                self.accept(number_, path, reply["summary"], seconds)
+                try:
+                    self.accept(number_, path, reply["summary"], seconds)
+                except BaseException:
+                    if held:  # else its worker is never given back
+                        self.trace(worker, number_)
+                    raise
                 self.done = generation
                 self.touch()
+            if held:
+                self.trace(worker, number_)
         self.tidy()
 
     def watch(self, path, deps, failed, started_ns):
@@ -239,7 +252,7 @@ class Builder:
         # the first build of an opened file says nothing of how it came to be, and the first one of a new project does
         at_once = len(made(parts) - made(before)) if change or self.began == path else 0
         self.began = None
-        changed = set(change["changed"]) if change else set()
+        changed = {*change["changed"], *change["renamed"]} if change else set()
         keep = lambda ref: part_of(ref) in parts and not ("#" in ref and part_of(ref) in changed)
         view = self.view
         view["hidden"] = [r for r in view["hidden"] if part_of(r) in parts]
@@ -261,6 +274,7 @@ class Builder:
         self.shown_path = path
         self.follow()
         self.weigh()
+        self.plan_steps(number_, path, change)
         if prior:  # a requirement that is gone, or that one of several copies lost in a boolean
             had, has = required(prior["summary"], prior["mass"]), required(summary, self.weighed)
             was, still = (Counter(same_name(one["name"]) for one in ones) for ones in (had, has))
@@ -289,6 +303,8 @@ class Builder:
         pending = {}
         while True:
             time.sleep(0.15)
+            if self.owing:
+                self.resume()
             with self.cond:
                 watched = dict(self.watched)
             for path, seen in watched.items():

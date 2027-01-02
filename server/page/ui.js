@@ -38,11 +38,16 @@ export function store(key, value) {
 // ---- The line at the bottom left of the view ----
 
 let standing = null, said = null, timer = 0;
+const more = Object.assign(document.createElement('span'), { ariaHidden: 'true' });
 function showLine() {
   const line = said ?? standing;
   $('now').hidden = !line?.text;
   $('now').classList.toggle('busy', !said && !!standing?.busy);
-  if (line) $('nowText').textContent = line.text;
+  if (!line) return;
+  // `more` is seen and not read out. The text is set only when it changes, or it would be read out again.
+  const text = $('nowText');
+  if (text.firstChild?.data !== line.text) text.replaceChildren(line.text, more);
+  more.textContent = line.more ?? '';
 }
 // A short answer to what the person just did.
 export function say(text, ms = 4000) {

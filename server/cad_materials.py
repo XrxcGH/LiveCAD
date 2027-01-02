@@ -11,11 +11,11 @@ COLORS = (
     # woods
     ("oak", "#b8925f"), ("beech", "#c79e73"), ("mdf", "#b29370"),
     # metals
-    ("52100", "#d8dade"), ("alsi10mg", "#b1b3b5"), ("alu_", "#a9aeb5"), ("brass", "#c9a45c"), ("bronze", "#b0814c"),
+    ("52100", "#e8eaec"), ("alsi10mg", "#b1b3b5"), ("alu_", "#d4d7db"), ("brass", "#c9a45c"), ("bronze", "#b0814c"),
     ("copper", "#c87f5a"), ("gold", "#f2cc6c"), ("magnesium", "#a8a7a2"), ("silver", "#eeeeec"),
     ("titanium_tc4_as_built", "#8d8a84"), ("titanium", "#9d988f"), ("316l_as_built", "#a9abad"),
-    ("stainless", "#c6c8cb"), ("hot_rolled", "#70757c"), ("toolsteel_generic_as_built", "#82868c"),
-    ("springsteel", "#7f858e"), ("steel", "#a3a6ab"),
+    ("stainless", "#dde1e5"), ("hot_rolled", "#5b5e63"), ("toolsteel_generic_as_built", "#82868c"),
+    ("springsteel", "#3d3f44"), ("steel", "#565a61"),
     # filled plastics before plain ones
     ("cfrp", "#2a2b2e"), ("carbon", "#333539"), ("petg_cf", "#33353a"), ("pps_cf", "#2c2d30"), ("gf35", "#cfccc2"),
     ("abs_", "#e6e0ce"), ("asa_", "#e2ddcd"), ("fr4", "#b9c08a"), ("nylon_pa12", "#e9e6dc"), ("nylon", "#e6e1d0"),

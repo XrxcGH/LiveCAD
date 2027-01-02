@@ -44,12 +44,14 @@ const PANE = {
   props: { title: 'CAD', isFocused: false, bodyColumns: 40, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
 } as const
 
+const tools: Record<string, any> = {} // what the plugin registered, by name
+
 // Stands for the engine and the server. Answers the requests the plugin sent.
 async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', exported = EXPORTED as any, clock = {} as any, ran = () => {}, report = {} as any, saved = { at: 1 }, quiet = undefined as string | undefined, stopped = new Promise<void>(() => {}) } = {}) {
   const sent: { path: string; port: number; token: string; body: any }[] = []
   Object.assign(clock, { advance: mock.clock(on).advance })
   on('command.register', () => ({ value: { command: 'cad' } }))
-  on('tool.register', (_: unknown, e: any) => ({ value: { tool: `mcp__live-cad__${e.name}` } }))
+  on('tool.register', (_: unknown, e: any) => (tools[e.name] = e, { value: { tool: `mcp__live-cad__${e.name}` } }))
   on('tool.call', { tool: 'Edit' }, () => ({ result: 'edited' }))
   on('tool.call', { tool: ['Bash', 'PowerShell'] }, (_: unknown, e: any) => (ran(), e.command.startsWith('false') ? { isError: true, result: 'exit 1', text: 'exit 1' } : { result: 'ran' }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
@@ -596,8 +598,13 @@ test('a sheet of small parts is not told as one part to make', async ($, on) => 
 
 test('film asks for a short wait, and says that it goes on and where it will be', async ($, on) => {
   const sent = await begin($, on)
+  expect(tools.film.inputSchema.properties.steps.type).toBe('boolean')
+  expect(tools.film.inputSchema.properties.colors.enum).toEqual(['materials', 'assemblies'])
   const answer = await $.tool.call({ tool: 'mcp__live-cad__film', path: 'machine.mp4', seconds: 45, agentId: 'a1' } as any)
   expect(sent.find(one => one.path === 'film')?.body).toEqual({ path: '/work/machine.mp4', seconds: 45, wait: 5, by: 'claude' })
+  sent.length = 0
+  await $.tool.call({ tool: 'mcp__live-cad__film', path: 'machine.mp4', steps: true, agentId: 'a1' } as any)
+  expect(sent.find(one => one.path === 'film')?.body).toEqual({ path: '/work/machine.mp4', steps: true, wait: 5, by: 'claude' })
   expect(String(answer.result)).toContain('40% done. The film goes on in the window while the page stays open, and will be /work/machine.mp4.')
 })
 

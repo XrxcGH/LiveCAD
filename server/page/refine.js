@@ -37,7 +37,7 @@ export function createRefiner(renderer) {
       void main() {
         vec4 color = texture2D(map, vUv);
         float z = texture2D(depth, vUv).x;
-        float open = 1.0;
+        float open = 1.0, rim = 0.0;
         if (z < 1.0 && radius > 0.0) {
           vec2 texel = 1.0 / vec2(textureSize(depth, 0));
           vec3 p = at(vUv);
@@ -53,8 +53,15 @@ export function createRefiner(renderer) {
             sum += max(0.0, dot(v, n) / max(far, 1e-6) - 0.15) * (1.0 - smoothstep(radius, radius * 1.6, far));
           }
           open = 1.0 - min(0.65, sum / 12.0 * 2.2);
+          // Where a surface next to this pixel falls away sharply: a line of light along the edge.
+          for (int i = 0; i < 4; i++) {
+            float angle = 1.5707963 * float(i);
+            vec3 v = at(vUv + vec2(cos(angle), sin(angle)) * 1.6 * texel) - p;
+            float far = length(v);
+            if (far < radius) rim = max(rim, smoothstep(0.3, 0.75, -dot(v, n) / max(far, 1e-6)));
+          }
         }
-        gl_FragColor = vec4(color.rgb * open, color.a);
+        gl_FragColor = vec4(color.rgb * open * (1.0 + 0.7 * rim) + 0.08 * rim * color.a, color.a);
       }`,
     depthTest: false, depthWrite: false, blending: THREE.CustomBlending,
     blendSrc: THREE.ConstantAlphaFactor, blendDst: THREE.OneMinusConstantAlphaFactor,

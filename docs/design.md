@@ -87,7 +87,7 @@ Plain rows of 24 px, hairlines between groups, an icon only where it helps. Item
 2. Copy reference, Export…
 3. Hide, Hide other parts, Show all, Isolate, Make transparent…, Move…, and for a part that a joint moves, Turn or slide…, which opens the Motion panel at its joint
 4. Add a note for Claude
-5. Zoom to selection, Select copies
+5. Zoom to selection, Select copies, Show how it was made
 
 Nothing is listed that does not work yet.
 
@@ -107,9 +107,12 @@ A menu offers millimeters and grams, or inches and pounds. It changes what the w
 
 - **Real materials:** black nylon, brushed aluminum, brass, and steel read as such at a glance, side by side. Physically based shading under soft studio light, brightest from the upper left, gentle enough that faces of one part differ by tone and no face burns out. Neutral tone mapping, so that a color set by a person stays that color.
 - **Color from the material:** a part looks like what it is made of. The server gives each material its real color, and a person can set any other.
+- **Colors** in the menu, the film dialog, and the film tool: "Materials", or "Sub-assemblies", which gives each top-level sub-assembly a muted color of a color-blind-safe set. Screws, bearings, and the like stay metal, and a color that a person or the script set always wins. It changes only what is shown.
 - **Finish from the material:** machined aluminum, steel, stainless, brass, black oxide, anodized, plastic, clear polycarbonate, rubber, carbon fiber, and wood each have their own roughness and metalness.
 - **Without a material:** a light, slightly cool gray in a few close tones, so that neighbors can be told apart. No pastels.
 - **Edges** are what make a mechanical model readable: crisp, dark, and 1 px, in a very dark tone of the part's own color. On black parts they are a little lighter than the part, so that a black machine does not become a blob. Tangent edges are fainter or absent. Edges fade as parts get small on screen.
+- **Bought parts** look as they are sold: the socket head and set screws of the library are black oxide. A material or color from the script or a person wins.
+- **Metal** catches the light: a soft gradient across a large face, a highlight along a shaft, and a fine light line where a surface falls away at a corner. Black anodize and black oxide are lifted a little, so that a black cylinder still reads as round.
 - **Depth:** soft occlusion where parts meet and inside cavities. No floor and no shadow on the ground in the window; the display menu offers "Studio", which adds both.
 - **At rest** the picture refines within about half a second to smooth edges and soft occlusion. While moving it stays quick, also at 2,500 parts.
 - **Hover** gives a thin outline. **Selection** gives an orange outline and a light tint, which leaves the material readable.
@@ -120,6 +123,8 @@ A menu offers millimeters and grams, or inches and pounds. It changes what the w
 - The "Studio" look at still quality: soft gradient behind, shadow on the ground, perspective with a narrow field of view, always with the whole model in frame.
 - New parts glide in along the direction they would explode, about half a second each and slightly staggered, and settle. A changed part gets a brief accent edge. A removed part leaves the way it came.
 - The camera never jumps. It eases, turns slowly, and widens before the model outgrows the frame.
+- A part can show how it was made: its outline, the blank it grows to, then its features, about 0.7 s each.
+- After a build the window does this by itself for every new or changed part, one after another at its place in the model, with the line at the bottom naming it. It is a playback of operations that really ran, a few seconds later. Nothing waits for it: it is usually at most about 10 s behind, and up to about 30 s while saves keep coming. A new part that is not made within 3 s stands there as a quiet see-through ghost, so that nothing is missing and nobody takes it for finished; when its time runs out it glides in. A click or Escape shows everything.
 - At the end the machine can run through its joints. Each move starts and stops softly, and the camera has made room for all of it before the first one.
 - **Text:** no boxes. A soft shade at the bottom carries one line on what is being done. Below it runs a hairline with a mark per build. The model's name stands at the top left.
 - **Specs table** at the top right, like the title block of a drawing: a hairline frame, hairlines between rows, quiet labels at the left, and tabular values at the right, over a faint wash of the background. Rows: number (when there is one), size, mass, parts, builds, and time. Its width and rows are fixed, so nothing jumps while values count up, and the camera keeps the model clear of it. An option leaves it out.

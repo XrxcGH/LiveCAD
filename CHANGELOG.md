@@ -2,6 +2,15 @@
 
 What changed for you in each version.
 
+## 0.8.0
+
+### New
+
+- **Watch parts being made.** After each build, every new or changed part is made in front of you: the outline of its sketch, the blank it grows to, and then its features, one part after another. It is a playback of the operations that ran, a few seconds later: usually within about 10 seconds of the build. While saves keep coming, a part can be made up to about 30 seconds later, and a new one stands there as a faint see-through shape until then. A click or Escape shows everything at once, and "Show parts being made" in the menu turns it off. Right-click a part and choose "Show how it was made" to see it again, or end a video with it; for that the script runs once more. A part of a `@kept` function shows how it was made also in the builds that did not make it again. For a plate drawn as a sketch, the order is worked out from its shape and is not the script's.
+- **Parts go in the way they are put together.** Screws go in tip first, and parts go onto a shaft from its free end, and nothing passes through what is already there. A part with no free way fades in at its place.
+- **Parts that look like what they are.** Aluminum, steel, stainless, and black parts are told apart at a glance, metal catches the light, corners have a fine light edge, and black parts still read as round. "Colors" in the menu, the film dialog, and the film tool switches between the colors of the materials and one color for each sub-assembly.
+- **Black socket head and set screws.** The library's socket head cap screws and set screws are black oxide, as they are sold, unless the script gives them a material or color.
+
 ## 0.7.0
 
 ### New

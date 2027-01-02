@@ -21,12 +21,14 @@ MEMORY_LIMIT = 1e9 * float(os.environ.get("LIVE_CAD_MEMORY") or 4)  # of a worke
 # GIT_CONFIG_KEY_0 is a setting's name, and git fails without it.
 SECRET = re.compile(r"(?!UV_|GIT_CONFIG_KEY_).*(TOKEN|SECRET|PASSW|PASSPHRASE|CREDENTIAL|PASS[0-9]*(_|$)|_PWD[0-9]*(_|$)|KEYS?[0-9]*(_|$)|(^|_)PAT(_|$))", re.I)
 LARGE, LOW = 1e9, 5e8  # a worker over LARGE is stopped when less than LOW is left for everything on the computer
+STOP_SECONDS = 5  # the most that a job waits for the worker that finds how parts were made
 
 
 class Worker:
     """One `uv run --script`: a warm process that takes one job at a time."""
 
     ever_ready = False  # until then a build waits for `setup`: the CAD kernel may be downloading
+    halt = False  # a stop was asked for, maybe before the thread of the job had written it
 
     def __init__(self, data, script="worker.py"):
         self.script = script
@@ -94,6 +96,8 @@ class Worker:
             self.process.stdin.flush()
         except (OSError, ValueError, AttributeError):
             return None
+        if self.halt:  # the worker forgets a stop that came before the job
+            self.stop()
         deadline, look = time.monotonic() + timeout, time.monotonic() + 1
         while True:
             now = time.monotonic()
@@ -122,6 +126,15 @@ class Worker:
     def crashed(self):
         """What it was at, for a message after it died."""
         return f" at {self.most / 1e9:.1f} GB of memory" if self.most > LARGE else ""
+
+    def stop(self):
+        """End the job under way at its next step. Only `traced` looks."""
+        self.halt = True
+        try:
+            self.process.stdin.write(b'{"job": "stop"}\n')
+            self.process.stdin.flush()
+        except (OSError, ValueError, AttributeError):
+            pass
 
     def kill(self, now=False):
         self.killed = True
@@ -159,11 +172,18 @@ class Pool:
     def take(self, fresh=False):
         """An idle worker, the last used first; with `fresh`, one that never had a job."""
         with self.cond:
+            warm = lambda: any(w.pid and not w.dead for w in self.idle)
+            if self.tracer and not fresh and not warm():  # it is free sooner than a cold one starts
+                self.tracer.stop()
+                self.cond.wait_for(lambda: not self.tracer or warm(), STOP_SECONDS)
             for worker in [w for w in self.idle if w.dead]:
                 self.idle.remove(worker)
                 self.workers.discard(worker)
             usable = [w for w in self.idle if not (fresh and w.used)]
-            worker = next((w for w in reversed(usable) if w.pid), usable[0] if usable else None)
+            # another one rather than the one whose search is to go on: a build would take its shapes
+            owed = self.owing and self.owing[0]
+            worker = next((w for w in reversed(usable) if w.pid and w is not owed),
+                          next((w for w in reversed(usable) if w.pid), usable[0] if usable else None))
             if worker:
                 self.idle.remove(worker)
             else:
@@ -178,7 +198,8 @@ class Pool:
         """Keep one waiting, and after a rebuild one that is unused again."""
         first.started.wait()  # two that import at once would each take longer, and the first has work
         with self.cond:
-            if self.closing or self.resting or first.dead or self.idle and not (fresh and all(w.used for w in self.idle)):
+            back = self.idle or self.tracer  # the one that looks for steps comes back
+            if self.closing or self.resting or first.dead or back and not (fresh and all(w.used for w in self.idle)):
                 return
             worker = self.spawn()
             self.idle.append(worker)

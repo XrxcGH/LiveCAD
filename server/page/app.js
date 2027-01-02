@@ -5,7 +5,7 @@ import { createNav, PRESETS } from './nav.js';
 import { api, listen, lookQueue, viewSync } from './net.js';
 import { $, say, store, dialogId, closeDialog, syncDialog, placeDialog, setPlacer, initDialog, initMenu } from './ui.js';
 import { loadBuild, sweep } from './meshes.js';
-import { faceColors, resolve } from './looks.js';
+import { faceColors, groupsFor, resolve } from './looks.js';
 import { splitRef, partRefs } from './refs.js';
 import { app } from './store.js';
 import { buildTree, updateTree, initTree } from './tree.js';
@@ -27,12 +27,14 @@ import { hover, click, rightClick, forgetClick } from './select.js';
 import { grab } from './drag.js';
 import { initKeys } from './keys.js';
 import { initStatus, renderStatus } from './status.js';
+import { heldSteps, stopSteps } from './steps.js';
+import { carryMaking, finishMaking, heldMaking, movedFrom, startMaking } from './making.js';
 
 const { view } = app;
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
 let serverMeasure = 'null', serverNotes = '', seenState = '', drawnState = '', lost = false;
-let modelPath = null, wanted = null, liveModel = null, diff = null, diffId = null, loading = Promise.resolve(), goto = null;
+let atStart = null, modelPath = null, wanted = null, liveModel = null, diff = null, diffId = null, loading = Promise.resolve(), goto = null;
 let animation = null;
 // What the camera keeps in view when the window or the model changes its size: these refs, all for [], null once
 // the person zooms or pans, or Claude aims it.
@@ -44,10 +46,10 @@ const sendLook = lookQueue(complain);
 app.preset = PRESETS[store('cad-mouse')] ? store('cad-mouse') : 'onshape';
 const viewer = app.viewer = createViewer($('gl'), () => { cube(viewer.cam); readout.placeOverlays(); },
   (ref, move) => update({ moves: { ...view.moves, [ref]: move } }), offset => setSection({ offset }));
-const lookOf = part => resolve(part.info, app.state?.look, app.materials);
+const lookOf = part => resolve(part.info, app.state?.look, app.materials, groupsFor(store('cad-colors'), app.viewer.model));
 viewer.lookOf = part => ({ ...lookOf(part), faces: faceColors(part.ref, app.state?.look) });
 viewer.cutRange = cutRange;
-Object.assign(app, { update, refresh, go, fit, fitted, setCamera, look: lookOf, contextMenu, statusChanged: () => renderStatus(lost) });
+Object.assign(app, { update, refresh, go, fit, fitted, setCamera, animate, stopAnimation, heading: () => animation?.to ?? viewer.cam, settle: () => animation?.finish(), aimFrom: () => movedFrom() ?? app.heading(), look: lookOf, contextMenu, statusChanged: () => renderStatus(lost) });
 
 initMenu();
 initDialog(() => refresh());
@@ -66,8 +68,9 @@ const nav = app.nav = createNav($('gl'), viewer, {
   camera: () => viewer.cam,
   setCamera,
   hover,
-  click,
-  menu: rightClick,
+  // A click shows all that is still being made. While steps play, a click or a right click only ends them.
+  click: (point, add) => { finishMaking(); return stopSteps() || click(point, add); },
+  menu: point => { finishMaking(); return stopSteps() || rightClick(point); },
   grab,
 });
 
@@ -86,6 +89,7 @@ function setCamera(camera) {
   // Orbiting and rolling keep height and target; zoom and pan do not.
   if (camera.height !== viewer.cam.height || camera.target.some((v, i) => v !== viewer.cam.target[i])) follow = null;
   stopAnimation();
+  app.aimed = app.personMoved = true; // steps.js and making.js leave the camera there
   view.camera = viewer.cam = camera;
   shareCamera({ camera });
   viewer.request();
@@ -115,16 +119,18 @@ function animate(to, done, ms = 300) {
 // A move the person asked for: go there, then share it. `following`: what it frames.
 function go(to, following = follow) {
   follow = following;
+  app.personMoved = true; // aimed: making.js leaves the camera there
   view.camera = to;
   animate(to, () => shareCamera({ camera: to }));
 }
 
 // After a build changed the model's box, frame it again from the same direction.
 function refit(was) {
-  if (follow?.length !== 0 || goto || nav.busy() || viewer.boxOf([]).equals(was)) return;
+  if (follow?.length !== 0 || goto || nav.busy() || viewer.boxOf([]).equals(was)) return false;
   const to = fitted(animation?.to ?? viewer.cam, []);
   view.camera = to;
   animate(to, () => shareCamera({ camera: to }), 400);
+  return true;
 }
 
 function fitted(cam, refs) { return frame(cam, viewer.boxOf(refs), viewer.size[0] / viewer.size[1]); }
@@ -132,6 +138,7 @@ function fit(refs) { if (viewer.model) go(fitted(viewer.cam, refs), refs); }
 
 // The view changed its size: a panel opened, or the window did.
 function resized() {
+  stopSteps();
   const shape = viewer.size[0] / viewer.size[1];
   viewer.resize();
   if (viewer.size[0] / viewer.size[1] !== shape && follow && viewer.model && !goto && !nav.busy()) {
@@ -149,7 +156,7 @@ function runGoto() {
   if (!goto || !viewer.model || (!app.past && liveModel?.id !== app.state.build.shown)) return;
   const request = goto;
   goto = null;
-  let cam = viewer.cam;
+  let cam = movedFrom() ?? viewer.cam;
   if (VIEWS[request.view]) cam = look(cam, ...VIEWS[request.view]);
   if (request.orbit) cam = orbit(cam, ...request.orbit);
   if (request.fit) cam = fitted(cam, request.fit);
@@ -157,6 +164,7 @@ function runGoto() {
   if (request.zoom > 0) follow = null;
   else if (request.fit || VIEWS[request.view]) follow = request.fit ?? [];
   view.camera = cam;
+  app.personMoved = true; // aimed by Claude or the person
   animate(cam, () => sync.send({ camera: cam, goto: null }));
 }
 
@@ -177,7 +185,10 @@ function onState(next) {
   lastRev = next.rev;
   const first = !app.state, rebuilt = app.state && next.build.shown !== app.state.build.shown;
   app.state = next;
+  if (first) atStart = next.build.shown; // what was there when the page opened was not made in front of it
   const changes = sync.external(next.view);
+  // Before the camera is applied: a new build, or a view that someone else changed, ends the steps.
+  if (rebuilt || Object.keys(changes).length) stopSteps();
   if (first) oldRun(next.simulation);
   const { camera, goto: target, ...rest } = changes;
   const moved = camera || target;
@@ -186,7 +197,10 @@ function onState(next) {
   else {
     if (target) goto = target;
     // Claude aimed the camera: leave it where it was put.
-    if (camera && next.view.by === 'claude' && !first) follow = null;
+    if (camera && next.view.by === 'claude' && !first) {
+      follow = null;
+      app.personMoved = true;
+    }
     if (camera) {
       view.camera = camera;
       if (first || !viewer.model) { stopAnimation(); viewer.cam = camera; }
@@ -211,7 +225,7 @@ function onState(next) {
   if (notes !== serverNotes) { serverNotes = notes; readout.buildPins(); }
   historyChanged(next);
   // Our own camera comes back ten times a second while it moves; nothing else needs work then.
-  const { rev, pages, view: { camera: _, goto: __, by, ...shared }, ...others } = next, seen = JSON.stringify([shared, others]);
+  const { rev, pages, tracing, view: { camera: _, goto: __, by, ...shared }, ...others } = next, seen = JSON.stringify([shared, others]);
   if (seen !== seenState || Object.keys(rest).length) {
     seenState = seen;
     // Most messages tell of work under way: the picture is drawn again only for what shows in it.
@@ -223,7 +237,7 @@ function onState(next) {
 }
 
 // Meshes no longer drawn anywhere are freed; an open timeline keeps what it has fetched.
-app.sweep = () => sweep([liveModel, diff, ...heldBuilds()]);
+app.sweep = () => sweep([liveModel, diff, heldSteps(), heldMaking(), ...heldBuilds()]);
 
 function show(model) {
   viewer.setModel(model);
@@ -236,7 +250,7 @@ function loadModel() {
   const { shown } = app.state.build;
   if (shown === wanted) return;
   wanted = shown;
-  if (shown == null) { liveModel = null; if (!app.past) show(null); return; }
+  if (shown == null) { liveModel = null; finishMaking(); if (!app.past) show(null); return; }
   loading = loadBuild('model', shown).then(model => {
     if (wanted !== shown) return;
     const path = app.state.model?.path ?? null;
@@ -249,6 +263,9 @@ function loadModel() {
     // These keep what was there before them, which was of the other model.
     if (opened && ['section', 'explode', 'compare', 'move'].includes(dialogId())) closeDialog(true);
     leave();
+    stopSteps(); // it hides the parts that the box is of
+    const left = carryMaking();
+    if (opened) [left.parts, left.camera] = [new Map(), null]; // of another file
     const was = viewer.boxOf([]);
     show(model);
     app.sweep();
@@ -258,10 +275,11 @@ function loadModel() {
       const fit = fitted(view.camera, []), least = frame(view.camera, viewer.boxOf([]), Infinity).height;
       follow = view.camera.height > least * 0.95 && vec(view.camera.target).distanceTo(vec(fit.target)) < fit.height * 0.05 ? [] : null;
       if (follow && !goto) { view.camera = viewer.cam = fit; shareCamera({ camera: fit }); }
-    } else refit(was);
+    } else if (refit(was)) left.camera = null; // it frames all again
     refresh();
     const change = app.state.build.change;
-    if (before && change) viewer.glow([...change.changed, ...change.added], reduced.matches);
+    const making = shown !== atStart && startMaking(model, before, change, left);
+    if (!making && before && change) viewer.glow([...change.changed, ...change.added], reduced.matches);
     runGoto();
   }).catch(error => {
     wanted = null;
@@ -272,6 +290,7 @@ function loadModel() {
 // A model without a camera yet: all of it, from the isometric corner.
 function frameNew() {
   follow = [];
+  app.personMoved = false;
   stopAnimation();
   viewer.cam = fitted(look(viewer.cam, ...VIEWS.iso), []);
   view.camera = viewer.cam;
@@ -297,6 +316,7 @@ function loadDiff() {
 
 // Playback: an old build on screen, and back. playback.js drives the drawing.
 app.enterPast = () => {
+  finishMaking();
   unlight();
   closeDialog(true);
   readout.clearMeasure();
@@ -387,10 +407,16 @@ async function shot({ id, width, height, scene }) {
   animation?.finish();
   // Claude's picture is of the current model, also while the person looks at an old build.
   const past = app.past && { model: viewer.model, effects: viewer.effects, cam: viewer.cam };
+  // Nor of the steps that play: all parts, as the server has the view.
+  const played = !past && viewer.staged(), cam = viewer.cam;
   if (past) {
-    const current = app.state.view;
     viewer.setModel(liveModel);
     viewer.effects = null;
+  }
+  if (played) viewer.stage(null);
+  if (past || played) {
+    // A camera that is on its way to the server counts: after a build it may still be reframing.
+    const current = { ...app.state.view, ...sync.waiting() };
     viewer.cam = current.camera ?? fitted(look(viewer.cam, ...VIEWS.iso), []);
     viewer.apply({ ...view, ...current });
     readout.buildPins();
@@ -402,6 +428,11 @@ async function shot({ id, width, height, scene }) {
     viewer.cam = past.cam;
     refresh();
     readout.buildPins();
+  }
+  if (played) {
+    viewer.cam = cam;
+    viewer.stage(played.items, played.keep, played.held);
+    refresh();
   }
   const png = Uint8Array.from(atob(url.slice(url.indexOf(',') + 1)), c => c.charCodeAt(0));
   await api(`shot/${encodeURIComponent(id)}`, png, 'image/png');
@@ -417,7 +448,10 @@ addEventListener('pointerup', () => setTimeout(runGoto));
 
 new ResizeObserver(resized).observe($('viewport'));
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', app.themeChanged);
-document.addEventListener('visibilitychange', () => viewer.request());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopSteps();
+  viewer.request();
+});
 
 buildTree();
 buildTabs();

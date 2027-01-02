@@ -140,11 +140,13 @@ class Handler(Routes, BaseHTTPRequestHandler):
             return self.send(200, app.materials()["list"])
         if path == "/api/history":
             return self.send(200, app.whole_history())
-        if path in ("/api/model.json", "/api/diff.json"):
+        if path in ("/api/model.json", "/api/diff.json", "/api/steps"):
             build = query.get("b", [""])[0]
             need(re.fullmatch(r"[0-9]{1,9}", build), "b must be a build number")
             if path == "/api/diff.json":
                 return self.send(200, app.diff(int(build)))
+            if path == "/api/steps":
+                return self.send(200, app.steps_of_build(int(build)))
             try:
                 return self.send(200, (app.data / f"b{int(build)}" / "model.json").read_bytes())
             except OSError:

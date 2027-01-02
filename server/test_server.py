@@ -793,11 +793,23 @@ result = Box(1, 1, 1)
     def test_6b_look_mass_and_materials(self):
         script = ("from build123d import *\nbox = Box(20, 20, 10)\n{turn}"
                   "peg = Pos({x}, 0, 0) * Box(10, 10, 10)\npeg.material = 'aluminum'\n")
+        # The build says whether the script chose a color, and which parts are a library's.
+        said = self.parts(self.open("painted.py", "from build123d import *\nfrom bd_warehouse.fastener import SocketHeadCapScrew\n"
+                                    "from bd_materials.finishes import zinc_plate\nfrom bd_materials.materials.metals import mild_steel\n"
+                                    "lid = Box(5, 5, 5)\nlid.material, lid.color = 'aluminum', Color('red')\n"
+                                    "pin = Pos(20) * Box(5, 5, 5)\npin.material = 'aluminum'\n"
+                                    "screw = Pos(40) * SocketHeadCapScrew('M5-0.8', 12, 'iso4762', simple=True)\nscrew.label = 'screw'\n"
+                                    "zinc = Pos(60) * SocketHeadCapScrew('M5-0.8', 12, 'iso4762', simple=True)\n"
+                                    "zinc.label, zinc.material = 'zinc', mild_steel(finish=zinc_plate())\n"))
+        self.assertEqual([(said[n]["painted"], "catalog" in said[n]) for n in ("lid", "pin")], [(True, False), (False, False)])
+        self.assertTrue(said["screw"]["catalog"])
+        self.assertEqual(said["screw"]["color"], "#2c2e33")  # black oxide, as sold; the library says zinc
+        self.assertNotEqual(said["zinc"]["color"], "#2c2e33")  # the script's finish wins
         state = self.open("look.py", script.format(turn="", x=40))
         build = state["build"]
         parts = self.parts(state)
         self.assertEqual((parts["peg"]["material"], parts["peg"]["density"]), ("alu_g6061_t6", 2.7))
-        self.assertEqual(parts["peg"]["color"], "#a9aeb5")  # like aluminum, not the catalog's near white
+        self.assertEqual(parts["peg"]["color"], "#d4d7db")  # like aluminum, not the catalog's near white
         self.assertIsNone(parts["box"]["material"])
         self.assertEqual(state["mass"]["missing"], ["box"])
         self.assertAlmostEqual(state["mass"]["total"], 2.7, places=6)
@@ -810,7 +822,7 @@ result = Box(1, 1, 1)
         colors = {m["name"]: m["color"] for m in catalog}
         self.assertEqual([colors[n] for n in ("mildsteel_g1018_cold_drawn", "gold_pure", "silver_pure", "hardwood_oak",
                                               "engineeredwood_mdf", "hardwood_beech")],
-                         ["#a3a6ab", "#f2cc6c", "#eeeeec", "#b8925f", "#b29370", "#c79e73"])
+                         ["#565a61", "#f2cc6c", "#eeeeec", "#b8925f", "#b29370", "#c79e73"])
         petg = next(m for m in catalog if m["name"] == "petg_generic")
         self.assertEqual((petg["group"], petg["density"]), ("plastics", 1.27))
         for refs, values in ((["box"], {"material": "unobtainium"}), (["box"], {"density": 0}),
@@ -904,6 +916,18 @@ result = Box(1, 1, 1)
         found = {(p["ref"], p["side"]): self.mesh(p["mesh"])[0]["volume"] for p in diff["parts"]}
         self.assertEqual(sorted(found), [("box", "added"), ("gone", "removed")])
         self.assertAlmostEqual(found["box", "added"], 200, places=6)
+
+        # More copies before the first ones in the script: those keep their place, and only the new ones are new.
+        pins = "from build123d import *\npin = lambda x: Pos(x) * Cylinder(1, 5)\nshow({}, names=['pin'] * {})\n"
+        state = self.open("copies.py", pins.format("pin(0), pin(9)", 2))
+        self.server.ok("/api/view", {"selection": ["pin", "pin#face1"]})
+        for order, count, added, changed in ("pin(20), pin(0), pin(9)", 3, ["pin"], []), ("pin(21), pin(0), pin(9)", 3, [], ["pin"]):
+            self.write("copies.py", pins.format(order, count))
+            state = self.after(state["build"]["id"])
+            change = state["build"]["change"]
+            self.assertEqual((change["added"], change["changed"], change["removed"]), (added, changed, []))
+            # The face was on the pin that has another name now.
+            self.assertEqual(state["view"]["selection"], ["pin"])
 
     def test_6d_code_and_warm_rebuild(self):
         self.write("sizes.py", "SIDE = 10\n")
@@ -1251,7 +1275,7 @@ result = Compound(label="M", children=[post, bar])
         self.assertEqual(film()[0], 409)  # no page
         for body in ({"path": "film.mp4"}, {"path": str(self.folder / "film.exe")}, {"size": [63, 64]},
                      {"size": [641, 480]}, {"size": [8192, 64]}, {"fps": 61}, {"fps": 0}, {"seconds": 3601},
-                     {"speed": 0}, {"speed": 1, "seconds": 1}, {"gap": 0}, {"camera": "x"}, {"specs": 1}, {"nonsense": 1}, {"from": -1},
+                     {"speed": 0}, {"speed": 1, "seconds": 1}, {"gap": 0}, {"camera": "x"}, {"specs": 1}, {"steps": 1}, {"nonsense": 1}, {"from": -1}, {"colors": "rainbow"},
                      {"path": str(self.folder / "no" / "film.mp4")}):
             self.assertEqual(film(**body)[0], 400, body)
 
@@ -1275,7 +1299,7 @@ result = Compound(label="M", children=[post, bar])
         status, state = film(size=[640, 480], fps=24)
         self.assertEqual(status, 200, state)
         job = asked(events)
-        self.assertEqual((job["seconds"], job["size"], job["camera"]), (30, [640, 480], "orbit"))
+        self.assertEqual((job["seconds"], job["size"], job["camera"], job["steps"]), (30, [640, 480], "orbit", False))
         self.assertEqual(film()[0], 409)  # one at a time
         self.server.ok(f"/api/film/{job['id']}/progress", {"done": 0.4})
         self.assertEqual(now()["done"], 0.4)
@@ -1285,8 +1309,9 @@ result = Compound(label="M", children=[post, bar])
         self.assertEqual((now()["done"], now()["error"]), (1, None))
         self.assertEqual(film()[0], 400)  # exists
 
-        film(overwrite=True)
+        film(overwrite=True, steps=True)
         job = asked(events)
+        self.assertIs(job["steps"], True)
         self.assertEqual(self.server.request(f"/api/film/{job['id']}", raw=b"MZ" + bytes(100))[0], 400)
         self.assertIn("MP4", now()["error"])
         self.assertEqual(target.read_bytes(), movie)
@@ -1405,6 +1430,59 @@ result = Compound(label="M", children=[post, bar])
         time.sleep(1)
         self.assertFalse(alive(pid))
 
+    def test_9z_steps_are_made_when_asked_for(self):
+        data = self.folder / "stepped-data"
+        shared, self.server = self.server, Server("--data", str(data))
+        self.addCleanup(setattr, self, "server", shared)
+        self.addCleanup(self.server.close)
+        self.open("stepped.py", "from build123d import *\nplate = Box(40, 30, 5) - Cylinder(3, 5)\n")
+        build = self.server.ok("/api/state")["build"]["shown"]
+        # without what the build found by itself
+        for _ in range(600):
+            if not self.server.ok("/api/state")["tracing"]["running"]:
+                break
+            time.sleep(0.1)
+        for file in (data / "mesh").glob("*.steps"):
+            file.unlink()
+        self.assertEqual(self.server.ok(f"/api/steps?b={build}"), {})
+        self.assertTrue(self.server.ok("/api/steps", {})["steps"]["running"])
+        for _ in range(600):
+            steps = self.server.ok("/api/state")["steps"]
+            if not steps["running"]:
+                break
+            time.sleep(0.1)
+        self.assertEqual(steps, {"build": build, "running": False, "made": 1, "left": 0, "error": None})
+        [found] = self.server.ok(f"/api/steps?b={build}").values()
+        self.assertEqual(self.mesh(found[-1]["mesh"])[0]["volume"], 6000)
+        self.assertEqual(self.server.request("/api/steps?b=999999")[0], 404)
+
+
+    def test_9y_the_parts_of_a_build_are_traced_by_themselves(self):
+        holes = "[Pos(-145 + 10 * (i % 30), -45 + 10 * (i // 30), 0) * Cylinder(2, 5) for i in range(300)]"
+        script = ("from build123d import *\nplate = Box(300, 100, 5) - " + holes + "\n"
+                  "block = Pos(0, 100, 0) * (Box(40, 30, 10) - Pos(0, 0, 5) * Cylinder(4, 6))\n"
+                  "pin = Pos(0, 200, 0) * Box(5, 5, 20)\npin.process = 'bought'\n")
+
+        def over():
+            for _ in range(600):
+                if not (tracing := self.server.ok("/api/state")["tracing"])["running"]:
+                    return tracing
+                time.sleep(0.1)
+            self.fail("the steps did not end")
+
+        state = self.open("traced.py", script)
+        self.assertTrue(state["tracing"]["running"], state["tracing"])  # the build did not wait for the steps
+        build = state["build"]["shown"]
+        tracing = over()
+        meshes = [tracing["parts"][ref] for ref in ("plate", "block")]
+        self.assertEqual((tracing["build"], list(tracing["parts"]), tracing["ready"]), (build, ["plate", "block"], meshes))
+        self.assertEqual(set(self.server.ok(f"/api/steps?b={build}")), set(meshes))
+        self.write("traced.py", script.replace("40, 30, 10", "40, 30, 12"))
+        self.after(build)
+        tracing = over()
+        self.assertEqual(list(tracing["parts"]), ["block"])  # only what is new or changed
+        self.assertEqual(tracing["ready"], [tracing["parts"]["block"]])
+
 
 class FakeWorker:
     """Stands for a worker process: ready at once unless told otherwise."""
@@ -1470,6 +1548,7 @@ class Units(unittest.TestCase):
         import pool
         self.folder = Path(tempfile.mkdtemp(prefix="cad-unit-"))
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        self.real = pool.Worker
         patch = mock.patch.object(pool, "Worker", FakeWorker)
         patch.start()
         self.addCleanup(patch.stop)
@@ -1494,6 +1573,164 @@ class Units(unittest.TestCase):
 
     def checked(self, number_):
         return lambda: self.app.checks and self.app.checks["build"] == number_ and not self.app.checks["running"]
+
+    def saves(self, count):
+        """Build `count` saves of one part as the builder does, with a worker that holds each for its steps
+        until the checks have run. Returns every worker that was started."""
+        import pool
+        app, started, release, header = self.app, [], threading.Event(), {"volume": 1000, "area": 600,
+                                                                         "bbox": [[0] * 3, [1] * 3], "faces": []}
+        head = json.dumps(header).encode()
+
+        class Held(FakeWorker):
+            def ask(self, job, timeout, progress=None):
+                if job["job"] == "traced":
+                    release.wait(10)
+                    return {"made": 0, "left": 0}
+                if job["job"] == "check":
+                    time.sleep(0.3)  # what the take of this job starts beside it has time to
+                    return super().ask(job, timeout)
+                mesh = f"m{job['id']}"
+                (app.data / "mesh" / mesh).write_bytes(len(head).to_bytes(4, "little") + head)
+                part = {"ref": "a", "label": "A", "mesh": mesh, "matrix": None, "bbox": header["bbox"], "center": [0] * 3,
+                        "color": None, "material": None, "density": 1}
+                Path(job["out"], "model.json").write_text(json.dumps({"parts": [part], "joints": []}), "utf-8")
+                return {"held": True, "summary": {"parts": 1, "volume": 1000, "area": 600, "bbox": header["bbox"],
+                                                  "warnings": []}}
+
+        def start(*args):
+            started.append(Held(*args))
+            return started[-1]
+
+        path = self.folder / "a.py"
+        path.write_text("", "utf-8")
+        with app.cond:  # the one that waits since the start makes way for one of these
+            app.idle, app.workers = [], set()
+        with mock.patch.object(pool, "Worker", start), mock.patch.object(app, "studies"):
+            with app.cond:
+                app.idle.append(app.spawn())
+            for n in range(1, count + 1):
+                release.clear()
+                app.request(str(path))
+                self.until(self.checked(n))
+                release.set()
+                self.until(lambda: not app.tracer)
+        return started
+
+    def test_live_making_starts_no_more_workers(self):
+        self.assertEqual(len(self.saves(4)), 2)  # one builds and one waits
+
+    def test_a_check_stops_the_search_when_no_worker_is_warm(self):
+        app, stopped = self.app, threading.Event()
+        cold, tracer = FakeWorker(), FakeWorker()
+        cold.pid = None
+        cold.started.clear()
+        tracer.stop = stopped.set
+        with app.cond:
+            app.idle, app.tracer = [cold], tracer
+            app.workers = {cold, tracer}
+        self.show(1)
+        self.assertTrue(stopped.wait(10))
+        with app.cond:  # as the thread of the search gives it back
+            app.tracer = None
+        app.give(tracer)
+        self.until(self.checked(1))
+
+    def test_a_stop_before_its_job_is_said_again(self):
+        import app  # noqa: F401  (pool is patched, so this class is the real one)
+        worker = self.real.__new__(self.real)
+        lines = []
+        worker.process = mock.Mock(stdin=mock.Mock(write=lines.append))
+        worker.replies, worker.pid, worker.halt = queue.Queue(), None, False
+        worker.replies.put({"made": 0, "left": 0})
+        worker.stop()  # before the thread of the search has written its job
+        worker.ask({"job": "traced"}, 10)
+        self.assertEqual([json.loads(line)["job"] for line in lines], ["stop", "traced", "stop"])
+
+    def test_what_a_search_did_not_get_to_is_taken_up_again(self):
+        """However a round ends early, the same worker goes on with the rest while its build is shown."""
+        import films
+        app, asked = self.app, []
+        why = ""
+
+        class Holds(FakeWorker):
+            def ask(self, job, timeout, progress=None):
+                if job["job"] != "traced":
+                    return super().ask(job, timeout)
+                rest = sorted(job["parts"].values())
+                asked.append(rest)
+                if why == "stopped" and len(asked) == 1:
+                    self.halt = True
+                    return {"made": 0, "left": 0, "held": True}
+                if why == "one part takes all the time" and rest[0].startswith("a"):
+                    return {"made": 0, "left": len(rest), "held": True}
+                if rest:
+                    progress({"mesh": rest[0]})  # one in each round
+                return {"made": 1, "left": max(0, len(rest) - 1), "held": len(rest) > 1}
+
+        real, short = films.left, []
+        self.show(1)
+        for number, why in enumerate(("out of time", "stopped", "low on memory", "one part takes all the time")):
+            with self.subTest(why):
+                worker, refs = Holds(), [f"{ref}{number}" for ref in "abc"]
+                asked.clear()
+                short[:] = [True] if why == "low on memory" else []
+                with mock.patch.object(films, "left", lambda: 0 if short else real()):
+                    with app.cond:
+                        app.workers.add(worker)
+                        app.parts = {ref: {"mesh": ref} for ref in refs}
+                        app.plan_steps(1, "m.py", None)
+                        app.trace(worker, 1)
+                    if short:
+                        time.sleep(0.5)
+                        self.assertEqual((asked, app.tracing["running"]), ([], True))  # it waits
+                        short.clear()
+                    self.until(lambda: sorted(app.tracing["ready"]) == refs and not app.tracing["running"])
+                    self.until(lambda: not app.tracer and not app.owing)
+
+    def test_a_part_that_ends_the_search_is_not_tried_again(self):
+        app, worker = self.app, FakeWorker()
+
+        def dies(job, timeout, progress=None):
+            progress({"mesh": "a"})  # done with, and the worker ends in the next one
+
+        worker.ask = dies
+        with app.cond:
+            app.workers.add(worker)
+            app.parts = {ref: {"mesh": ref} for ref in ("a", "b", "c")}
+            app.plan_steps(1, "m.py", None)
+            app.trace(worker, 1)
+        self.until(lambda: not app.tracer)
+        self.assertEqual(app.tracing["ready"], ["a", "b"])
+        with app.cond:  # the next build changed nothing
+            app.plan_steps(2, "m.py", {"added": [], "changed": []})
+        owed = lambda: list(app.tracing["parts"])
+        self.assertEqual(owed(), ["c"])  # only the one it never got to
+        with app.cond:  # a kept part that was read again has another mesh, though the build says nothing changed
+            app.parts["a"] = {"mesh": "a2"}
+            app.plan_steps(3, "m.py", {"added": [], "changed": []})
+        self.assertEqual(owed(), ["a", "c"])
+
+    def test_a_worker_is_given_back_when_its_build_cannot_be_accepted(self):
+        app, traced = self.app, threading.Event()
+
+        class Held(FakeWorker):
+            def ask(self, job, timeout, progress=None):
+                if job["job"] == "traced":
+                    traced.set()
+                    return {"made": 0, "left": 0}
+                return {"held": True, "summary": {}}
+
+        path = self.folder / "a.py"
+        path.write_text("", "utf-8")
+        worker = Held()
+        with app.cond:
+            app.idle, app.workers = [worker], {worker}
+        with mock.patch.object(app, "accept", side_effect=KeyError("gone")):
+            app.request(str(path))
+            self.until(lambda: app.build["status"] == "error")
+        self.assertTrue(traced.wait(10))
+        self.until(lambda: not app.tracer and worker in app.idle)
 
     def reported(self, pictured, drawings=False, **more):
         """The answer of a report of a model with one part, with stand-ins for its pictures and its pages."""

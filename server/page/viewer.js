@@ -2,6 +2,8 @@
 // For the rest of the page, besides what app.js calls: v.helpers (a group for origin and planes, never
 // picked), v.studio (true: gradient and floor shadow, the look of films and pictures; then call v.apply),
 // v.background(top, bottom) (null goes back to --canvas), v.triangles, v.frameMs. Colors come from CSS.
+// v.stage(items, keep) shows other meshes in place of the parts not in `keep`, for steps.js; null ends that. With
+// `held`, `keep` is instead the parts that do not show yet, for making.js.
 import * as THREE from 'three';
 import { TransformControls } from './vendor/TransformControls.js';
 import { LineSegments2 } from './vendor/LineSegments2.js';
@@ -46,6 +48,8 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
   const helpers = new THREE.Group();
   scene.add(helpers);
   const main = new Assembly(scene), added = new Assembly(scene), removed = new Assembly(scene, { dashed: true });
+  const stage = new Assembly(scene);
+  let staged = null; // { items, keep, held }
   const overlays = new THREE.Group(), glows = new THREE.Group(), marks = new THREE.Group(), centerMark = new THREE.Group();
   scene.add(overlays, glows, marks, centerMark);
   const plane = new THREE.Plane();
@@ -98,7 +102,51 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     const ppm = h / v.cam.height, lens = h / (2 * Math.tan((v.cam.fov ?? FOV) * DEG / 2));
     const pixels = part => part.mesh.across * (camera === ortho ? ppm : lens / camera.position.distanceTo(part.center)) / ratio;
     main.fadeEdges(pixels);
+    stage.fadeEdges(pixels);
+    for (const item of stage.parts) {
+      if (item.flat) stage.lines.mesh.setColorAt(stage.slots.get(item.ref).line, inkOn());
+      // So are the thin edges of a ghost: a dark tone of its part is lost on a dark background.
+      if (item.quiet) stage.slots.get(item.ref).solo?.lines.material.color.copy(inkOn());
+    }
   }
+
+  // An outline has no faces to stand out against, so it takes what is read on the background.
+  const inkOn = () => new THREE.Color(new THREE.Color(painted.split(' ')[0]).getHSL({}).l < 0.3 ? '#eef1f4' : '#1e242b');
+
+  // The staged meshes, where their parts are now. A section does not cut them.
+  function dress() {
+    const wire = v.view.mode === 'wireframe', xray = v.view.mode === 'xray', edges = v.view.mode !== 'plain';
+    const items = staged.items.map(({ part, mesh, matrix, flat, quiet, box, opacity = 1 }) => ({ ref: part.ref, mesh, flat, quiet, opacity, of: part,
+      world: part.world.clone().multiply(matrix), center: box.getCenter(new THREE.Vector3()), visible: true }));
+    stage.show(items);
+    stage.material({ opacity: xray ? 0.3 : 1, fill: !wire, edges: edges || items.some(i => i.flat), clip: [] });
+    for (const item of items) {
+      // See-through and colored faces too while it is made; the face numbers are those of the finished shape.
+      const look = v.lookOf(item.of), faces = item.mesh === item.of.mesh ? look.faces : new Map();
+      // A part that is not made yet is quiet: see-through, with thin edges.
+      const alone = item.quiet ? { opacity: 0.14, edgeOpacity: 0.3, faces: new Map(), fill: !wire, clip: [] }
+        : !item.flat && !wire && (look.opacity < 1 || item.opacity < 1 || faces.size)
+          ? { opacity: look.opacity * item.opacity * (xray ? 0.3 : 1), edgeOpacity: item.opacity, faces, fill: true, clip: [] } : null;
+      stage.style(item, look, item.flat || item.quiet ? inkOn() : wire || xray ? css('--ink') : null, edges, alone);
+      if (item.flat) stage.faces.mesh.setVisibleAt(stage.slots.get(item.ref).face, false);
+    }
+  }
+
+  // `items`: { part, mesh, matrix, flat, box }, the box in the world. The same `keep` again only moves them.
+  v.stage = (items, keep, held = false) => {
+    if (!items && !staged) return;
+    const same = !!items && staged?.keep === keep;
+    staged = items && { items, keep, held };
+    faded = '';
+    grounded = false;
+    if (!items) stage.show([]);
+    if (!same) clear(glows);
+    if (!same) { if (v.view) v.apply(v.view); }
+    else { dress(); v.request(); }
+  };
+  v.staged = () => staged;
+  // The staged parts that are drawn with a material of their own.
+  v.stagedAlone = () => stage.parts.filter(p => stage.slots.get(p.ref)?.solo).map(p => p.ref);
 
   // Draws the scene into the current target. `sample` is null while moving, else 0, 1, 2 …
   function scenery(w, h, sample) {
@@ -120,9 +168,9 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     const box = new THREE.Box3();
     // A part that glides in or out does not drag the floor with it: it counts where it comes to rest.
     for (const part of v.model.parts) {
-      const glide = part.visible && v.effects?.get(part.ref)?.offset;
-      if (part.visible) box.union(glide ? part.worldBox.clone().translate(glide.clone().negate()) : part.worldBox);
+      if (part.visible) box.union(part.glide ? part.worldBox.clone().translate(part.glide.clone().negate()) : part.worldBox);
     }
+    for (const item of staged?.items ?? []) box.union(item.box);
     ground.update(box, v.ease);
     grounded = true;
   }
@@ -226,6 +274,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
   v.dispose = () => {
     stopRefining();
     main.show([]);
+    stage.show([]);
     gizmo.dispose();
     ground.dispose();
     refiner.dispose();
@@ -381,7 +430,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     clearTimeout(fading);
     clear(glows);
     for (const ref of refs.slice(0, 200)) {
-      const part = v.model?.byRef.get(ref);
+      const part = v.model?.byRef.get(splitRef(ref).part);
       if (part?.visible) mark(glows, part, ref, css('--accent'), { opacity: 0.5, width: 2.5, order: 6 }, clipping());
     }
     if (!glows.children.length) return;
@@ -409,7 +458,9 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     const shift = part.offset.clone();
     if (move) shift.add(vec(move.position));
     const glide = v.effects?.get(part.ref)?.offset;
-    if (glide) shift.add(glide);
+    // its way is found in the axes of the part as built: it turns with what the part is on
+    part.glide = glide && (joint ? glide.clone().applyMatrix3(new THREE.Matrix3().setFromMatrix4(joint)) : glide);
+    if (glide) shift.add(part.glide);
     const q = new THREE.Quaternion();
     if (move) q.setFromEuler(new THREE.Euler(...move.rotation.map(d => d * DEG), 'XYZ'));
     part.pose.compose(middle.clone().sub(middle.applyQuaternion(q)).add(shift), q, new THREE.Vector3(1, 1, 1));
@@ -459,7 +510,7 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     // Two builds are compared as built. A simulation says for itself where everything is.
     const placeOf = placer(v.model?.joints ?? new Map(), comparing ? {} : v.placed ?? view);
     for (const part of v.model?.parts ?? []) {
-      part.visible = !hidden.has(part.ref);
+      part.visible = !staged ? !hidden.has(part.ref) : staged.held ? !staged.keep.has(part.ref) && !hidden.has(part.ref) : staged.keep.has(part.ref);
       part.ghost = ghosts.has(part.ref);
       pose(part, view, center, placeOf(part.ref, part.info.joint));
       // Playback and films outline what changed, and move and fade what comes and goes.
@@ -496,7 +547,9 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
           fading: fading < 1 && !part.ghost && look.opacity * see >= 1 && !clip.length } : null;
       main.style(part, look, edgeColor ?? (look.edge ? look.edge.getStyle() : null), view.mode !== 'plain', alone);
     }
-    added.group.visible = removed.group.visible = comparing;
+    added.group.visible = removed.group.visible = comparing && !staged;
+    marks.visible = centerMark.visible = helpers.visible = !staged || staged.held;
+    if (staged) dress();
     if (comparing) {
       const c = view.compare;
       styleDiff(added, view, center, css('--added'), 1 - 0.85 * c, clip);
@@ -514,6 +567,8 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     clear(overlays);
     clear(glows);
     v.model = model;
+    staged = null;
+    stage.show([]);
     main.show(model?.parts ?? []);
     faded = '';
   };
@@ -529,7 +584,9 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     const box = new THREE.Box3();
     for (const part of v.model?.parts ?? []) {
       const named = refs.some(r => { const p = splitRef(r).part; return part.ref === p || part.ref.startsWith(p + '/'); });
-      if (refs.length ? named : part.visible) box.union(part.worldBox);
+      // also a part that is not made yet
+      const there = part.visible || staged?.held && staged.keep.has(part.ref) && !v.view.hidden.includes(part.ref);
+      if (refs.length ? named : there) box.union(part.worldBox);
     }
     return box;
   };

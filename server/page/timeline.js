@@ -1,26 +1,25 @@
 // The history laid out in film time. No drawing here.
 export const FPS = 30;
 
-// What was done between two builds, per ref.
+// What was done between two builds, per ref. `was`: the earlier name of each part that only has a new name.
 export function changes(before, after) {
-  const old = new Map((before?.parts ?? []).map(p => [p.ref, p]));
-  const added = [], changed = [];
+  const old = new Map((before?.parts ?? []).map(p => [p.ref, p])), rest = [], added = [], changed = [], was = new Map();
   for (const p of after.parts) {
     const q = old.get(p.ref);
-    if (!q) added.push(p.ref);
-    else if (q.mesh.hash !== p.mesh.hash || q.base.elements.some((v, i) => Math.abs(v - p.base.elements[i]) > 1e-6)) changed.push(p.ref);
-    old.delete(p.ref);
+    if (q && q.mesh.hash === p.mesh.hash && q.base.elements.every((v, i) => Math.abs(v - p.base.elements[i]) <= 1e-6)) old.delete(p.ref);
+    else rest.push(p);
   }
-  // The same shape at the same place under another name, as after a move in the tree, is neither new nor gone.
-  const where = p => `${p.mesh.hash} ${p.base.elements.map(v => Math.round(v * 1e5)).join()}`, gone = new Map();
-  for (const p of old.values()) (gone.get(where(p)) ?? gone.set(where(p), []).get(where(p))).push(p.ref);
-  const now = new Map(gone.size ? after.parts.map(p => [p.ref, p]) : []);
-  const fresh = gone.size ? added.filter(ref => {
-    const was = gone.get(where(now.get(ref)))?.pop();
-    if (was !== undefined) old.delete(was);
-    return was === undefined;
-  }) : added;
-  return { added: fresh, changed, removed: [...old.values()] };
+  // The same shape at the same place under another name, as after a move in the tree or when more copies come before it in
+  // the script, is neither new nor gone. Only what is left then goes by its name.
+  const where = p => `${p.mesh.hash} ${p.base.elements.map(v => Math.round(v * 1e5) + 0).join()}`, there = new Map();
+  for (const p of rest.length ? old.values() : []) (there.get(where(p)) ?? there.set(where(p), []).get(where(p))).push(p.ref);
+  const left = rest.filter(p => {
+    const name = there.get(where(p))?.pop();
+    if (name !== undefined) { was.set(p.ref, name); old.delete(name); }
+    return name === undefined;
+  });
+  for (const p of left) (old.delete(p.ref) ? changed : added).push(p.ref);
+  return { added, changed, removed: [...old.values()], was };
 }
 
 // Straight-line lookup of y at x in points sorted by x.

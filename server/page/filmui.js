@@ -1,5 +1,5 @@
 // The Film dialog, and films that Claude asks for.
-import { $, el, say, openDialog, closeDialog } from './ui.js';
+import { $, el, say, openDialog, closeDialog, store } from './ui.js';
 import { num } from './units.js';
 import { app } from './store.js';
 import { api } from './net.js';
@@ -37,7 +37,10 @@ export async function filmDialog() {
   const format = choice('Format', Object.keys(FORMATS).map(k => [k, k]), '1080p (16:9)', () => changed());
   const background = choice('Background', [['light', 'Light'], ['dark', 'Dark']],
     document.documentElement.dataset.theme, () => changed());
+  const colors = choice('Colors', [['materials', 'Materials'], ['assemblies', 'Sub-assemblies']], store('cad-colors') ?? 'materials', () => changed());
   const captions = el('input', { type: 'checkbox', checked: true, onchange: () => changed() }), specs = el('input', { type: 'checkbox', checked: true, onchange: () => changed() });
+  // Only a script can be run again to find how its parts were made.
+  const steps = el('input', { type: 'checkbox', onchange: () => changed() }), script = /\.py$/i.test(app.state?.model?.path);
   // What the machine does after the last build.
   const { simulation } = app.state, ran = simulation?.summary && simulation.build === history.builds.at(-1).id;
   const motion = choice('Motion', [['', 'None'], ...app.viewer.model?.joints.size ? [['joints', 'Move each joint']] : [], ...ran ? [['simulation', 'Simulation']] : []], '', () => changed());
@@ -62,7 +65,7 @@ export async function filmDialog() {
       from: history.builds[Math.min(a, b)].id, to: history.builds[Math.max(a, b)].id,
       ...by.select.value === 'speed' ? { speed: value > 0 ? value : 1 } : { seconds: value > 0 ? Math.min(value, 3600) : 30 },
       gap: Number(gap.value) > 0 ? Number(gap.value) : null,
-      camera: camera.select.value, size: FORMATS[format.select.value], fps: 30, captions: captions.checked, specs: specs.checked, background: background.select.value, motion: motion.select.value === 'joints' || motion.select.value || false,
+      camera: camera.select.value, size: FORMATS[format.select.value], fps: 30, captions: captions.checked, specs: specs.checked, steps: steps.checked, background: background.select.value, colors: colors.select.value, motion: motion.select.value === 'joints' || motion.select.value || false,
     };
   };
 
@@ -81,12 +84,13 @@ export async function filmDialog() {
     if (asked !== ticket) return; // another choice came in between, or the dialog closed
     const bytes = bitrateFor(chosen.size, chosen.fps) * timeline.seconds / 8;
     estimate.textContent = `${elapsed(timeline.seconds)} long, about ${num(bytes / 1e6, bytes < 1e7 ? 1 : 0)} MB.`
-      + (timeline.leftOut ? ` ${num(timeline.leftOut)} builds are left out to fit.` : '');
+      + (timeline.leftOut ? ` ${num(timeline.leftOut)} builds are left out to fit.` : '')
+      + (chosen.steps ? ' Up to 5 s longer when saved. Steps that are missing are found first, which takes about a first build.' : '');
     const scale = 480 / Math.max(...chosen.size);
     const size = chosen.size.map(v => Math.round(v * scale));
     [canvas.width, canvas.height] = size;
-    const studio = makeStudio(chosen.background);
-    const mine = preview = { studio, replay: createReplay(studio.viewer, timeline, AHEAD) };
+    const studio = makeStudio(chosen.background, chosen.colors);
+    const mine = preview = { studio, replay: createReplay(studio.viewer, timeline, AHEAD, true) };
     const ctx = canvas.getContext('2d'), current = app.viewer.cam;
     let began = null;
     // Loops the film at its real pace, skipping what it cannot draw in time.
@@ -119,7 +123,9 @@ export async function filmDialog() {
       link.click();
       link.remove();
       setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
-      say(`Film saved, ${num(film.blob.size / 1e6, 1)} MB`, 6000);
+      const shown = film.stepped === undefined ? '' : !film.stepped ? '. No part had steps to show.'
+        : film.stepped === 1 ? '. 1 part shows how it was made.' : `. ${num(film.stepped)} parts show how they were made.`;
+      say(`Film saved, ${num(film.blob.size / 1e6, 1)} MB${shown}`, 6000);
       if (bar.isConnected) closeDialog(true);
     } catch (error) {
       if (error.name !== 'AbortError') say(`Could not make the film: ${error.message}`, 8000);
@@ -136,8 +142,9 @@ export async function filmDialog() {
   openDialog({
     id: 'film', title: 'Make a film', closeOnly: true, ok: stopPreview, cancel,
     body: [canvas, el('div', { className: 'form' }, el('span', { textContent: 'Length' }), el('span', { className: 'with' }, amount, by.select), el('span', { textContent: 'Longest wait' }), el('span', { className: 'with' }, gap, el('span', { className: 'u', textContent: 's' })),
-      ...camera.row, ...motion.select.options.length > 1 ? motion.row : [], ...format.row, ...background.row, ...count > 1 ? [...first.row, ...last.row] : []),
-    el('div', { className: 'line' }, el('label', { className: 'check' }, captions, 'Captions'), el('label', { className: 'check' }, specs, 'Specs table')), estimate, bar, el('div', { className: 'buttons' }, save)],
+      ...camera.row, ...motion.select.options.length > 1 ? motion.row : [], ...format.row, ...background.row, ...colors.row, ...count > 1 ? [...first.row, ...last.row] : []),
+    el('div', { className: 'line' }, el('label', { className: 'check' }, captions, 'Captions'), el('label', { className: 'check' }, specs, 'Specs table'),
+      ...script ? [el('label', { className: 'check' }, steps, 'Show how parts are made')] : []), estimate, bar, el('div', { className: 'buttons' }, save)],
   });
   lock();
   changed();

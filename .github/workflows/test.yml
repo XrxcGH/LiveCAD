@@ -26,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        tests: [library/test_*.py, server/test_bolts.py server/test_drawing.py server/test_fit.py server/test_flat.py server/test_gaps.py server/test_making.py server/test_motion.py server/test_nest.py server/test_physics.py server/test_require.py server/test_strength.py]
+        tests: ["library/test_*.py", "server/test_bolts.py server/test_drawing.py server/test_fit.py server/test_flat.py server/test_gaps.py", "server/test_making.py server/test_motion.py server/test_nest.py server/test_paths.py server/test_physics.py server/test_require.py server/test_steps.py server/test_strength.py"]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [basics by_hand stressed, fixed, findings others, spaced shading]
+        part: [fixed basics, by_hand stressed, made being_made, spaced shading, rhythm slow, findings others]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

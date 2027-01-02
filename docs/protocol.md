@@ -50,7 +50,7 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
     "shown": 6,                    // last good build, the one to draw; null before the first
     "previous": 5,                 // the good build before it, for compare; or null
     "summary": { "parts": 2, "volume": 21000.0, "area": 9000.0, "bbox": [[x,y,z],[x,y,z]], "warnings": ["post is not a valid solid"] },   // with requirements and dropped, see Requirements
-    "change": { "volume": -120.0, "added": [], "removed": [], "changed": ["bracket/post"] },  // against previous; or null
+    "change": { "volume": -120.0, "added": [], "removed": [], "changed": ["bracket/post"], "renamed": [] },  // against previous; or null. renamed: names that now stand for another part
     "at_once": 0                   // made parts with a number that the build before did not have; 0 for the first build of a file that had parts
   },
   "view": {
@@ -79,6 +79,8 @@ The server listens on `127.0.0.1` only, on `--port` or a free port; when the por
   "notes": [ { "id": 3, "ref": "bracket/post#face2", "point": [x,y,z], "text": "too thin", "by": "person", "done": false } ],
   "film": null,                    // or { "id", "path", "done": 0.4, "error": null } while one is made and until the next
   "simulation": null,              // or the last one, see Simulation
+  "steps": null,                   // or { "build": 6, "running": true, "made": 0, "left": 0, "error": null }, see Steps
+  "tracing": null,                 // or { "build": 6, "parts": { REF: MESH }, "ready": [MESH], "running": true }, see Steps
   "activity": [                    // what happened, oldest first, the last 200
     { "id": 12, "time": 1790000000.0, "kind": "build", "by": "server", "text": "Changed Post", "detail": "Changed: BRK-102 Post\nVolume: -120 mm³", "refs": ["bracket/post"], "ok": true, "build": 7 } ]
 }
@@ -123,6 +125,8 @@ All bodies and answers are JSON unless said otherwise. A bad request answers 400
 | `POST /api/record` | `{ "entries": [...] }` | Adds to the project record, see Report. |
 | `POST /api/report` | See Report | Writes the project report, answers `{ "path", "pages", "missing": [...], "undrawn": [...], "film", "checking" }`: sections with nothing to say, and what the drawings lack. `checking` says that checks still run, so the report does not have their results. It first waits up to 180 s for a film that is being made, which the report then lists, and then up to 60 s for a build and its checks. `film` is `null`, the last film's error, or `"still running"`. |
 | `GET /api/model.json?b=6` | | The build's parts, see Build files. 404 when it is gone. |
+| `POST /api/steps` | `{}` | Starts the job that finds how the parts of the shown build were made, and answers the state at once, see Steps. 400 without a build of a script, 409 while one runs. |
+| `GET /api/steps?b=6` | | `{ MESH: [ { "mesh", "matrix" } ] }` for the parts of build 6 that have steps, see Steps. Steps are found only for the build that is shown; an earlier one has those found until then. 404 when the build is gone. |
 | `GET /api/field?key=KEY` | | A stress result, see Checks. |
 | `GET /api/mesh/HASH` | | One mesh, see Build files. It never changes. |
 
@@ -359,7 +363,9 @@ A film is playback saved as an MP4 file (H.264). The page draws every frame at i
   "captions": true,                // one line on what is being done, with the timeline
   "specs": true,                   // the table at the top right: number, size, mass, parts, builds, and time
   "background": "light",           // light | dark
+  "colors": "materials",           // materials | assemblies: one color for each top-level sub-assembly
   "motion": false,                 // after the last build, the machine runs: true, the poses to go through, like [{ "Lift": 300 }, {}], or "simulation"
+  "steps": false,                  // show how parts are made, see Steps
   "wait": 120                      // answer when it is done, or after this many seconds
 }
 ```
@@ -376,7 +382,9 @@ The server sends event `film` with this and an `id` to the newest page. The page
 
 With `motion`, the motion takes 2 seconds for each pose, 60 at most, and one at the end, and the history gets what that leaves of `seconds`, but no less than a fifth of it: the film is longer only when the motion takes more than about four fifths, or when `speed` is given. `true` moves each joint through its limits in turn, and a hinge without limits half a turn each way. It starts and ends as built. The camera makes room for the whole way, and the caption names the joint that moves and its value. `"simulation"` plays the last simulation of the shown build in real time instead.
 
-A new part glides into place with a short fade, a changed part changes with a short glow, and a removed part fades out. In a film faster than that, these get shorter, never longer than the time to the next build.
+With `steps`, the page first has the steps of the last build found. After the last build its 12 largest parts with steps play them alone, and the film is longer than `seconds` by 5 s at most. The machine runs after that.
+
+A new or changed part with steps is made in front of the viewer, one after another, and the other new parts go in between, all in the order of assembly (see Ways in), within 10 s of film time or less when the next build comes sooner. Without steps a new part goes into place on its way (see Ways in) with a short fade, a changed part changes with a short glow, and a removed part fades out. In a film faster than that, these get shorter, never longer than the time to the next build.
 
 ### Pictures
 
@@ -486,6 +494,20 @@ A mesh is a little-endian block: a uint32 with the length of the JSON, the JSON 
 Everything in the state, in requests, and in the answer of Measuring is in place, not in the mesh's own coordinates.
 
 The `bbox` of a part turned by another angle than a quarter turn comes from the mesh, and can be up to 0.1% of its size too small. `parts[ref].bounding_box()` in `run` gives exact limits.
+
+## Steps
+
+A build keeps nothing about how a part was made. `POST /api/steps` runs the script once more in a warm worker, one job at a time, and every `@kept` function is called again without reading or writing what is kept. The job gets `{ref: mesh}` of the shown build. It finds each part again by its ref and takes it only when volume, area, face count, and box are those of the mesh, since a `@kept` part that a build read from the disk has another hash than a new one. For each mesh, the largest first, it writes `mesh/MESH.steps` under the name that the build gave it: at most 5 earlier states of the part, oldest first. An error or `sys.exit` in the script ends the job with `error`. After the script has run it stops at 60 s and keeps what it has; `made` counts the files it wrote and `left` the meshes it had no time for. A part that the script no longer makes so gets nothing, and neither does a part that is bought or a wire.
+
+Each state is a mesh and where it stood in the coordinates of the part's mesh; a matrix that presses the first one flat stands for the outline of its sketch. The states come from build123d's boolean operations, fillets, and chamfers, and for a plate or another prism from its outline, then its round holes, then the rest, an order that is inferred and not the script's. A gear starts from the outline of its toothed end, and a ring gear has its teeth from the start. A helical gear does not grow from its outline: the twisted blank takes its place. A damaged file means no steps. Tidying keeps the meshes that the steps of a used mesh name.
+
+**Parts being made.** A build of a script also notes, while it runs, what each shape was made from. It is answered as soon as it is done. Right after, the same worker, which still holds the shapes, finds the steps of the new and changed parts that are not bought and no wire, in the order of the script, in rounds of at most 5 s, with no second run of the script. `tracing` says which: `parts` of that build that are new or changed, and those of earlier builds that still lack steps (a kept part that was read again among them), `ready` the meshes that are done with, with or without steps (one that there was no time for is not among them, and is searched after a later build), and `running` while it goes on. When the time of a round runs out, a question or a check that finds no warm worker ends it after the operation under way, or the computer is low on memory, the worker keeps the shapes and the search goes on once no build, check, or other job needs that worker, as long as the build is still the shown one; no worker is started for it, and `running` stays true until then. `ended` says why a round ended. Then the worker forgets the shapes, and only then is its memory measured against the limit. A new build ends the search, and what it left is found again after that build. A part under way when the search ends its worker is done with, without steps, and so is one that alone takes two rounds in a row. The search counts as the warm worker that comes back, so that none is started beside it. Nothing is found while the computer is low on memory: the search waits. With each shape that a `@kept` function returns, at most 5 of the shapes it was made from are kept, in memory and on disk, so that a part has its steps also in a build that did not call the function. While a new build ends the search, the window holds the part until that build is there and has searched it, for up to 30 s after the part's first build, and shows the parts whose steps are there first. When that build fails, the part glides in and is not made.
+
+The window then plays those parts by itself, a few seconds after the operations ran: each new part shows its outline, blank, and features at its place, and until its turn it does not show, or after 3 s stands there as a see-through ghost. The other parts stay. A changed part keeps its old shape until its turn. It then goes on from that shape when it is one of its states, and otherwise the old shape stays until the new one takes its place, with the changed faces lit. A part that only moved is at its new place at once. A part without steps goes in on its way (see Ways in), and so does one whose steps are still being searched when its 30 s are over. Copies and bought parts come in with the part they belong to. A removed part is gone at once. Everything shows at most about 10 s after its build, and about 30 s after its first build while saves keep ending the search for its steps: when the parts do not fit in that one after another, several play at once, and a part that the next build finds unshown keeps that time and how far it came. A click, Escape, any other key but those of the camera, or anything outside the view shows everything at once; so do a hidden page and an old build. A page opened later does not play what it did not see come. The camera moves only for a part that is out of view or very small, never after the person or Claude aimed it, and a fit counts the parts that are not made yet. The line names the part for a screen reader, not each of its stages. With reduced motion the states are cuts. "Show parts being made" in the menu turns it off.
+
+The window also asks for the steps when a person chooses Show how it was made, or when a film has `steps`. It waits for `tracing` of that build first, and runs the script once more, as above, only for the parts that have no steps yet. A play that the person asks for ends the parts being made, and a new build ends both.
+
+**Ways in.** The page works out how each arriving part gets to its place, in a worker of its own (`page/paths.js`), from the meshes alone and for at most 20 s. The window and films use the same answer. It takes the new parts off again, what can leave first, and plays that backwards: parts come in waves, and of two parts that touch, the smaller one comes after the other. A part that sits in or on a bigger new one comes after it, not before it. A part moves along the axis of a round face that it shares with a neighbor, or else off a flat face or along an axis, the shortest way out. It passes into nothing on the way and starts outside everything. Only along the axis that two parts share, and at the radius where they overlap in their place, as a screw does in its thread, may more follow. What is not known to be free is not: a part too large to look at whole, or one without an answer. When no straight move is free it takes two, and when there are none it fades in at its place. The window waits for the answer while the search runs, for at most 20 s after the build, with the line "Working out the order of assembly"; new parts stand as ghosts after 3 s, and one or two made parts do not wait. A film waits 15 s; playback does not wait. Without an answer parts fade in at their places, in the script's order; an answer that comes later orders what has not begun, and a part that has shown stays. A newer build ends the window's search for an older one, and with reduced motion there is none. The window makes and adds the parts wave by wave, each coming in for at least 0.5 s; a part that only changes has its new shape before anything new comes. A removed part leaves the way it would have come.
 
 ## Scripts
 

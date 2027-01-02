@@ -13,6 +13,9 @@ import { appearanceDialog, materialDialog } from './lookui.js';
 import { sectionDialog, moveDialog, transparentDialog, noteDialog, exportDialog } from './tools.js';
 import { jointOf } from './drag.js';
 import { focusJoint } from './motionui.js';
+import { canShow, showSteps } from './steps.js';
+import { unlight } from './checksui.js';
+import { setShowingMade, showingMade } from './making.js';
 
 const then = run => () => { run(); app.refresh(); };
 export const isLive = () => !app.past || (say('This is an old build. Go back to live to change it.'), false);
@@ -73,6 +76,7 @@ export function contextMenu(target, x, y, from) {
     '-',
     { label: 'Zoom to selection', run: () => app.fit(refs) },
     { label: `Select copies${copies.length > refs.length ? ` (${num(copies.length)})` : ''}`, disabled: copies.length <= refs.length, run: () => app.update({ selection: copies }) },
+    { label: 'Show how it was made', disabled: !canShow(refs), run: () => { unlight(); showSteps(refs); } },
   ], from);
 }
 
@@ -96,6 +100,8 @@ export function displayItems() {
 // ---- The window's menu ----
 
 const THEMES = [['light', 'Light'], ['dark', 'Dark'], ['app', 'Same as the app']];
+// What the parts are colored by. Only how they are shown: materials, masses, and files stay as they are.
+const COLORS = [['materials', 'Materials'], ['assemblies', 'Sub-assemblies']];
 export const unitItems = () => [['Millimeters and grams', false], ['Inches and pounds', true]].map(([label, on]) =>
   ({ label, checked: inInches() === on, run: () => { setInches(on); app.unitsChanged(); } }));
 export const historyItems = () => [
@@ -109,7 +115,10 @@ export function mainItems() {
     ...innerWidth < 700 ? [{ heading: 'Panels' }, ...Object.entries(PANELS).map(([id, p]) => ({ label: p.label, icon: p.icon, run: () => openDock(id) })), '-'] : [],
     { heading: 'Theme' },
     ...THEMES.map(([value, label]) => ({ label, checked: (store('cad-theme') ?? 'light') === value, run: () => { store('cad-theme', value); app.themeChanged(); } })),
+    '-', { heading: 'Colors' },
+    ...COLORS.map(([value, label]) => ({ label, checked: (store('cad-colors') ?? 'materials') === value, run: () => { store('cad-colors', value); app.refresh(); } })),
     '-', { heading: 'Units' }, ...unitItems(),
+    '-', { label: 'Show parts being made', checked: showingMade(), run: () => setShowingMade(!showingMade()) },
     '-', { heading: 'Mouse' },
     ...Object.entries(PRESETS).map(([name, preset]) => ({ label: preset.title, checked: app.preset === name, run: () => {
       app.preset = name;
