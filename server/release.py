@@ -209,7 +209,7 @@ def last_release(folder, stem, model):
 
 
 def scrubber(folders, token=""):
-    """A function that takes absolute paths, the user's name, and the window's token out of a text."""
+    """A function that takes absolute paths, the account name in paths and addresses, and the window's token out of a text."""
     roots = sorted({str(f).rstrip("\\/") for f in folders if len(Path(f).parts) > 1}, key=len, reverse=True)
     steps = []
     for root in roots:
@@ -231,7 +231,10 @@ def scrubber(folders, token=""):
     except Exception:  # no account name to take out
         user = ""
     if len(user) > 2 and user.lower() not in ("user", "admin", "administrator", "root", "runner", "runneradmin"):
-        steps.append((re.compile(rf"(?<![A-Za-z0-9]){re.escape(user)}(?![A-Za-z0-9])", re.I), lambda m: "user"))
+        # Only there: an account can be called max, and "RADIUS 0.5 MAX" has to stay as it is.
+        name = re.escape(user)
+        steps.append((re.compile(rf"(?<![A-Za-z0-9])((?:users|home)[\\/]+){name}(?![A-Za-z0-9])", re.I), lambda m: m[1] + "user"))
+        steps.append((re.compile(rf"(?<![\w.+-]){name}(?=@[\w-]+\.)", re.I), lambda m: "user"))
 
     def scrub(data):
         if isinstance(data, str):
