@@ -112,13 +112,18 @@ Limits of a field, a client, or a competition are not built in. Never fill one i
 - **Look things up at the same time.** One or two facts you look up yourself. For more, give each topic to its own `live-cad:researcher` agent, all in one message: two or three for a mechanism, about six for a whole machine. Tell each one the exact facts you need, where to look first, and what the others look up, so that no two read the same pages. Each one brings back the number, its unit, and where it stands: the document, its version, and the page or section. What it did not find, it says so, and that is a question for the person.
 - **Use the official document**: manual, standard, drawing, or data sheet, newest version and corrections. Other pages only help find it. Of a long PDF read only the pages needed, never convert it whole. Confirm a number the design rests on in a second place.
 - **Have it read twice** for a whole machine: when the answers are in, one more researcher opens the documents again for the numbers that set the main sizes, limits, and loads, and tries to prove each one wrong. Lay out meanwhile, and build on them once they are confirmed.
-- **Write them down** in `requirements.md` beside the model, in these three tables, and the numbers also as named constants in a module that the parts import. The project report reads the tables, so keep the heads as they are. The source is a document and its page, "the person" with the date, or the calculation. A line without a source is an open question. `Result` is `met`, `not met`, or `not checked`.
+- **Write them down** in `requirements.md` beside the model, in these three tables, and the numbers also as named constants in a module that the parts import. The project report reads the tables, so keep the heads as they are. Give the file a title, one line on the project, and a heading above each table. Keep cells short, write units like `N·m`, and put a long calculation below its table. The source is a document and its page, "the person" with the date, or the calculation. A line without a source is an open question. `Result` is `met`, `not met`, or `not checked`.
 
   ```markdown
+  # Winch
+  A winch that lifts 20 kg.
+
+  ## Requirements
   | Requirement | Value | Source | Check | Result |
   | --- | --- | --- | --- | --- |
-  | Output torque | 40 N m | The person, 2026-03-02 | Strength study of the output shaft | met |
+  | Output torque | 40 N·m | The person, 2026-03-02 | Strength study of the output shaft | met |
 
+  ## Documents
   | Document | Version | Place | Address | Used for |
   | --- | --- | --- | --- | --- |
   | Motor data sheet | Rev. C | Page 4 | https://example.com/motor.pdf | Shaft and mounting holes |

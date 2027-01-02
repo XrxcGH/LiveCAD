@@ -2,6 +2,14 @@
 
 What changed for you in each version.
 
+## 0.9.0
+
+### Better
+
+- **Report.** Sizes and names in the parts tables no longer wrap where there is room, empty columns are left out, and requirements show their result as a label that also reads in gray print. New tokens and cache reads stand apart. Pictures are cropped to the model, their captions are centered, and local files are shown by name only.
+- **Parts list as CSV.** One head row for each table and no empty cell, with the part number, make or buy, and mass. The column `Make`, the quantity, is now `Quantity`, and the subtotals are gone.
+- **requirements.md.** Claude writes it with a title, headings, and units such as `N·m`.
+
 ## 0.8.0
 
 ### New

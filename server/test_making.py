@@ -271,16 +271,45 @@ moved = [plate(n) for n in (1, 2, 3)]
             table(model, range(len(parts)), path)
             with open(path, newline="", encoding="utf-8-sig") as f:
                 rows = list(csv.reader(f))
-        head = ["Part", "Number", "Needed", "Pack", "Packs to order", "Price of a pack", "Total", "Currency", "Link"]
-        self.assertEqual(rows[rows.index(["Vendor", "Acme"]) - 1:], [
-            [], ["Vendor", "Acme"], head, ["'=Bearing", "7", "2", "1", "2", "", "", "USD", ""], ["1 line has no price"],
-            [], ["Vendor", "beta"], head,
-            ["'=Screw", "'-1", "5", "4", "2", "2.5", "5.0", "USD", ""],
-            ["Nut", "", "1", "1", "1", "1.0", "1.0", "EUR", ""],
-            ["Pin", "", "1", "1", "1", "", "", "USD", ""],
-            ["Subtotal", "", "", "", "", "", "1.0", "EUR"], ["Subtotal", "", "", "", "", "", "5.0", "USD"],
-            ["1 line has no price"],
-            [], ["No vendor yet"], ["Part", "Needed"], ["'=Clip", "2"]])
+        head = ["Vendor", "Part", "Number", "Needed", "Pack", "Packs to order", "Price of a pack", "Total", "Currency", "Link"]
+        no = "Not stated"
+        self.assertEqual(rows[rows.index(head):], [
+            head,
+            ["Acme", "'=Bearing", "7", "2", "1", "2", no, no, "USD", no],
+            ["beta", "'=Screw", "'-1", "5", "4", "2", "2.5", "5.0", "USD", no],
+            ["beta", "Nut", no, "1", "1", "1", "1.0", "1.0", "EUR", no],
+            ["beta", "Pin", no, "1", "1", "1", no, no, "USD", no],
+            [no, "'=Clip", no, "2", no, no, no, no, "n/a", no]])
+
+    def test_every_cell_of_the_tables_says_something(self):
+        from cad_query import tables
+        def part(label, process, material="Steel", density=7.84, **more):
+            return {"label": label, "process": process, "material": material, "density": density, **more}
+
+        shapes = [b.Box(100, 60, 6), b.Box(100, 60, 6), b.Cylinder(6, 33) - b.Cylinder(2, 33), b.Box(1, 1, 1), b.Box(10, 10, 10),
+                  b.Box(1, 1, 1)]
+        parts = [part("GBX-101 Plate", "laser"), part("GBX-101 Plate", "laser"), part("GBX-103 Post", "turn"),
+                 part("=Screw", "bought", None, None), part("GBX-400 Motor", "bought", unit="GBX-400 Motor"),
+                 part("Lead", None, wire={"name": "Lead", "gauge": 18, "color": "red", "start": "A", "end": "",
+                                           "length": 120.4})]
+        model = types.SimpleNamespace(part=parts.__getitem__, raw=lambda ref: shapes[ref].wrapped)
+        found = tables(model, range(len(parts)))
+        for name, (head, *rows) in found.items():
+            for row in rows:
+                self.assertEqual(len(row), len(head), name)
+                self.assertTrue(all(cell != "" and cell is not None for cell in row), row)
+        head, *rows = found["parts"]
+        rows = {row[1]: dict(zip(head, row)) for row in rows}
+        plate, post, screw, motor = rows["Plate"], rows["Post"], rows["'=Screw"], rows["Motor"]
+        self.assertEqual((plate["Number"], plate["Quantity"], plate["Make or buy"], plate["Bends"], plate["Ends (degrees)"]),
+                         ("GBX-101", 2, "Make", 0, "n/a"))
+        self.assertEqual((plate["Mass each (g)"], plate["Mass total (g)"]), (282.2, 564.5))
+        self.assertEqual((post["Bends"], post["Ends (degrees)"]), ("n/a", "Square"))
+        self.assertEqual((screw["Number"], screw["Make or buy"], screw["Bends"], screw["Material"], screw["Mass each (g)"]),
+                         ("Not stated", "Buy", "n/a", "Not stated", "Not stated"))
+        self.assertEqual((motor["Number"], motor["Make or buy"], motor["Mass total (g)"]), ("GBX-400", "Buy", 7.8))
+        self.assertEqual(found["wires"][1], ["Lead", "18", "red", "A", "Not stated", 120])
+        self.assertEqual(tables(model, [])["orders"][1:], [])
 
     def test_order_lines(self):
         from cad_orders import listed
@@ -377,9 +406,10 @@ moved = [plate(n) for n in (1, 2, 3)]
             table(model, range(1), path, supplies)
             with open(path, newline="", encoding="utf-8-sig") as f:
                 rows = list(csv.reader(f))
-        for row in (["Screw", "S", "5", "100", "1", "5.0", "5.0", "USD", ""],
-                    ["'=Tape", "", "12.5", "100", "1", "8.0", "8.0", "USD", ""],
-                    ["Glue", "", "2", "1", "2", "", "", "USD", ""]):
+        no = "Not stated"
+        for row in (["V", "Screw", "S", "5", "100", "1", "5.0", "5.0", "USD", no],
+                    ["W", "'=Tape", no, "12.5", "100", "1", "8.0", "8.0", "USD", no],
+                    ["W", "Glue", no, "2", "1", "2", no, no, "USD", no]):
             self.assertIn(row, rows)
 
     def test_names(self):

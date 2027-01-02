@@ -127,9 +127,10 @@ class Tests(unittest.TestCase):
             self.assertIn("make 1", drawing)
             self.assertEqual(server.request("/api/export", {"path": str(Path(folder, "a.dxf"))})[0], 400)
             rows = list(csv.DictReader(io.StringIO(server.ok("/api/export?format=csv").decode("utf-8-sig"))))
-            self.assertEqual({(r["Part"], r["Make"], r["Process"]) for r in rows},
-                             {("CHK-101 Plate", "1", "laser"), ("CHK-102 Post", "1", "mill"),
-                              ("CHK-103 Far Block", "1", "print"), ("CHK-104 Arm", "1", "mill")})
+            self.assertEqual({(r["Number"], r["Part"], r["Quantity"], r["Process"]) for r in rows},
+                             {("CHK-101", "Plate", "1", "Laser cut"), ("CHK-102", "Post", "1", "Machined, 3 axes"),
+                              ("CHK-103", "Far Block", "1", "3D printed"), ("CHK-104", "Arm", "1", "Machined, 3 axes")})
+            self.assertTrue(all(all(r.values()) for r in rows), rows)
             sheets = str(Path(folder, "sheets"))
             answer = server.ok("/api/export", {"path": sheets, "each": True, "format": "dxf", "sheets": True})
             self.assertEqual((answer["left"], len(answer["files"]), answer["files"][0]["refs"]), ([], 1, [plate]))
