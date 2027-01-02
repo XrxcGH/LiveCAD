@@ -6,6 +6,7 @@ What changed for you in each version.
 
 ### Better
 
+- **A new look for the documents.** The report and the single documents are set on a warm paper color with heavy headlines, small spaced labels, thin rules, and one accent color, in fonts that come with the plugin, so they look the same on every computer.
 - **Report.** Sizes and names in the parts tables no longer wrap where there is room, empty columns are left out, and requirements show their result as a label that also reads in gray print. New tokens and cache reads stand apart. Pictures are cropped to the model, their captions are centered, and local files are shown by name only.
 - **Parts list as CSV.** One head row for each table and no empty cell, with the part number, make or buy, and mass. The column `Make`, the quantity, is now `Quantity`, and the subtotals are gone.
 - **requirements.md.** Claude writes it with a title, headings, and units such as `N·m`.
