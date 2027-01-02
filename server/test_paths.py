@@ -215,6 +215,28 @@ class Paths(unittest.TestCase):
         waves = {ref: way["wave"] for ref, way in self.arrive(on_table, list(shapes))["paths"].items()}
         self.assertLess(waves["lid"], min(waves[f"screw{n}"] for n in range(4)), waves)
 
+    def test_a_lid_comes_after_the_posts_that_it_lies_on(self):
+        # square posts leave sideways from under the lid, and are smaller than it
+        plate = b.Box(80, 60, 6)
+        shapes = {f"post{n}": b.Pos(x, y, 13) * b.Box(10, 10, 20) for n, (x, y) in
+                  enumerate((x, y) for x in (-30, 30) for y in (-20, 20))}
+        shapes |= {"lid": b.Pos(0, 0, 26) * plate, "deck": plate}
+        for extra in {}, {"table": b.Pos(0, 0, -8) * b.Box(100, 80, 10)}:
+            waves = {ref: way["wave"] for ref, way in self.arrive({**shapes, **extra}, list(shapes))["paths"].items()}
+            posts = [waves[f"post{n}"] for n in range(4)]
+            self.assertLess(waves["deck"], min(posts), waves)
+            self.assertLess(max(posts), waves["lid"], waves)
+
+    def test_a_plate_comes_before_the_shaft_that_stands_in_it(self):
+        # the shaft is held between two plates with a wheel on it, and a motor beside them is the base
+        shapes = {"back": rod(40, 0, 10) - rod(4, 0, 10), "front": rod(40, 34, 44) - rod(4, 34, 44),
+                  "shaft": (rod(4, -3, 40) + rod(6, 10, 14)).clean(), "wheel": rod(15, 20, 30) - rod(4, 20, 30),
+                  "motor": b.Pos(55, 0, -20) * b.Box(30, 30, 120)}
+        waves = {ref: way["wave"] for ref, way in self.arrive(shapes, list(shapes))["paths"].items()}
+        self.assertLess(waves["back"], waves["shaft"], waves)
+        self.assertLess(waves["shaft"], waves["wheel"], waves)
+        self.assertLess(waves["wheel"], waves["front"], waves)
+
     def test_a_key_does_not_come_before_the_shaft_that_it_sits_in(self):
         # the shaft can leave to the side at once; the key only after the cap over it
         shaft = rod(6, 0, 40) - b.Pos(5, 0, 20) * b.Box(4, 4, 12)

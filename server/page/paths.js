@@ -387,6 +387,14 @@ export function pathsFor({ parts, meshes, arriving, seconds = 20 }) {
   const on = near.get(lowest)?.map(p => index.get(p.ref));
   const base = on?.length && on.every(j => todo.has(j)) ? lowest : undefined;
 
+  // Does part j rest on part i: on top of it, or in a hole of it, out of which it comes below by less than i is high?
+  const rests = (j, i) => {
+    const a = all[j].box, b = all[i].box, top = b[1][2];
+    if (a[0][2] > top + 0.5 || a[0][2] + a[1][2] <= 2 * top) return false;
+    if (a[0][2] >= top - 0.5) return [0, 1].every(k => a[0][k] < b[1][k] - 0.5 && b[0][k] < a[1][k] - 0.5);
+    return a[0][2] >= 2 * b[0][2] - top && all[i].size > all[j].size * 1.2 && [0, 1].every(k => a[0][k] >= b[0][k] && a[1][k] <= b[1][k]);
+  };
+
   const rounds = [];
   const late = () => Date.now() > until;
   while (todo.size && !late()) {
@@ -411,6 +419,12 @@ export function pathsFor({ parts, meshes, arriving, seconds = 20 }) {
     });
     const empty = new Map([...ready].filter(([i]) => !carries(i)));
     if (empty.size) ready = empty;
+    // What carries a part that is still to go does not leave before it, so that nothing arrives before what it rests on.
+    const bare = new Map([...ready].filter(([i]) => !near.get(i).some(p => {
+      const j = index.get(p.ref);
+      return todo.has(j) && rests(j, i);
+    })));
+    if (bare.size) ready = bare;
     const smaller = new Map([...ready].filter(([i]) => !near.get(i).some(p => {
       const j = index.get(p.ref);
       return ready.has(j) && all[j].size * 1.2 < all[i].size;

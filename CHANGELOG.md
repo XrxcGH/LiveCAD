@@ -12,6 +12,10 @@ What changed for you in each version.
 ### Fixed
 
 - **A project's tokens are its own.** Other work of the same conversation, and of one that waits while an agent builds, is no longer counted. What a long conversation held before the project is kept apart, and where the share cannot be told, the record says so.
+- A lid no longer comes before the posts that it lies on, nor a shaft before the plate that it stands in.
+- While parts are made, the view is framed once for the parts that come together, and no longer goes in and out between them.
+- With "Studio" on, the floor in the window moves softly when parts arrive, and no longer jumps.
+- The window keeps the drawing programs of highlights and see-through parts, so it no longer builds them again and again. This should shorten short stops while parts come in.
 
 ## 0.8.0
 

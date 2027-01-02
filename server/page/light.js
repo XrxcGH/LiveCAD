@@ -51,6 +51,8 @@ export function createLights(scene) {
   };
 }
 
+export const SOFT = 0.25; // seconds: how softly the floor and its shadow follow what comes and goes
+
 // The soft shadow on the ground in the Studio look: the model seen from below, darker where it is
 // nearer the ground, then blurred. Meshes on layer 1 cast it.
 export function createGround(renderer, scene) {
@@ -104,6 +106,16 @@ export function createGround(renderer, scene) {
 
   return {
     mesh,
+    // Is the floor as shown where a floor for `box` would be, or is there none yet?
+    near(box) {
+      const by = box.getSize(new THREE.Vector3()).length() * 0.002;
+      return !held || [held, mid].every(b => b.min.distanceTo(box.min) <= by && b.max.distanceTo(box.max) <= by);
+    },
+    // Answers what puts the floor as shown back after a picture that drew its own.
+    keep() {
+      const was = held && [held.clone(), mid.clone()];
+      return () => { if (was) [held, mid] = was; };
+    },
     // Draws the shadow of what stands in `box`. Call when that changed. `share` below 1 goes only that far from
     // the last floor and shadow to the new ones, so that neither jumps: the floor follows a box that follows the
     // new one, and so starts and stops gently. An empty box lets the shadow go.

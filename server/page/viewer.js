@@ -10,9 +10,9 @@ import { LineSegments2 } from './vendor/LineSegments2.js';
 import { LineSegmentsGeometry } from './vendor/LineSegmentsGeometry.js';
 import { LineMaterial } from './vendor/LineMaterial.js';
 import { basis, vec } from './camera.js';
-import { Assembly, LENS } from './assembly.js';
+import { Assembly, keeper, LENS } from './assembly.js';
 import { createCaps } from './section.js';
-import { createGround, createLights, environment, halton } from './light.js';
+import { createGround, createLights, environment, halton, SOFT } from './light.js';
 import { createRefiner } from './refine.js';
 import { cast } from './pick.js';
 import { faceGeometry, geometryOf } from './meshes.js';
@@ -25,6 +25,7 @@ const HEAVY = 600_000;
 // Pictures and films use this behind the model, whatever the window's theme.
 export const STUDIO = { light: ['#f2f5f8', '#c2ccd8'], dark: ['#4b5561', '#22272d'] };
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
 export function createViewer(canvas, onRender, onGizmo, onCut) {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false });
@@ -45,6 +46,9 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
   const light = createLights(scene);
   const ground = createGround(renderer, scene);
   let grounded = false; // whether the ground shadow shows the model as it is now
+  // In the window the floor follows softly: `sinking` is when it was last on its way, 0 at rest. `fresh`: the next
+  // floor is there at once, as after another model or when Studio comes on.
+  let sinking = 0, fresh = true;
   const helpers = new THREE.Group();
   scene.add(helpers);
   const main = new Assembly(scene), added = new Assembly(scene), removed = new Assembly(scene, { dashed: true });
@@ -164,16 +168,29 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
 
   const pixelsOf = () => [canvas.width, canvas.height];
   function shade() {
-    if (grounded || !v.studio || !v.model?.parts.length) return;
+    if (!v.studio || !v.model?.parts.length) { [fresh, sinking] = [true, 0]; return; }
+    if (grounded) return;
     const box = new THREE.Box3();
     // A part that glides in or out does not drag the floor with it: it counts where it comes to rest.
     for (const part of v.model.parts) {
       if (part.visible) box.union(part.glide ? part.worldBox.clone().translate(part.glide.clone().negate()) : part.worldBox);
     }
     for (const item of staged?.items ?? []) box.union(item.box);
-    ground.update(box, v.ease);
-    grounded = true;
+    let share = v.ease; // a film says for itself how far each frame goes
+    if (!v.manual) {
+      const now = performance.now();
+      // By the time since the last frame, and no more than a tenth of a second of it: a page that stood still goes on
+      // from where it was.
+      const passed = sinking ? Math.min(0.1, (now - sinking) / 1000) : 1 / 60;
+      share = fresh || reduced.matches || box.isEmpty() || ground.near(box) ? 1 : 1 - Math.exp(-passed / SOFT);
+      sinking = share < 1 ? now : 0;
+      if (!box.isEmpty()) fresh = false;
+    }
+    ground.update(box, share);
+    grounded = !sinking;
   }
+  // The next floor is there at once: another model was opened.
+  v.cutFloor = () => { fresh = true; grounded = false; };
   function quick() {
     const [w, h] = pixelsOf();
     refiner.size(w, h);
@@ -229,7 +246,8 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
       v.frameMs = performance.now() - start;
       onRender();
       stopRefining();
-      settle = setTimeout(refine, 120);
+      if (sinking) v.request(); // until the floor rests
+      else settle = setTimeout(refine, 120);
     });
   };
 
@@ -270,6 +288,8 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     return canvas;
   };
   v.floor = () => ground.mesh.position.z;
+  // The newest shader program, by number: a frame that compiles one raises it.
+  v.programs = () => Math.max(0, ...renderer.info.programs.map(p => p.id));
   v.lost = () => renderer.getContext().isContextLost();
   v.dispose = () => {
     stopRefining();
@@ -343,10 +363,11 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
 
   // ---- Highlight, selection, hover ----
 
+  const free = keeper();
   const clear = group => {
     for (const o of group.children) {
       if (!o.userData.shared) o.geometry.dispose();
-      o.material.dispose();
+      free(o.material);
     }
     group.clear();
   };
@@ -696,7 +717,12 @@ export function createViewer(canvas, onRender, onGizmo, onCut) {
     v.studio = true;
     paint();
     faded = '';
+    // A picture has the floor at rest, and the window's goes on from where it was.
+    const floor = ground.keep(), unseen = fresh;
+    [grounded, fresh] = [false, true];
     still(full());
+    floor();
+    [grounded, fresh] = [false, unseen];
     const out = Object.assign(document.createElement('canvas'), { width: w, height: h });
     const ctx = out.getContext('2d');
     ctx.drawImage(canvas, 0, 0);
