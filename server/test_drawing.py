@@ -417,7 +417,7 @@ class Faults(Check):
         two = rod(0, 100, 20) - b.extrude(b.Pos(30, 0, 6.5) * b.SlotCenterToCenter(14, 6), 8) \
             - b.extrude(b.Pos(75, 0, 8) * b.SlotCenterToCenter(20, 5), 8)
         texts = " ".join(calls(turned(two), "slot")) + said(turned(two))
-        self.assertIn("FLOOR", texts)
+        self.assertIn("{dp}", texts)  # each keyway says how deep it is
         self.assertEqual(len(of(turned(two), "keyway_depth")), 1)
 
     def test_both_sides_of_the_datum(self):
@@ -581,9 +581,9 @@ class Faults(Check):
 
 
     def test_a_keyway_in_a_bore_has_its_size(self):
-        self.assertEqual(calls(one(gear()), "keyway"), ["KEYWAY 3 WIDE, 11.4 OVER BORE / THRU"])
+        self.assertEqual(calls(one(gear()), "keyway"), ["KEYWAY 3 WIDE, 11.4 OVER BORE THRU"])
         block = box(0, 40, 0, 40, 0, 10) - hole(20, 20, 10) - box(18.5, 21.5, 20, 26.4, -1, 11)
-        self.assertEqual(calls(one(block.solids()[0]), "keyway"), ["KEYWAY 3 WIDE, 11.4 OVER BORE / THRU"])
+        self.assertEqual(calls(one(block.solids()[0]), "keyway"), ["KEYWAY 3 WIDE, 11.4 OVER BORE THRU"])
         collar = rod(0, 20, 30) - rod(-1, 21, 10) - box(-1, 12, -1.5, 1.5, 0, 6.4)
         self.assertEqual(calls(turned(collar), "keyway")[0].split(" / ")[0], "KEYWAY 3 WIDE, 11.4 OVER BORE")
         self.assertIn("12 LONG", calls(turned(collar), "keyway")[0])
@@ -732,7 +732,7 @@ class Ladder(Check):
         self.assertAlmostEqual(root, 54, delta=0.05)  # the flat flanks' chords dip a hair inside the circle
         self.assertAlmostEqual(outside, 60, delta=0.05)
         self.assertEqual(holes(sheet), {10.0: 1})
-        self.assertIn("KEYWAY 3 WIDE, 11.4 OVER BORE", texts)
+        self.assertIn("KEYWAY 3 WIDE, 11.4 OVER BORE THRU", texts)
         self.assertEqual(values(sheet, "ordinate"), [])
         self.assert_clean(sheet)
 
@@ -804,6 +804,135 @@ class Assembly(Check):
         for i, (p, q) in enumerate(lines):
             for r, s in lines[i + 1:]:
                 self.assertFalse(d._intersect(p, q, r, s))
+
+
+def slot(x, length, width, depth, turn=0):
+    """A keyseat from above into a 20 shaft, turned about it."""
+    cut = b.extrude(b.Pos(x, 0, 10 - depth) * b.SlotCenterToCenter(length - width, width), depth + 3)
+    return b.Rot(turn, 0, 0) * cut
+
+
+class Readable(Check):
+    def test_a_thread_as_deep_as_its_hole_goes_through(self):
+        s = box(0, 40, 0, 40, 0, 8) - hole(20, 20, 3.3)
+        for depth, said_ in ((8, "M4 - 6H THRU"), (5, "M4 - 6H, 5 deep")):
+            sheet = one(s.solids()[0], drawing={"threads": [{"diameter": 3.3, "text": "M4 - 6H", "depth": depth}]})
+            self.assertEqual(calls(sheet), ["{d}3.3 THRU / " + said_])
+        self.assertEqual(d._through("M4, 8 deep, 2 PLACES", 8), "M4 THRU, 2 PLACES")
+
+    def test_no_gap_before_a_drawn_symbol(self):
+        canvas = d.Canvas()
+        canvas.text((0, 0), "GROOVE {d}34 WIDE AT {dp}18")
+        self.assertEqual([bool(i.get("fill")) for i in canvas.items if i["type"] == "text"], [True, True, False])
+
+    def test_the_same_hole_from_both_ends_is_said_once(self):
+        post = rod(0, 40, 12) - rod(-1, 13, 4.2) - rod(27, 41, 4.2)
+        sheet = turned(post)
+        self.assertEqual(calls(sheet), ["{d}4.2 {dp}13 BOTH ENDS"])
+        self.assertEqual(of(sheet, "hole")[0]["count"], 2)
+        block = box(0, 30, 0, 30, 0, 30) - hole(15, 15, 5, -1, 8) - hole(15, 15, 5, 22, 31)
+        self.assertEqual(calls(one(block.solids()[0])), ["{d}5 {dp}8 BOTH SIDES"])
+        uneven = rod(0, 40, 12) - rod(-1, 10, 4.2) - rod(27, 41, 4.2)
+        self.assertEqual(len(calls(turned(uneven))), 2)
+        self.assert_clean(sheet)
+
+    def test_keyways_turned_about_the_shaft_have_their_sizes(self):
+        shaft = rod(0, 100, 20) - slot(25, 16, 5, 3, 3) - slot(75, 20, 6, 3.5)
+        sheet = turned(shaft)
+        self.assertEqual([(x["value"], x["length"]) for x in of(sheet, "slot")], [(5, 16), (6, 20)])
+        self.assertIn("{dp}3", " ".join(calls(sheet, "slot")))
+        self.assertEqual(sum("TURNED 3°" in t for t in calls(sheet, "slot")), 1)
+        self.assertEqual(values(sheet, "keyway_depth"), [16.5])
+        self.assertEqual(values(sheet, "angle"), [])
+        self.assertEqual(values(sheet, "ordinate", view="right"), [])  # nothing of the turned one in the section
+        self.assertNotIn("FLAT", said(sheet))
+        self.assertNotIn("NOT DIMENSIONED", said(sheet))
+        self.assert_clean(sheet)
+
+    def test_a_gear_hub_the_size_of_its_root_is_called_a_hub(self):
+        import gears
+
+        root = gears.spur(2, 20, 8, bore=10)
+        root = d._toothed(root.solids()[0])["root"]
+        sheet = one(gears.spur(2, 20, 8, bore=10, hub=(round(root, 2), 5)).solids()[0], process="gear")
+        hubs = [t for t in calls(sheet, "diameter") if t.endswith("HUB")]
+        self.assertTrue(hubs and "×" not in hubs[0], calls(sheet, "diameter"))
+        self.assertEqual([x["value"] for x in of(sheet, "face_width")], [8])  # the hub is no part of the teeth
+
+    def test_title_block_values_are_one_size_and_no_cell_is_empty(self):
+        long = "Alloy Steel 4140, Quenched and Tempered"
+        sheet = one(plate(), material=long, process="millturn", number="LCD-101")
+        heights = {i["height"] for i in sheet["items"] if i["type"] == "text"
+                   and i["text"] in (long, "Turned and milled", "2026-01-01", "LCD-101", "Millimeters")}
+        self.assertEqual(heights, {d.H})
+        cells = d.Canvas()
+        d._title_block(cells, 0, 0, sheet["fields"], False)
+        names = [i["text"] for i in cells.items if i["type"] == "text" and i["height"] == d.SMALL]
+        self.assertNotIn("DRAWN BY", names)
+        self.assertNotIn("REV", names)
+        edges = [i["a"][0] for i in cells.items if i["type"] == "line" and i["a"][1] == 0 and i["a"][0] == i["b"][0]]
+        self.assertEqual(len(edges), 4)  # five cells in the last row
+
+    def test_revision(self):
+        sheet = one(plate(), rev="B")
+        self.assertIn("REV", words(sheet))
+        self.assertIn("B", words(sheet))
+        self.assertNotIn("REV", words(one(plate())))
+        made = d.assembly([part(plate(), places=None)], {"rev": "C"})
+        self.assertEqual(made[0]["fields"]["REV"], "C")
+
+    def test_the_isometric_view_has_one_place_and_size(self):
+        found = []
+        for shape in (plate(), shaft(), gear()):
+            sheet = one(shape)
+            label = next(i for i in sheet["items"] if i.get("text") == "ISOMETRIC, NOT TO SCALE")
+            items = sheet["items"]
+            thin = d.Canvas()
+            # the picture is the last block: its lines come right before its label
+            start = end = items.index(label)
+            while items[start - 1]["layer"] == "visible":
+                start -= 1
+            thin.items = items[start:end]
+            box_ = thin.extents()
+            self.assertAlmostEqual(box_[3], sheet["height"] - d.MARGIN - 5, delta=0.5)
+            self.assertLessEqual(box_[2], sheet["width"] - d.MARGIN - 4.5)
+            found.append((sheet["width"], max((box_[2] - box_[0]) / (0.2 * sheet["width"]),
+                                              (box_[3] - box_[1]) / (0.2 * sheet["height"]))))
+        for _, filled in found:
+            self.assertAlmostEqual(filled, 1, delta=0.02)
+
+    def test_views_keep_off_the_frame(self):
+        for shape in (plate(), shaft(), gear()):
+            sheet = one(shape)
+            lines = [p for i in sheet["items"] if i["layer"] == "visible" for p in d._points(i)]
+            self.assertGreater(min(x for x, _ in lines), d.MARGIN + 6)
+            self.assertLess(max(y for _, y in lines), sheet["height"] - d.MARGIN - 4)
+
+    def test_a_table_wraps_and_never_cuts(self):
+        table = d._table([("MATERIAL", 40)], [["Alloy Steel 4140, Quenched and Tempered"], ["X" * 60]], "LIST")
+        texts = [i["text"] for i in table.items if i["type"] == "text"]
+        self.assertFalse([t for t in texts if "..." in t])
+        self.assertIn("Tempered", " ".join(texts))
+        self.assertEqual("".join(t for t in texts if set(t) == {"X"}), "X" * 60)
+
+    def test_balloons_point_at_a_face_that_shows(self):
+        lid = box(0, 60, 0, 60, 10, 15)
+        inside = box(25, 35, 25, 35, 0, 5)
+        walls = box(0, 60, 0, 60, -2, 10) - box(2, 58, 2, 58, 0, 11)
+        parts = [part(s.solids()[0], name=f"P{n}", places=None) for n, s in enumerate((lid, walls, inside))]
+        made = d.assembly(parts)
+        self.assertEqual(sorted(values(made[0], "balloon")), [1, 2])  # the closed in block gets none
+        shapes = d._placed(parts)
+        view = ((1, -1, 1), (1, 1, 0))
+        d.BRepMesh_IncrementalMesh(b.Compound([b.Shape.cast(s) for _, s in shapes]).wrapped, 0.1, False, 0.3, False)
+        seen = d._seen(shapes, view, 100)
+        self.assertEqual(sorted(seen), [1, 2])
+        toward, right = (np.array(v, float) / np.linalg.norm(v) for v in view)
+        for item, (point, _) in seen.items():  # a look back along the view hits that part first
+            start = point[0] * right + point[1] * np.cross(toward, right) + 500 * toward
+            hits = [(float(np.dot(tuple(p), toward)), n) for n, s in shapes
+                    for p, *_ in b.Shape.cast(s).find_intersection_points(b.Axis(tuple(start), tuple(-toward)))]
+            self.assertEqual(max(hits)[1], item)
 
 
 class Files(unittest.TestCase):

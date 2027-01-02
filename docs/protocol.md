@@ -259,7 +259,9 @@ The answer is `{ "running", "release", "previous", "path", "done", "total", "fil
 
 ### Drawings
 
-`server/cad_drawing.py` lays out the sheets in the worker, and `server/drawing.py` prints them as a PDF, in a process of its own. Of several parts comes first the assembly, with balloons and a parts list, then a sheet for each different part that is made: views, sizes, holes, bends, notes, and a title block. Wires are not drawn: under the picture of the assembly stands how many it leaves out, without those that are bought. Every number is measured from the shape but the nominal diameter of a fit: a class counts from the designer's diameter, so under a class such as H7 the sheet prints that. What the shape cannot tell, the script says with `part.drawing`, a dictionary of any of these:
+`server/cad_drawing.py` lays out the sheets in the worker, and `server/drawing.py` prints them as a PDF, in a process of its own. Of several parts comes first the assembly, with balloons and a parts list, then a sheet for each different part that is made: views, sizes, holes, bends, notes, and a title block. Wires are not drawn: under the picture of the assembly stands how many it leaves out, without those that are bought. Every number is measured from the shape but the nominal diameter of a fit: a class counts from the designer's diameter, so under a class such as H7 the sheet prints that. The isometric view of a part stands at the top right, at the same size on every sheet of a paper, not to scale. Balloons point at a face of their part that shows. A thread as deep as its through hole reads `THRU`. A title block shows `REV` only for a part with `rev`, on the assembly sheets with the option `rev`.
+
+What the shape cannot tell, the script says with `part.drawing`, a dictionary of any of these:
 
 | Key | Value |
 | --- | --- |

@@ -27,10 +27,10 @@ from OCP.TopAbs import TopAbs_ShapeEnum as Kind
 from OCP.TopoDS import TopoDS
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt, gp_Trsf
 
-from cad_gaps import entry_for, number, seated, thread_text
+from cad_gaps import CALLOUT, CERTAIN, CLASS, entry_for, number, read, seated, thread_text
 from cad_flat import _tube, _unfold
 from cad_making import Part
-from cad_mesh import bounds, keys, placement, submap
+from cad_mesh import bounds, keys, placement, submap, triangles
 from cad_processes import PROCESSES
 
 H, SMALL, GAP = 3.5, 2.5, 0.9  # ISO 3098 text heights and the least space between texts
@@ -106,8 +106,14 @@ def fit(text, width, h=H):
 
 
 def wrap(text, width, h=SMALL):
-    lines, line = [], ""
+    lines, line, words = [], "", []
     for word in text.split():
+        while len(word) > 1 and width_of(word, h) > width:  # a word wider than the room is broken, not cut
+            n = next((n for n in range(len(word) - 1, 1, -1) if width_of(word[:n], h) <= width), 1)
+            words.append(word[:n])
+            word = word[n:]
+        words.append(word)
+    for word in words:
         trial = f"{line} {word}".strip()
         if line and width_of(trial, h) > width:
             lines.append(line)
@@ -168,14 +174,15 @@ class Canvas:
         along = -total * {"left": 0, "center": 0.5, "right": 1}[align]
         turn = (lambda x, y: (at[0] - y, at[1] + x)) if angle == 90 else (lambda x, y: (at[0] + x, at[1] + y))
         parts = _tokens(text)
-        for token in parts:
+        for i, token in enumerate(parts):
             w = width_of(token, h)
             if token in SYMBOLS:
                 self._symbol(token, lambda x, y, at_=along: turn(at_ + x * h, y * h), h)
             elif token.strip():
                 lead = width_of(token[:len(token) - len(token.lstrip())], h)
                 self.add("text", layer, at=_xy(turn(along + lead, 0)), text=token.strip(), height=h,
-                         align="left", angle=angle, width_mm=round(width_of(token.strip(), h), 3))
+                         align="left", angle=angle, width_mm=round(width_of(token.strip(), h), 3),
+                         **({"fill": True} if parts[i + 1:i + 2] and parts[i + 1] in SYMBOLS else {}))
             along += w
         return total
 
@@ -829,6 +836,16 @@ def _extra(part_drawing, hole_d, kind=None, long=None):
     return size, threads
 
 
+def _through(text, long):
+    """A thread at least as deep as its hole is long goes through."""
+    known, found = read(text), CALLOUT.match(text)
+    if not known or not known[3] or known[3] < long - 0.05:
+        return text
+    end = CLASS.match(text, found.end()).end()
+    depth = CERTAIN.match(text[end:])
+    return f"{text[:end]} THRU{text[end + depth.end():]}" if depth else text
+
+
 def _hole_lines(hole, count, drawing, tube=False):
     bored = None  # how long the bore is without its counterbores, when it is one hole through one wall
     if not hole.get("only") and hole["walls"] == 1:
@@ -836,6 +853,8 @@ def _hole_lines(hole, count, drawing, tube=False):
         steps = sum(max((f[2] for f in side if f[0] == "cb"), default=0) for side in sides)
         bored = (hole["ends"][1] - hole["ends"][0] if hole["through"] else hole["depth"]) - steps
     size, threads = _extra(drawing, hole["d"], "through" if hole["through"] else "blind", bored)
+    if hole["through"] and bored:
+        threads = [_through(t, bored) for t in threads]
     first = f"{{d}}{size}"
     if hole["through"]:
         if hole.get("only"):
@@ -972,6 +991,8 @@ class Dimensions:
         self.records = []
         self._flats()
         self._slots()
+        if kind == "turned":
+            self._clocked_keyways()
         self._keyways()
         self._holes()
         if rung < 3:
@@ -1183,12 +1204,76 @@ class Dimensions:
                 if self.keyway is None and k == 2:
                     a, c = found[0]
                     self.keyway = (a.origin[0] + c.origin[0]) / 2, a.box[0][2]
+                    self.keyway_up = 1 if a.origin[2] > middle[2] else -1  # which side of the shaft it is on
                     floors = floors if len(floors) > 1 else []  # the section gives it
-                lines += [f"FLOOR {fmt(v)} FROM AXIS" for v in floors]
+                radius = self._radius_at((found[0][0].origin[0] + found[0][1].origin[0]) / 2)
+                lines += [f"{{dp}}{fmt(radius - v)}" if radius else f"FLOOR {fmt(v)} FROM AXIS" for v in floors]
             if cb:
                 lines.append(f"{{cb}} SLOT {fmt(cb[0])} × {fmt(cb[1])} {{dp}}{fmt(cb[2])}" + (" FAR SIDE" if cb[3] else ""))
             plan.callouts.append((point, lines, {"kind": "slot", "value": width, "length": length,
                                                  "count": len(found), "depth": depth, "far": bool(far)}))
+
+    def _radius_at(self, x):
+        """The radius of a shaft at a place along it."""
+        return max((f.radius for f in self.model.part.faces if f.cylinder and not f.concave and _k(f.axis) == 0
+                    and f.box[0][0] - 1e-3 <= x <= f.box[1][0] + 1e-3), default=None)
+
+    def _clocked_keyways(self):
+        """Keyways turned about the axis of their shaft so that no view is square to them: width, length, depth and
+        how far they are turned."""
+        faces, middle = self.model.part.faces, (self.model.low + self.model.high) / 2
+
+        def out(p):  # square to the shaft's axis
+            return np.array([0, p[1] - middle[1], p[2] - middle[2]])
+
+        halves = [f for f in faces if f.cylinder and f.concave and _k(f.axis) is None and abs(f.axis[0]) < 1e-6
+                  and abs(f.turn - math.pi) < 0.01]
+        found = []
+        for i, a in enumerate(halves):
+            n = a.axis * (1 if float(out(a.points.mean(0)) @ a.axis) > 0 else -1)
+            side = np.cross(AXES[0], n)
+            for c in halves[i + 1:]:
+                run = c.origin[0] - a.origin[0]
+                if abs(a.radius - c.radius) > 1e-3 or abs(float(a.axis @ c.axis)) < 1 - 1e-6 or abs(run) < 1e-3 \
+                        or abs(float((c.origin - a.origin) @ side)) > 1e-3 or {a.n, c.n} & self.slot_faces:
+                    continue
+                floor = min(float(((f.points - middle) @ n).min()) for f in (a, c))
+                x0, x1 = sorted((a.origin[0], c.origin[0]))
+                radius = self._radius_at((x0 + x1) / 2)
+                walls = [f for f in faces if f.plane and f.samples and abs(float(_normal(f) @ side)) > 1 - 1e-6
+                         and abs(abs(float((f.samples[0][0] - a.origin) @ side)) - a.radius) < 1e-3
+                         and x0 - 1e-3 < f.samples[0][0][0] < x1 + 1e-3]
+                if len(walls) != 2 or not radius:
+                    continue
+                floors = [f for f in faces if f.plane and f.samples and float(_normal(f) @ n) > 1 - 1e-6
+                          and abs(float((f.samples[0][0] - middle) @ n) - floor) < 1e-3
+                          and x0 - a.radius < f.samples[0][0][0] < x1 + a.radius]  # its round ends too
+                self.slot_faces |= {f.n for f in (a, c, *walls, *floors)}
+                found.append((x0, x1, round(2 * a.radius, 3), round(radius - floor, 3), radius, n))
+        if not found:
+            return
+        found.sort(key=lambda f: f[0])
+        # as seen in the section, from the right end: right is -Z and up is +Y
+        angle = lambda n: math.degrees(math.atan2(n[1], -n[2]))
+        first = angle(AXES[2] * self.keyway_up) if self.keyway else angle(found[0][5])
+        plan = self.plans["main"]
+        for x0, x1, width, depth, radius, n in found:
+            turn = round((angle(n) - first + 180) % 360 - 180, 2)
+            y = middle[1] + radius * n[1]
+            for x in (x0, x1):
+                plan.marks.append((np.array([x, y]), width / 2))
+            plan.axes.append((np.array([x0, y]), np.array([x1, y])))
+            plan.level(0, x0, y)
+            lines = [f"KEYWAY {fmt(width)} × {fmt(x1 - x0 + width)}", f"{{dp}}{fmt(depth)}"]
+            if abs(turn) > 0.005:
+                lines.append(f"TURNED {fmt(abs(turn))}° {'CCW' if turn > 0 else 'CW'}")
+                note = ("TURNED: FROM THE KEYWAY IN SECTION A-A, AS SEEN THERE" if self.keyway
+                        else "TURNED: FROM THE FIRST KEYWAY, SEEN FROM THE RIGHT END")
+                if note not in self.notes:
+                    self.notes.append(note)
+            plan.callouts.append((np.array([x1, y + width / 2]), lines,
+                                  {"kind": "slot", "value": width, "length": round(x1 - x0 + width, 3), "count": 1,
+                                   "depth": depth, "far": False, "turned": turn}))
 
     def _keyways(self):
         """Keyways in bores: width, floor to the far side of the bore, and length, else a note that they are left."""
@@ -1242,8 +1327,9 @@ class Dimensions:
                              and any(np.linalg.norm(np.delete(p - axis, k)) < r - 0.02 for p, _ in f.samples)
                              for f in self._flat_faces())
                 through = start <= lo + 0.01 and end >= hi - 0.01 and not closed
-                lines = [f"KEYWAY {fmt(width)} WIDE, {fmt(depth + r)} OVER BORE",
-                         "THRU" if through else f"{fmt(end - start)} LONG" + (" FAR SIDE" if end < hi - 0.01 else "")]
+                said = f"KEYWAY {fmt(width)} WIDE, {fmt(depth + r)} OVER BORE"
+                lines = [said + " THRU"] if through else \
+                    [said, f"{fmt(end - start)} LONG" + (" FAR SIDE" if end < hi - 0.01 else "")]
                 if self.rung == 4:
                     self.notes.append(", ".join(lines))
                     continue
@@ -1271,7 +1357,20 @@ class Dimensions:
         groups = {}
         for hole in self.holes:
             groups.setdefault(_signature(hole), []).append(hole)
+        both = set()  # the same blind hole from both ends, said once
+        spots = lambda found: sorted(tuple(np.round(np.delete(h["at"], h["k"]), 3)) for h in found)
+        for key in list(groups):
+            twin = (key[0], -1, *key[2:])
+            if key[1] == 1 and not key[3] and twin in groups and spots(groups[key]) == spots(groups[twin]):
+                del groups[twin]
+                both.add(key)
         letter = 0
+
+        def say(key, found):
+            lines = _hole_lines(found[0], len(found), self.drawing, self.kind == "tube")
+            if key in both:
+                lines[0] += " BOTH ENDS" if self.kind == "turned" else " BOTH SIDES"
+            return lines
         listed = len(self.holes) <= 80 and len(groups) <= 26 and self.rung < 4
         if self.rung > 1 and not listed and groups:
             self.notes.append("HOLE POSITIONS: SEE CAD MODEL")
@@ -1282,11 +1381,10 @@ class Dimensions:
             centers = sorted((_screen(view, h["at"]) for h in found), key=lambda p: (p[0], -p[1]))
             radius = found[0]["outer"] / 2
             plan.marks += [(c, radius) for c in centers]
-            tube = self.kind == "tube"
-            record = {"kind": "hole", "value": round(found[0]["d"], 3), "count": len(found), "view": view}
+            record = {"kind": "hole", "value": round(found[0]["d"], 3), "count": len(found) * (1 + (key in both)),
+                      "view": view}
             if self.rung == 4 or (self.rung > 1 and not listed and view == "main"):
-                self.groups.append((chr(ord("A") + letter % 26), _hole_lines(found[0], len(found), self.drawing, tube),
-                                    record))
+                self.groups.append((chr(ord("A") + letter % 26), say(key, found), record))
                 letter += 1
                 continue
             if self.rung > 1 and view == "main":
@@ -1295,11 +1393,10 @@ class Dimensions:
                 for n, c in enumerate(centers, 1):
                     plan.tags.append((c, radius, f"{name}{n}"))
                     self.rows.append((f"{name}{n}", self.value(view, 0, c[0]), self.value(view, 1, c[1])))
-                lines = _hole_lines(found[0], len(found), self.drawing, tube)
-                self.groups.append((name, lines, record))
+                self.groups.append((name, say(key, found), record))
                 continue
             circle = _circle_of(centers)
-            lines = _hole_lines(found[0], len(found), self.drawing, tube)
+            lines = say(key, found)
             if circle:
                 center, r, first = circle
                 lines.append(f"EQ SP ON {{d}}{fmt(2 * r)} B.C." + (f", FIRST AT {fmt(first)}°" if first > 0.05 else ""))
@@ -1491,12 +1588,16 @@ class Dimensions:
                     plan.level(0, c[0], c[1])
                     plan.level(1, c[1], c[0])
             size, threads = _extra(self.drawing, d, "shaft")
-            text = (f"{len(faces)}× " if len(faces) > 1 else "") + f"{{d}}{size}"
+            # a gear's hub in more than one face is still one hub
+            count = len({tuple(np.round(c, 3)) for c in centers}) if self.kind == "gear" else len(faces)
+            text = (f"{count}× " if count > 1 else "") + f"{{d}}{size}"
             point = centers[-1] + np.array([0, d / 2])
             if self.kind == "gear" and k == 2 and all(f.box[1][2] <= self.gear["band"][0] + 1e-3 for f in faces):
                 # a hub behind the teeth is not drawn in the front view: point at it in the section
                 plan = self.plans["right"]
                 point = np.array([-(faces[0].box[0][2] + faces[0].box[1][2]) / 2, d / 2])
+            if self.kind == "gear" and any(abs(round(d, 2) - round(self.gear[w], 2)) < 0.006 for w in ("outside", "root")):
+                text += " HUB"  # or the same number twice would not say which is which
             plan.callouts.append((point, [text, *threads], {"kind": "diameter", "value": d, "count": len(faces)}))
 
     def _floors(self):
@@ -1854,7 +1955,7 @@ def _ordinates(canvas, view, plan, dims, scale, box, axis):
     zero = sign * dims.datum[i] * scale
     found.setdefault(0, (zero, edge))
     order = sorted(found, key=lambda v: found[v][0])
-    positions = spread([found[v][0] for v in order], H + GAP)
+    positions = spread([found[v][0] for v in order], ROW)
     far = edge - 10 - max(width_of(fmt(abs(v))) for v in order)
     for value, q in zip(order, positions):
         p, start = found[value]
@@ -2195,7 +2296,9 @@ def _toothed(solid, inside=False):
         low, high = bounds(turned.wrapped)
         if not inside and max(high[0] - low[0], high[1] - low[1]) > 2.1 * radii.max():
             continue
-        band = [f.center().Z for f, r in rings if r[2].max() > 0.98 * radii.max()]
+        band = [f.center().Z for f, r in rings if r[2].max() > 0.98 * radii.max()] if inside else \
+            [f.center().Z for f in ends  # by the corners: a hub as wide as the root leaves one face a tooth
+             if any(math.hypot(v.X - center[0], v.Y - center[1]) > 0.98 * radii.max() for v in f.vertices())]
         width = max(band) - min(band)
         band = (min(band), max(band)) if width > 1e-3 else (low[2], high[2])
         shape = turned.moved(b.Location((-center[0], -center[1], -low[2])))
@@ -2409,18 +2512,24 @@ def _hatch(canvas, pieces, scale, step=3.0):
 
 # Tables, notes, title block and frame
 
+def _row_height(columns, row):
+    return 5.5 + 3.5 * (max(len(wrap(str(text), w - 2)) or 1 for text, (_, w) in zip(row, columns)) - 1)
+
+
 def _table(columns, rows, title=None):
     """columns are (heading, width). Returns a canvas with its lower left corner at the origin."""
     canvas = Canvas()
-    step = 5.5
     width = sum(w for _, w in columns)
-    height = step * (len(rows) + 1)
-    for n, row in enumerate([[head for head, _ in columns], *rows]):
-        y = height - step * (n + 1)
+    cells = [[wrap(str(text), w - 2) for text, (_, w) in zip(row, columns)]
+             for row in [[head for head, _ in columns], *rows]]
+    steps = [_row_height(columns, row) for row in [[head for head, _ in columns], *rows]]
+    height = y = sum(steps)
+    for n, row in enumerate(cells):
+        y -= steps[n]
         x = 0
-        for text, (_, w) in zip(row, columns):
-            text, h = fit(str(text), w - 2, SMALL)
-            canvas.text((x + 1.2, y + 1.5), text, h)
+        for lines, (_, w) in zip(row, columns):
+            for i, line in enumerate(lines):
+                canvas.text((x + 1.2, y + steps[n] - 4 - 3.5 * i), line, SMALL)
             x += w
         canvas.line((0, y), (width, y), "frame", 0.5 if n == 0 else 0.25)
     x = 0
@@ -2467,10 +2576,14 @@ def _projection_symbol(canvas, x, y, first):
 def _title_block(canvas, x, y, fields, first):
     """Lower left corner at (x, y). fields: name -> text; a missing one says so."""
     canvas.rect(x, y, x + TITLE_W, y + TITLE_H, width=0.5)
-    rows = [[("NAME", 118), ("NUMBER", 52)],
-            [("MATERIAL", 78), ("PROCESS", 46), ("MASS", 29), ("QTY", 17)],
-            [("GENERAL TOLERANCE", 85), ("FINISH", 85)],
-            [("SCALE", 22), ("SHEET", 22), ("UNITS", 33), ("PROJECTION", 27), ("DATE", 27), ("DRAWN BY", 39)]]
+    rev = [("REV", 16)] if fields.get("REV") else []
+    last = [("SCALE", 20), ("SHEET", 24), ("UNITS", 34), ("PROJECTION", 27), ("DATE", 31), ("DRAWN BY", 34)]
+    if not fields.get("DRAWN BY"):  # no empty cell
+        last = [("SCALE", 26), ("SHEET", 30), ("UNITS", 45), ("PROJECTION", 32), ("DATE", 37)]
+    rows = [[("NAME", 118 - 16 * len(rev)), ("NUMBER", 52), *rev],
+            [("MATERIAL", 124), ("MASS", 29), ("QTY", 17)],
+            [("PROCESS", 54), ("GENERAL TOLERANCE", 62), ("FINISH", 54)],
+            last]
     for n, row in enumerate(rows):
         bottom = y + TITLE_H - TITLE_ROW * (n + 1)
         if n:
@@ -2479,19 +2592,16 @@ def _title_block(canvas, x, y, fields, first):
         for name, w in row:
             if left > x:
                 canvas.line((left, bottom), (left, bottom + TITLE_ROW), "frame", 0.25)
-            if name != "DRAWN BY" or fields.get(name):
-                canvas.text((left + 1.5, bottom + 6.9), name, SMALL)
+            canvas.text((left + 1.5, bottom + 6.9), name, SMALL)
             if name == "PROJECTION":
                 _projection_symbol(canvas, left + 4.5, bottom + 3.5, first)
             else:
-                value = fields.get(name) or (None if name == "DRAWN BY" else NOT_STATED)
-                if value:
-                    if name in ("GENERAL TOLERANCE", "FINISH") and width_of(value, SMALL) > w - 3:
-                        canvas.text((left + 1.5, bottom + 2.1), fit(" ".join(wrap(value, w - 3)), w - 3, SMALL)[0],
-                                    SMALL)
-                    else:
-                        text, h = fit(value, w - 2.4, H)
-                        canvas.text((left + 1.5, bottom + 2.1), text, h)
+                value = fields.get(name) or NOT_STATED
+                if name in ("GENERAL TOLERANCE", "FINISH") and width_of(value, SMALL) > w - 3:
+                    canvas.text((left + 1.5, bottom + 2.1), fit(" ".join(wrap(value, w - 3)), w - 3, SMALL)[0], SMALL)
+                else:
+                    text, h = fit(value, w - 2.4, H)
+                    canvas.text((left + 1.5, bottom + 2.1), text, h)
             left += w
 
 
@@ -2516,10 +2626,11 @@ def _frame(canvas, width, height):
 
 # Laying out
 
-def _place(blocks, size, corner, gap=8):
+def _place(blocks, size, taken, gap=8):
     """Offsets for a two by two grid of blocks {(column, row): canvas with origin_box}, or None when it cannot fit.
 
-    Views in one column share their left edge and views in one row their bottom edge, as projection wants.
+    Views in one column share their left edge and views in one row their bottom edge, as projection wants. Nothing goes
+    onto the boxes `taken`.
     """
     width, height = size
     area = [MARGIN + 3, MARGIN + 3, width - MARGIN - 3, height - MARGIN - 3]
@@ -2545,24 +2656,30 @@ def _place(blocks, size, corner, gap=8):
         return out
 
     free = [room[0] - used[0], room[1] - used[1]]
+    best, found_ = (), None
     for share in (1.0, 0.5, 0.0):  # spread the views apart while they still fit
         extra = [min(24, free[i] * share / (len(found) + 1)) for i, found in enumerate((columns, rows))]
-        shifts = sorted(((fx, fy) for fx in np.linspace(0, 1, 9) for fy in np.linspace(0, 1, 9)),
-                        key=lambda s: abs(s[0] - 0.5) + abs(s[1] - 0.6))
-        for fx, fy in shifts:
-            slack = [free[0] - extra[0] * (len(columns) - 1), free[1] - extra[1] * (len(rows) - 1)]
-            xs = anchors("c", columns, extra[0], area[0] + slack[0] * fx)
-            ys = anchors("r", rows, extra[1], area[1] + slack[1] * fy)
-            offsets = {}
-            for (c, r), canvas in blocks.items():
-                box, all_ = canvas.origin_box, reach[c, r]
-                dx, dy = xs[c] - box[0], ys[r] - box[1]
-                if overlap([all_[0] + dx, all_[1] + dy, all_[2] + dx, all_[3] + dy], corner, 3):
-                    break
-                offsets[c, r] = dx, dy
-            else:
-                return offsets
-    return None
+        for fx in np.linspace(0, 1, 9):
+            for fy in np.linspace(0, 1, 9):
+                slack = [free[0] - extra[0] * (len(columns) - 1), free[1] - extra[1] * (len(rows) - 1)]
+                xs = anchors("c", columns, extra[0], area[0] + slack[0] * fx)
+                ys = anchors("r", rows, extra[1], area[1] + slack[1] * fy)
+                offsets, clear = {}, 10.0  # the room to the frame and to what is taken, as far as it matters
+                for (c, r), canvas in blocks.items():
+                    box, all_ = canvas.origin_box, reach[c, r]
+                    dx, dy = xs[c] - box[0], ys[r] - box[1]
+                    moved = [all_[0] + dx, all_[1] + dy, all_[2] + dx, all_[3] + dy]
+                    if any(overlap(moved, t, 3) for t in taken):
+                        break
+                    clear = min(clear, moved[0] - area[0], moved[1] - area[1], area[2] - moved[2], area[3] - moved[3],
+                                *(max(t[0] - moved[2], moved[0] - t[2], t[1] - moved[3], moved[1] - t[3])
+                                  for t in taken))
+                    offsets[c, r] = dx, dy
+                else:
+                    score = (round(float(clear), 1), share, -float(abs(fx - 0.5) + abs(fy - 0.6)))
+                    if not best or score > best:
+                        best, found_ = score, offsets
+    return found_
 
 
 def _scale_text(scale):
@@ -2596,7 +2713,8 @@ def _fields(part, options):
             "MASS": "" if mass is None else (f"{fmt(mass / 1000)} kg" if mass >= 1000 else f"{fmt(round(mass, 1))} g"),
             "QTY": clean(quantity, 8), "GENERAL TOLERANCE": clean(drawing.get("tolerance"), 120),
             "FINISH": clean(drawing.get("finish"), 120), "UNITS": "Millimeters",
-            "DATE": clean(options.get("date"), 20), "DRAWN BY": clean(options.get("drawn_by"), 30)}
+            "DATE": clean(options.get("date"), 20), "DRAWN BY": clean(options.get("drawn_by"), 30),
+            **({"REV": clean(part["rev"], 8)} if part.get("rev") else {})}
 
 
 def _sheet(canvas, paper, fields, options):
@@ -2613,15 +2731,14 @@ def _papers(options):
 
 
 def _iso(lines, box):
-    """The isometric view at the largest standard scale that goes into a box of this size."""
+    """The isometric view as large as a box of this size, the same on every sheet of a paper."""
     extent = _extent(lines["visible"])
-    size = max((extent[2] - extent[0]) / box[0], (extent[3] - extent[1]) / box[1], 1e-9)
-    scale = next((s for s in SCALES if s <= 1 / size), 1 / size)
+    scale = 1 / max((extent[2] - extent[0]) / box[0], (extent[3] - extent[1]) / box[1], 1e-9)
     canvas = Canvas()
     _draw(canvas, lines, scale, hidden=False, smooth=True)
     canvas.origin_box = [v * scale for v in extent]
     canvas.text(((canvas.origin_box[0] + canvas.origin_box[2]) / 2, canvas.origin_box[1] - 7),
-                f"ISOMETRIC  {_scale_text(scale)}", SMALL, "center")
+                "ISOMETRIC, NOT TO SCALE", SMALL, "center")
     return canvas
 
 
@@ -2756,19 +2873,19 @@ def _lay(part, model, kind, options, dims, lines, cut=None):
         side_column = columns["right"]
         if table:
             blocks[side_column, high] = table
-        cell = (side_column, high)
-        if cell in blocks:  # the table has the cell: the picture goes over the main view, or beside the table
-            cell = (columns["main"], high) if (columns["main"], high) not in blocks else (2, high)
         corner = [size[0] - MARGIN - TITLE_W, MARGIN, size[0] - MARGIN, MARGIN + TITLE_H + notes_h]
         if corner[3] > size[1] - MARGIN:  # the notes would run off this paper
             return None
-        for share in (0.3, 0.2):
+        for share in (1, 0.75):  # the picture has the top right corner, the views the rest
             if (size, share) not in pictures:
-                pictures[size, share] = _iso(iso, (size[0] * share * 0.85, size[1] * share))
-            blocks[cell] = pictures[size, share]
-            offsets = _place(blocks, size, corner)
+                pictures[size, share] = _iso(iso, (size[0] * 0.2 * share, size[1] * 0.2 * share))
+            picture = pictures[size, share]
+            reach = picture.extents()
+            dx, dy = size[0] - MARGIN - 5 - reach[2], size[1] - MARGIN - 5 - reach[3]
+            taken = [reach[0] + dx - 3, reach[1] + dy - 3, reach[2] + dx, reach[3] + dy]
+            offsets = _place(blocks, size, [corner, taken])
             if offsets is not None:
-                return blocks, offsets, corner
+                return {**blocks, "iso": picture}, {**offsets, "iso": (dx, dy)}, corner
         return None
 
     largest = float(max(model.size[:2]))
@@ -2975,7 +3092,7 @@ def _flat_sheet(part, model, options, marks, positions, rows, t, notes, second):
         corner = [size[0] - MARGIN - TITLE_W, MARGIN, size[0] - MARGIN, MARGIN + TITLE_H + notes_h]
         if corner[3] > size[1] - MARGIN:  # the notes would run off this paper
             return None
-        offsets = _place(blocks, size, corner)
+        offsets = _place(blocks, size, [corner])
         return None if offsets is None else (blocks, offsets, corner)
 
     paper, scale, (blocks, offsets, corner) = _choose(build, _papers(options), float(max(model.size[:2])))
@@ -3047,6 +3164,7 @@ def _placed(parts):
 def _assembly_views(shapes, views, coarse):
     """view -> (lines, {item: visible lines of that item})"""
     compound = b.Compound([b.Shape.cast(s) for _, s in shapes])
+    every = shapes
     rough = Bnd_Box()  # only to choose the mesh: an exact box takes seconds on a large assembly
     BRepBndLib.Add_s(compound.wrapped, rough, False)
     size = math.sqrt(rough.SquareExtent())
@@ -3084,6 +3202,9 @@ def _assembly_views(shapes, views, coarse):
             lines += found
             by_item.setdefault(item, []).extend(found)
         out[name] = {"visible": lines, "hidden": [], "smooth": []}, by_item
+    if not coarse:
+        BRepMesh_IncrementalMesh(compound.wrapped, size / 800, False, 0.3, False)
+    out["seen"] = _seen(every, views["iso"], size)
     return out
 
 
@@ -3092,48 +3213,95 @@ def _intersect(p, q, r, s):
     return side(p, q, r) * side(p, q, s) < 0 and side(r, s, p) * side(r, s, q) < 0
 
 
-def _anchor(lines, center):
-    """A point on a visible line of a part, far from the middle of the view so that the leader crosses little."""
-    def long(p):
-        e = _extent([p])
-        return math.hypot(e[2] - e[0], e[3] - e[1])
-
-    def middle_of(p):
-        if p[0] == "line":
-            return np.add(p[1], p[2]) / 2
-        if p[0] == "poly":
-            return np.array(p[1][len(p[1]) // 2])
-        angle = math.radians(p[3] + ((p[4] - p[3]) % 360) / 2 if p[0] == "arc" else 45)
-        return np.array(p[1]) + p[2] * np.array([math.cos(angle), math.sin(angle)])
-
-    longest = max(map(long, lines))
-    points = [middle_of(p) for p in lines if long(p) > 0.3 * longest]
-    return max(points, key=lambda p: (round(float(np.linalg.norm(p - center)), 3), p[0], p[1]))
+def _seen(shapes, view, size):
+    """{item: (point in the view's plane, area)} of the parts that show a face: the point lies well inside a patch of
+    it that nothing covers, as far from the middle of the picture as can be. `size` is that of the whole, in mm."""
+    toward, right = (np.array(v, float) / np.linalg.norm(v) for v in view)
+    up = np.cross(toward, right)
+    step = size / 900  # a third of a mm on the sheet
+    corners, items = [], []
+    for item, shape in shapes:
+        for face in keys(submap(shape, Kind.TopAbs_FACE)):
+            mesh = triangles(TopoDS.Face(face))
+            if mesh:
+                found = mesh[0][mesh[2]]
+                corners.append(found)
+                items.append(np.full(len(found), item, np.int32))
+    if not corners:
+        return {}
+    corners, items = np.concatenate(corners), np.concatenate(items)
+    flat = np.stack([corners @ right, corners @ up], 2) / step
+    deep = corners @ toward
+    origin = np.floor(flat.reshape(-1, 2).min(0)) - 2
+    flat -= origin
+    width, height = (np.ceil(flat.reshape(-1, 2).max(0)) + 3).astype(int)
+    nearest, owner = np.full(width * height, -np.inf), np.zeros(width * height, np.int32)
+    low = np.ceil(flat.min(1) - 0.5).astype(np.int64)  # the pixel centers inside each triangle's box
+    span = np.maximum(np.floor(flat.max(1) - 0.5).astype(np.int64) - low + 1, 0)
+    counts = span[:, 0] * span[:, 1]
+    total = np.cumsum(counts)
+    cuts = np.searchsorted(total, np.arange(2_000_000, total[-1], 2_000_000))
+    for part in np.split(np.arange(len(counts)), cuts):  # in pieces: one large face fills many pixels
+        if not counts[part].sum():
+            continue
+        t = np.repeat(part, counts[part])
+        k = np.arange(len(t)) - np.repeat(np.cumsum(counts[part]) - counts[part], counts[part])
+        x, y = low[t, 0] + k % span[t, 0], low[t, 1] + k // span[t, 0]
+        a, u, v = flat[t, 0], flat[t, 1] - flat[t, 0], flat[t, 2] - flat[t, 0]
+        p = np.stack([x + 0.5, y + 0.5], 1) - a
+        area = u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0]
+        area[area == 0] = np.inf
+        s, r = (p[:, 0] * v[:, 1] - p[:, 1] * v[:, 0]) / area, (u[:, 0] * p[:, 1] - u[:, 1] * p[:, 0]) / area
+        inside = np.isfinite(area) & (s >= -1e-9) & (r >= -1e-9) & (s + r <= 1 + 1e-9)
+        t, s, r, at = t[inside], s[inside], r[inside], (y * width + x)[inside]
+        depth = deep[t, 0] + s * (deep[t, 1] - deep[t, 0]) + r * (deep[t, 2] - deep[t, 0])
+        order = np.argsort(depth)  # the nearest is written last
+        order = order[depth[order] > nearest[at[order]]]
+        nearest[at[order]], owner[at[order]] = depth[order], items[t[order]]
+    owner = owner.reshape(height, width)
+    ring = ((1, 0), (-1, 0), (1, 1), (-1, 1))
+    core = owner > 0
+    for shift, axis in ring:
+        core &= np.roll(owner, shift, axis) == owner
+    level = core.astype(np.int8)
+    for _ in range(5):
+        for shift, axis in ring:
+            core = core & np.roll(core, shift, axis)
+        level += core
+    ys, xs = np.nonzero(owner)
+    ids, levels = owner[ys, xs], level[ys, xs]
+    points = (np.stack([xs, ys], 1) + 0.5 + origin) * step
+    middle = (points.min(0) + points.max(0)) / 2
+    out = {}
+    for item in np.unique(ids):
+        mine = np.flatnonzero(ids == item)
+        best = levels[mine].max()
+        if best:
+            deep_in = mine[levels[mine] >= min(best, 4)]
+            out[int(item)] = points[deep_in[np.argmax(np.linalg.norm(points[deep_in] - middle, axis=1))]], len(mine)
+    return out
 
 
 def _balloons(canvas, anchors, box, scale):
-    """Numbered balloons around the view, on an ellipse, none crossing another."""
+    """Numbered balloons close around the outline of the view, each near its part, no leader crossing another."""
     count = len(anchors)
-    center = np.array([(box[0] + box[2]) / 2, (box[1] + box[3]) / 2])
-    rx, ry = (box[2] - box[0]) / 2 * 1.2 + 9, (box[3] - box[1]) / 2 * 1.2 + 9
     radius = 4.5
     space = 2 * radius + 1.5
+    drawn = [p for item in canvas.items for p in _points(item)] or [(x, y) for x in box[::2] for y in box[1::2]]
+    drawn = np.unique(np.round(np.array(drawn, float)), axis=0)
     fine = np.linspace(0, 2 * math.pi, 721)
-
-    def ellipse():
-        ring = center + np.stack([rx * np.cos(fine), ry * np.sin(fine)], 1)
-        return ring, np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(ring, axis=0), axis=1))])
-
-    ring, along = ellipse()
-    if along[-1] < 1.1 * space * count:
-        rx, ry = (v * 1.1 * space * count / along[-1] for v in (rx, ry))
-        ring, along = ellipse()
+    ways = np.stack([np.cos(fine), np.sin(fine)], 1)
+    outline = drawn[np.argmax(drawn @ ways.T, axis=0)]  # the farthest drawn point each way round
+    margin = 12.0
+    while True:
+        ring = outline + margin * ways
+        along = np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(ring, axis=0), axis=1))])
+        if along[-1] >= 1.1 * space * count:
+            break
+        margin += 3
     length = along[-1]
-    # where each balloon would stand, as a distance along the ellipse toward its own part
-    wanted = {}
-    for item in anchors:
-        away = anchors[item] * scale - center
-        wanted[item] = float(np.interp(math.atan2(away[1] / ry, away[0] / rx) % (2 * math.pi), fine, along))
+    # where each balloon would stand, as a distance along the ring: the nearest place to its part
+    wanted = {item: float(along[np.argmin(np.linalg.norm(ring - anchors[item] * scale, axis=1))]) for item in anchors}
     order = sorted(anchors, key=lambda item: (wanted[item], item))
     # cut the circle open where the parts leave the widest gap, so that the first and last balloon keep apart
     gaps = [(wanted[order[i]] - wanted[order[i - 1]]) % length for i in range(count)]
@@ -3195,66 +3363,89 @@ def assembly(parts, options=None):
         count = part.get("quantity") or len(part.get("places") or [None])
         rows.append((item, clean(part.get("number"), 40), clean(part.get("name") or part.get("label")), count,
                      "Bought" if _bought(part) else clean(part.get("material"), 60) or NOT_STATED))
-    chunks = [rows[i:i + 40] for i in range(0, len(rows), 40)]
-
     lines, by_item = views["iso"]
     extent = _extent(lines["visible"])
-    center = np.array([extent[0] + extent[2], extent[1] + extent[3]]) / 2
-    anchors, length = {}, {}
-    for item, shown in by_item.items():
-        if shown:  # a balloon only for a part that can be seen
-            anchors[item] = _anchor(shown, center)
-            length[item] = sum(math.dist(e[:2], e[2:]) for e in (_extent([p]) for p in shown))
+    # a balloon only for a part that is drawn and shows a face to point at
+    seen = {item: found for item, found in views["seen"].items() if by_item.get(item)}
+    anchors = {item: point for item, (point, _) in seen.items()}
 
     first = options.get("projection") == "first"
     paper = _papers(options)[2 if len(rows) > 12 else 1]
     width, height = paper[1], paper[2]
     columns = _parts_columns(rows)
+    chunks, tall = [[]], 0
+    for row in rows:
+        step = _row_height(columns, row)
+        if chunks[-1] and (len(chunks[-1]) == 40 or tall + step > height - 2 * MARGIN - TITLE_H - 16):
+            chunks.append([])
+            tall = 0
+        chunks[-1].append(row)
+        tall += step
     table = _table(columns, chunks[0], "PARTS LIST")
     table_top = MARGIN + TITLE_H + table.extents()[3]
     edge = width - MARGIN - TITLE_W  # the left side of the table and the title block
 
-    # front and side views at the lower left, at the largest standard scale that leaves the picture its room
-    boxes = {name: _extent(views[name][0]["visible"]) for name in ("front", "right")}
     # the sizes from the exact shapes: the drawn outline of a meshed one falls short of a curve
+    boxes = {name: _extent(views[name][0]["visible"]) for name in ("front", "right")}
     low, high_ = bounds(b.Compound([b.Shape.cast(s) for _, s in shapes]).wrapped)
     exact = np.subtract(high_, low)
     wide = sum(b_[2] - b_[0] for b_ in boxes.values())
     high = max(b_[3] - b_[1] for b_ in boxes.values())
-    scale = next((s for s in SCALES if wide * s <= edge - MARGIN - 50 and high * s <= 0.28 * height), SCALES[-1])
-    drawn = Canvas()
-    at, views_top = MARGIN + 4, 0
-    for name in ("right", "front") if first else ("front", "right"):
-        box = [v * scale for v in boxes[name]]
-        canvas = Canvas()
-        _draw(canvas, views[name][0], scale, hidden=False)
-        for axis in ((0, 1) if name == "front" else (0,)):
-            value = round(float(exact[(0, 2)[axis] if name == "front" else 1]), 2)
-            if axis == 0:
-                _linear(canvas, (box[0], box[1]), (box[2], box[1]), box[1] - 9, value, True)
-            else:
-                _linear(canvas, (box[0], box[1]), (box[0], box[3]), box[0] - 9, value, False)
-            canvas.dims.append({"kind": "overall", "value": value, "view": name, "axis": "xy"[axis]})
-        label = "FRONT" if name == "front" else "RIGHT SIDE"
-        canvas.text(((box[0] + box[2]) / 2, canvas.extents()[1] - 6), label, SMALL, "center")
-        reach = canvas.extents()
-        drawn.put(canvas, at - reach[0], MARGIN + 4 - reach[1])
-        at += reach[2] - reach[0] + 8
-        views_top = max(views_top, MARGIN + 4 + reach[3] - reach[1])
 
-    # the picture as large as the sheet allows: left of the table, or over the whole sheet above it
+    def beside(scale):
+        """The front and side views with their sizes, side by side, from (0, 0)."""
+        canvases, at = Canvas(), 0
+        for name in ("right", "front") if first else ("front", "right"):
+            box = [v * scale for v in boxes[name]]
+            canvas = Canvas()
+            _draw(canvas, views[name][0], scale, hidden=False)
+            for axis in ((0, 1) if name == "front" else (0,)):
+                value = round(float(exact[(0, 2)[axis] if name == "front" else 1]), 2)
+                if axis == 0:
+                    _linear(canvas, (box[0], box[1]), (box[2], box[1]), box[1] - 9, value, True)
+                else:
+                    _linear(canvas, (box[0], box[1]), (box[0], box[3]), box[0] - 9, value, False)
+                canvas.dims.append({"kind": "overall", "value": value, "view": name, "axis": "xy"[axis]})
+            label = "FRONT" if name == "front" else "RIGHT SIDE"
+            canvas.text(((box[0] + box[2]) / 2, canvas.extents()[1] - 6), label, SMALL, "center")
+            reach = canvas.extents()
+            canvases.put(canvas, at - reach[0], -reach[1])
+            at += reach[2] - reach[0] + 8
+        return canvases
+
     wires = options.get("wires")
     ew, eh = max(extent[2] - extent[0], 1e-6), max(extent[3] - extent[1], 1e-6)
 
-    def room(area):
-        return min((area[2] - area[0] - 30) / (1.2 * ew), (area[3] - area[1] - 36 - 4.5 * bool(wires)) / (1.2 * eh))
+    def room(area):  # the scale of the picture in it, with its ring of balloons and the lines under it
+        return min((area[2] - area[0] - 40) / ew, (area[3] - area[1] - 50 - 4.5 * bool(wires)) / eh)
 
+    # front and side views at the lower left, at the largest standard scale that leaves the picture its room, and the
+    # picture left of the table or over the whole sheet above them
+    scale = next((s for s in SCALES if wide * s <= edge - MARGIN - 50 and high * s <= 0.28 * height), SCALES[-1])
+    block = beside(scale)
+    reach = block.extents()
+    at, views_top = (MARGIN + 4 - reach[0], MARGIN + 4 - reach[1]), MARGIN + 4 + reach[3] - reach[1]
     area = max(((MARGIN + 4, views_top + 4, edge - 6, height - MARGIN - 2),
                 (MARGIN + 4, max(views_top, table_top) + 4, width - MARGIN - 4, height - MARGIN - 2)), key=room)
+    # or the views over the table, which leaves the picture the whole height: a scale smaller only for a picture that
+    # gains a fifth by it
+    for smaller, gain in ((scale, 1), (next((s for s in SCALES if s < scale), scale), 1.2)):
+        upper = beside(smaller)
+        reach = upper.extents()
+        w, h = reach[2] - reach[0], reach[3] - reach[1]
+        x = min((edge + width - MARGIN) / 2, width - MARGIN - 3 - w / 2)  # may reach left of the table's column
+        left = (MARGIN + 4, MARGIN + 4, min(edge, x - w / 2) - 6, height - MARGIN - 2)
+        if h <= height - MARGIN - 7 - table_top and room(left) > gain * room(area):
+            area, block, scale = left, upper, smaller
+            at = (x - (reach[0] + reach[2]) / 2, (table_top + height - MARGIN) / 2 - (reach[1] + reach[3]) / 2)
+            break
+    drawn = Canvas()
+    drawn.put(block, *at)
+
     larger = room(area)
-    a, c = ew * larger * 0.6 + 9, eh * larger * 0.6 + 9
+    a, c = ew * larger / 2 + 12, eh * larger / 2 + 12
     fits = max(1, int(math.pi * (3 * (a + c) - math.sqrt((3 * a + c) * (a + 3 * c))) / 11.6))
-    chosen = sorted(sorted(anchors, key=lambda i: -length[i])[:fits])
+    chosen = sorted(sorted(anchors, key=lambda i: -seen[i][1])[:fits])
     picture = Canvas()
     _draw(picture, lines, larger, hidden=False)
     box = [v * larger for v in extent]
@@ -3269,6 +3460,7 @@ def assembly(parts, options=None):
 
     name = {"name": options.get("name") or "Assembly", "number": options.get("number"),
             "process": "assembly", "material": "See parts list", "quantity": 1, "drawing": options.get("drawing"),
+            "rev": options.get("rev"),
             "mass": None if any(p.get("mass") is None for p in parts)
             else sum(p["mass"] * (p.get("quantity") or len(p.get("places") or [None])) for p in parts)}
     out = []
