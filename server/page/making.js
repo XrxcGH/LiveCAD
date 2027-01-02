@@ -30,7 +30,7 @@ export const heldMaking = () => queue && { parts: queue.items.flatMap(i => [...i
 // Everything shows at once. True when something played. `keep`: what it fetched is about to be used again.
 export function finishMaking(keep) {
   if (!queue) return false;
-  const { saved, watchdog, next, moved } = queue;
+  const { saved, watchdog, next, moved, items, pace } = queue;
   queue = null;
   clearTimeout(watchdog);
   cancelAnimationFrame(next);
@@ -41,6 +41,7 @@ export function finishMaking(keep) {
   app.statusChanged();
   app.viewer.request();
   if (keep !== true) app.sweep(); // the meshes of the steps
+  console.debug('cad-making', JSON.stringify({ items: items.length, ...pace, programs: app.viewer.programs() - pace.programs }));
   return true;
 }
 
@@ -134,7 +135,8 @@ export function startMaking(model, before, change, left) {
   queue = { build: model.id, items, at: 0, held: new Set(parts.map(p => p.ref)), saved: left.camera ?? app.heading(), moved: !!left.camera, framed: null, size: 0,
     // The ways that new parts go in also say in which order. One or two parts that are made in place need no order.
     fit: reduced.matches ? unknown() : fitOf(model, arriving.map(p => p.ref), true), born: Math.min(...items.map(i => i.born)),
-    needed: arriving.length > 2 || arriving.some(p => !made(p)) };
+    needed: arriving.length > 2 || arriving.some(p => !made(p)),
+    pace: { frames: 0, longest: 0, stops: [], programs: app.viewer.programs() } };
   // Whatever goes wrong or stops drawing, nothing stays hidden.
   queue.watchdog = setTimeout(finishMaking, Math.max(at, ...items.map(i => i.last)) - at + 12_000);
   step(at); // at once: what was under way does not go for a frame
@@ -313,11 +315,21 @@ function begin(me, rest, now, still) {
   return size;
 }
 
+// How smoothly it plays, for the console at its end: the stops are [ms, of which drawing, what was showing].
+function timed(me, now) {
+  const { pace } = me, gap = Math.round(now - (me.before ?? now));
+  me.before = now;
+  pace.frames++;
+  pace.longest = Math.max(pace.longest, gap);
+  if (gap > 100 && pace.stops.length < 50) pace.stops.push([gap, Math.round(app.viewer.frameMs), app.making || '']);
+}
+
 function step(now) {
   const me = queue;
   try {
     const still = reduced.matches, { viewer } = app;
     if (viewer.model?.id !== me.build) return finishMaking();
+    timed(me, now);
     // Ahead of their turns, so that none waits for its meshes. What is still searched for gets time to be played, and
     // when that time runs out it glides in: nothing appears without having moved.
     for (const item of me.items.slice(me.at)) {

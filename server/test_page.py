@@ -1953,6 +1953,8 @@ def being_made(page, api, load, base, folder, errors):
             near = seen[max(i - 1, 0):i + 4]
             gaps.append(max((b["at"] - a["at"] for a, b in zip(near, near[1:])), default=0))
     usual = sorted(b["at"] - a["at"] for a, b in zip(seen, seen[1:]))[len(seen) // 2]
+    paces = []
+    page.on("console", lambda m: m.text.startswith("cad-making") and paces.append(json.loads(m.text[11:])))
     print(f"making: {len(gaps)} starts, the longest gap at one {max(gaps):.0f} ms, a usual frame {usual:.0f} ms", flush=True)
 
     # 0.9.0, no shader program is compiled again for a light that was lit before.
@@ -1973,6 +1975,8 @@ def being_made(page, api, load, base, folder, errors):
     done()
     lines = {f["line"] for f in frames() if f["line"]}
     assert lines == {"Adding pin"}, f"the line of a bought part: {lines}"
+    assert paces and paces[-1]["frames"] and paces[-1]["longest"] >= 0, f"the pace of a playback in the console: {paces}"
+    print("pace:", paces[-1], flush=True)
 
     # A see-through part is so while it is made, and the meshes of a play are let go after it.
     save(post, plate)
