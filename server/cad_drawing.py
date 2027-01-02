@@ -35,12 +35,25 @@ from cad_processes import PROCESSES
 
 H, SMALL, GAP = 3.5, 2.5, 0.9  # ISO 3098 text heights and the least space between texts
 ROW = H + 2 * GAP
+# One template for every sheet, on the smallest paper of a list and enlarged as a whole on the others: the frame, and at
+# its right a column with the isometric view, the table, the notes, and the title block.
 MARGIN = 10  # from the paper edge to the frame
-TITLE_ROW = 11  # a small name over a value, with room for the tails of g and y
-TITLE_W, TITLE_H = 170, 4 * TITLE_ROW
+COLUMN = 130
+TITLE_ROW = 12  # a small name over a value, or over a long one on two lines
+TITLE_W, TITLE_H = COLUMN, 5 * TITLE_ROW
+ISO_BOX = (118, 50)  # the room of the isometric view, at the top of the column
+TABLE_DROP = ISO_BOX[1] + 13  # from the top of the frame to the table under it
+TABLE_ROW = 7.5  # one line, or two where a text is long
+BAND = 90  # the height of the front and side views of an assembly, at the bottom
+# where the middle of the part stands in each view, as parts of the view area: views beside each other, or the side view
+# or section under the main one ("stacked"); first angle puts them on the other sides
+POINTS = {"third": {"main": (0.4, 0.5), "right": (0.92, 0.5), "top": (0.4, 0.84)},
+          "first": {"main": (0.5, 0.5), "right": (0.08, 0.5), "top": (0.5, 0.16)},
+          "stacked third": {"main": (0.44, 0.74), "right": (0.44, 0.32), "top": (0.44, 0.9)},
+          "stacked first": {"main": (0.44, 0.74), "right": (0.44, 0.3), "top": (0.44, 0.52)}}
 SCALES = [50, 20, 10, 5, 2, 1, 1 / 2, 1 / 5, 1 / 10, 1 / 20, 1 / 50, 1 / 100, 1 / 200]  # ISO 5455
-PAPER = {"mm": [("A4", 297, 210), ("A3", 420, 297), ("A2", 594, 420)],
-         "inch": [("LETTER", 279.4, 215.9), ("B", 431.8, 279.4), ("C", 558.8, 431.8)]}
+PAPER = {"mm": [("A3", 420, 297), ("A2", 594, 420), ("A1", 841, 594)],
+         "inch": [("B", 431.8, 279.4), ("C", 558.8, 431.8), ("D", 863.6, 558.8)]}
 NOT_STATED = "Not stated"
 AXES = np.eye(3)
 # view name -> (toward the viewer, to the right), in the drawing's own axes: X right, Y up, Z toward the viewer
@@ -210,14 +223,18 @@ class Canvas:
                 high = [max(high[0], x), max(high[1], y)]
         return [*low, *high] if self.items else [0, 0, 0, 0]
 
-    def put(self, other, dx, dy):
+    def put(self, other, dx, dy, f=1):
+        """The items of another canvas, enlarged by f and then moved."""
         for item in other.items:
             moved = dict(item)
             for key in ("a", "b", "center", "at"):
                 if key in moved:
-                    moved[key] = _xy((moved[key][0] + dx, moved[key][1] + dy))
+                    moved[key] = _xy((moved[key][0] * f + dx, moved[key][1] * f + dy))
             if "points" in moved:
-                moved["points"] = [_xy((x + dx, y + dy)) for x, y in moved["points"]]
+                moved["points"] = [_xy((x * f + dx, y * f + dy)) for x, y in moved["points"]]
+            for key in ("radius", "height", "width", "width_mm") if f != 1 else ():
+                if key in moved:
+                    moved[key] = round(moved[key] * f, 3)
             self.items.append(moved)
         self.dims += other.dims
 
@@ -2513,53 +2530,74 @@ def _hatch(canvas, pieces, scale, step=3.0):
 # Tables, notes, title block and frame
 
 def _row_height(columns, row):
-    return 5.5 + 3.5 * (max(len(wrap(str(text), w - 2)) or 1 for text, (_, w) in zip(row, columns)) - 1)
+    lines = max(len(wrap(str(text), w - 2)) for text, (_, w) in zip(row, columns))
+    return TABLE_ROW + 3.5 * max(0, lines - 2)
 
 
-def _table(columns, rows, title=None):
-    """columns are (heading, width). Returns a canvas with its lower left corner at the origin."""
+def _table(columns, rows):
+    """columns are (heading, width). Returns a canvas with its upper left corner at the origin."""
     canvas = Canvas()
     width = sum(w for _, w in columns)
-    cells = [[wrap(str(text), w - 2) for text, (_, w) in zip(row, columns)]
-             for row in [[head for head, _ in columns], *rows]]
-    steps = [_row_height(columns, row) for row in [[head for head, _ in columns], *rows]]
-    height = y = sum(steps)
-    for n, row in enumerate(cells):
-        y -= steps[n]
+    y = 0
+    canvas.line((0, 0), (width, 0), "frame", 0.5)
+    for n, row in enumerate([[head for head, _ in columns], *rows]):
+        step = _row_height(columns, row)
+        y -= step
         x = 0
-        for lines, (_, w) in zip(row, columns):
+        for text, (_, w) in zip(row, columns):
+            lines = wrap(str(text), w - 2)
             for i, line in enumerate(lines):
-                canvas.text((x + 1.2, y + steps[n] - 4 - 3.5 * i), line, SMALL)
+                canvas.text((x + 1.2, y + (step - SMALL) / 2 + 1.75 * (len(lines) - 1 - 2 * i)), line, SMALL)
             x += w
         canvas.line((0, y), (width, y), "frame", 0.5 if n == 0 else 0.25)
     x = 0
     for _, w in [*columns, ("", 0)]:
-        canvas.line((x, 0), (x, height), "frame", 0.25)
+        canvas.line((x, 0), (x, y), "frame", 0.25)
         x += w
-    canvas.line((0, height), (width, height), "frame", 0.5)
-    if title:
-        canvas.text((0, height + 2), title)
     return canvas
+
+
+def _flow(tables, room, later):
+    """Tables under each other, as canvases with their top at y = 0: the first has `room` mm of the column, and what
+    does not fit goes on to further sheets, each with `later` mm. A table is (title, lines over it, columns, rows, how
+    many rows stand side by side)."""
+    pages, canvas, y = [], Canvas(), 0.0
+    for title, over, columns, rows, across in tables:
+        over, rows, name = list(over), list(rows), title
+        while over or rows:
+            if y + 7 + (4.2 if over else 2 * TABLE_ROW) > room:
+                pages.append(canvas)
+                canvas, y, room = Canvas(), 0.0, later
+            canvas.text((1, -y - H - 1), name)
+            y += 7
+            while over and y + 4.2 <= room:
+                y += 4.2
+                canvas.text((1, 1 - y), over.pop(0), SMALL)
+            fit = int((room - y - 1.5) // TABLE_ROW) - 1
+            if rows and not over and fit > 0:
+                chunk, rows = rows[:across * fit], rows[across * fit:]
+                per = math.ceil(len(chunk) / across)
+                blank = ("",) * len(columns)
+                grid = _table(columns * across, [sum((chunk[i] if i < len(chunk) else blank
+                                                      for i in range(r, across * per, per)), ()) for r in range(per)])
+                canvas.put(grid, 0, -y - 1.5)
+                y += 1.5 - grid.extents()[1]
+            name = f"{title}, CONTINUED"
+            if over or rows:
+                pages.append(canvas)
+                canvas, y, room = Canvas(), 0.0, later
+        y += 5
+    return [*pages, canvas]
 
 
 def _hole_table(dims):
-    """The hole table: each size once, then the positions, in columns side by side."""
-    canvas = Canvas()
-    per = max(12, math.ceil(len(dims.rows) / 4))
-    chunks = [dims.rows[i:i + per] for i in range(0, len(dims.rows), per)]
-    x = 0
-    for n, chunk in enumerate(chunks):
-        table = _table([("HOLE", 11), ("X", 14), ("Y", 14)], [(t, fmt(a), fmt(c)) for t, a, c in chunk])
-        canvas.put(table, x, -table.extents()[3])
-        x += 43
-    y = 2
-    for name, lines, record in reversed(dims.groups):
-        for n, line in reversed(list(enumerate(lines))):
-            canvas.text((0 if n == 0 else 8, y), f"{name}: {line}" if n == 0 else line, SMALL)
-            y += 4.2
-        canvas.dims.append({**record, "text": " / ".join(lines)})
-    canvas.text((0, y + 1), "HOLE TABLE" if dims.rows else "HOLES")
-    return canvas
+    """The hole table for _flow: each size once, then the positions, three side by side. Records what it calls out."""
+    over, records = [], []
+    for name, lines, record in dims.groups:
+        over += [f"{name}: {line}" if n == 0 else f"      {line}" for n, line in enumerate(lines)]
+        records.append({**record, "text": " / ".join(lines)})
+    return ("HOLE TABLE" if dims.rows else "HOLES", over, [("HOLE", COLUMN / 3 - 30), ("X", 15), ("Y", 15)],
+            [(t, fmt(a), fmt(c)) for t, a, c in dims.rows], 3), records
 
 
 def _projection_symbol(canvas, x, y, first):
@@ -2576,14 +2614,11 @@ def _projection_symbol(canvas, x, y, first):
 def _title_block(canvas, x, y, fields, first):
     """Lower left corner at (x, y). fields: name -> text; a missing one says so."""
     canvas.rect(x, y, x + TITLE_W, y + TITLE_H, width=0.5)
-    rev = [("REV", 16)] if fields.get("REV") else []
-    last = [("SCALE", 20), ("SHEET", 24), ("UNITS", 34), ("PROJECTION", 27), ("DATE", 31), ("DRAWN BY", 34)]
-    if not fields.get("DRAWN BY"):  # no empty cell
-        last = [("SCALE", 26), ("SHEET", 30), ("UNITS", 45), ("PROJECTION", 32), ("DATE", 37)]
-    rows = [[("NAME", 118 - 16 * len(rev)), ("NUMBER", 52), *rev],
-            [("MATERIAL", 124), ("MASS", 29), ("QTY", 17)],
-            [("PROCESS", 54), ("GENERAL TOLERANCE", 62), ("FINISH", 54)],
-            last]
+    rows = [[("NAME", 70), ("NUMBER", 34), ("REV", 12), ("QTY", 14)],
+            [("MATERIAL", 130)],
+            [("PROCESS", 50), ("GENERAL TOLERANCE", 48), ("MASS", 32)],
+            [("SCALE", 24), ("SHEET", 24), ("UNITS", 44), ("PROJECTION", 38)],
+            [("DATE", 31), ("DRAWN BY", 39), ("FINISH", 60)]]
     for n, row in enumerate(rows):
         bottom = y + TITLE_H - TITLE_ROW * (n + 1)
         if n:
@@ -2592,16 +2627,20 @@ def _title_block(canvas, x, y, fields, first):
         for name, w in row:
             if left > x:
                 canvas.line((left, bottom), (left, bottom + TITLE_ROW), "frame", 0.25)
-            canvas.text((left + 1.5, bottom + 6.9), name, SMALL)
+            canvas.text((left + 1.5, bottom + 8.4), name, SMALL)
             if name == "PROJECTION":
-                _projection_symbol(canvas, left + 4.5, bottom + 3.5, first)
+                _projection_symbol(canvas, left + 9, bottom + 4, first)
             else:
-                value = fields.get(name) or NOT_STATED
-                if name in ("GENERAL TOLERANCE", "FINISH") and width_of(value, SMALL) > w - 3:
-                    canvas.text((left + 1.5, bottom + 2.1), fit(" ".join(wrap(value, w - 3)), w - 3, SMALL)[0], SMALL)
-                else:
-                    text, h = fit(value, w - 2.4, H)
-                    canvas.text((left + 1.5, bottom + 2.1), text, h)
+                value = fields.get(name) or ("-" if name in ("REV", "DRAWN BY") else NOT_STATED)
+                if width_of(value) <= w - 2.4:
+                    canvas.text((left + 1.5, bottom + 2.4), value)
+                else:  # set small, on two lines where one is not enough
+                    lines = wrap(value, w - 3)
+                    if len(lines) > 1:
+                        lines = [lines[0], fit(" ".join(lines[1:]), w - 3, SMALL)[0]]
+                    for i, line in enumerate(lines):
+                        at = 2.4 if len(lines) == 1 else 4.8 - 3.2 * i
+                        canvas.text((left + 1.5, bottom + at), line, SMALL)
             left += w
 
 
@@ -2626,60 +2665,35 @@ def _frame(canvas, width, height):
 
 # Laying out
 
-def _place(blocks, size, taken, gap=8):
-    """Offsets for a two by two grid of blocks {(column, row): canvas with origin_box}, or None when it cannot fit.
+def _zone(paper, options):
+    """(how much the template is enlarged on this paper, and the paper's size in the template's own mm)"""
+    base = _papers(options)[0]
+    f = min(paper[1] / base[1], paper[2] / base[2])
+    return f, paper[1] / f, paper[2] / f
 
-    Views in one column share their left edge and views in one row their bottom edge, as projection wants. Nothing goes
-    onto the boxes `taken`.
-    """
-    width, height = size
-    area = [MARGIN + 3, MARGIN + 3, width - MARGIN - 3, height - MARGIN - 3]
-    spans, reach = {}, {key: canvas.extents() for key, canvas in blocks.items()}
-    for (c, r), canvas in blocks.items():
-        box, all_ = canvas.origin_box, reach[c, r]
-        for key, low, high in ((("c", c), box[0] - all_[0], all_[2] - box[0]),
-                               (("r", r), box[1] - all_[1], all_[3] - box[1])):
-            before = spans.get(key, (0, 0))
-            spans[key] = max(before[0], low), max(before[1], high)
-    columns, rows = sorted({c for c, _ in blocks}), sorted({r for _, r in blocks})
-    used = [sum(sum(spans[k, i]) for i in found) + gap * (len(found) - 1)
-            for k, found in (("c", columns), ("r", rows))]
-    room = [area[2] - area[0], area[3] - area[1]]
-    if used[0] > room[0] or used[1] > room[1]:
-        return None
 
-    def anchors(key, found, extra, start):
-        out, at = {}, start
-        for i in found:
-            out[i] = at + spans[key, i][0]
-            at += sum(spans[key, i]) + gap + extra
-        return out
+def _area(paper, options):
+    """[x0, y0, x1, y1] of the views: the frame less the column."""
+    f = _zone(paper, options)[0]
+    return [MARGIN * f + 5, MARGIN * f + 5, paper[1] - (MARGIN + COLUMN) * f - 5, paper[2] - MARGIN * f - 5]
 
-    free = [room[0] - used[0], room[1] - used[1]]
-    best, found_ = (), None
-    for share in (1.0, 0.5, 0.0):  # spread the views apart while they still fit
-        extra = [min(24, free[i] * share / (len(found) + 1)) for i, found in enumerate((columns, rows))]
-        for fx in np.linspace(0, 1, 9):
-            for fy in np.linspace(0, 1, 9):
-                slack = [free[0] - extra[0] * (len(columns) - 1), free[1] - extra[1] * (len(rows) - 1)]
-                xs = anchors("c", columns, extra[0], area[0] + slack[0] * fx)
-                ys = anchors("r", rows, extra[1], area[1] + slack[1] * fy)
-                offsets, clear = {}, 10.0  # the room to the frame and to what is taken, as far as it matters
-                for (c, r), canvas in blocks.items():
-                    box, all_ = canvas.origin_box, reach[c, r]
-                    dx, dy = xs[c] - box[0], ys[r] - box[1]
-                    moved = [all_[0] + dx, all_[1] + dy, all_[2] + dx, all_[3] + dy]
-                    if any(overlap(moved, t, 3) for t in taken):
-                        break
-                    clear = min(clear, moved[0] - area[0], moved[1] - area[1], area[2] - moved[2], area[3] - moved[3],
-                                *(max(t[0] - moved[2], moved[0] - t[2], t[1] - moved[3], moved[1] - t[3])
-                                  for t in taken))
-                    offsets[c, r] = dx, dy
-                else:
-                    score = (round(float(clear), 1), share, -float(abs(fx - 0.5) + abs(fy - 0.6)))
-                    if not best or score > best:
-                        best, found_ = score, offsets
-    return found_
+
+def _arrange(views, model, scale, area, points):
+    """(offsets, points on the sheet) that put the middle of the part in each view on the fixed point of that view, or
+    None when a view leaves the area or meets another. Views beside each other stay level, over each other in line."""
+    middle = (model.low + model.high) / 2
+    offsets, at, placed = {}, {}, []
+    for name, canvas in views.items():
+        spot = [area[i] + points[name][i] * (area[i + 2] - area[i]) for i in (0, 1)]
+        dx, dy = (spot[i] - sign * float(middle[axis]) * scale for i, (axis, sign) in enumerate(SCREEN[name]))
+        x0, y0, x1, y1 = canvas.extents()
+        moved = [x0 + dx, y0 + dy, x1 + dx, y1 + dy]
+        if moved[0] < area[0] or moved[1] < area[1] or moved[2] > area[2] or moved[3] > area[3] \
+                or any(overlap(moved, other, 3) for other in placed):
+            return None
+        placed.append(moved)
+        offsets[name], at[name] = (dx, dy), _xy(spot)
+    return offsets, at
 
 
 def _scale_text(scale):
@@ -2687,21 +2701,15 @@ def _scale_text(scale):
 
 
 def _choose(build, papers, largest):
-    """The smallest paper on which the views go at a good scale: build(scale, size) returns a layout or None."""
-    found = []
+    """The largest scale on the first paper that takes the views: build(scale, paper) returns a layout or None."""
     for paper in papers:
-        size = paper[1], paper[2]
         for scale in SCALES:
-            if largest * scale > 0.55 * size[0] and scale > 1 / 200:
+            if largest * scale > 0.55 * paper[1] and scale > 1 / 200:
                 continue
-            layout = build(scale, size)
+            layout = build(scale, paper)
             if layout:
-                found.append((paper, scale, layout))
-                break
-    if not found:
-        raise _TooBig("the drawing does not fit on the largest paper at any scale")
-    best = found[-1][1]
-    return next(f for f in found if f[1] >= min(1, best) - 1e-9 or f is found[-1])
+                return paper, scale, layout
+    raise _TooBig("the drawing does not fit on the largest paper at any scale")
 
 
 def _fields(part, options):
@@ -2714,15 +2722,38 @@ def _fields(part, options):
             "QTY": clean(quantity, 8), "GENERAL TOLERANCE": clean(drawing.get("tolerance"), 120),
             "FINISH": clean(drawing.get("finish"), 120), "UNITS": "Millimeters",
             "DATE": clean(options.get("date"), 20), "DRAWN BY": clean(options.get("drawn_by"), 30),
-            **({"REV": clean(part["rev"], 8)} if part.get("rev") else {})}
+            "REV": clean(part.get("rev"), 8)}
 
 
-def _sheet(canvas, paper, fields, options):
-    _, width, height = paper
+def _column(paper, options, table=None, drop=TABLE_DROP, notes=(), iso=None):
+    """The column over the title block, its left edge at x = 0, in the template's own mm."""
+    top = _zone(paper, options)[2] - MARGIN
+    column = Canvas()
+    for n, line in enumerate(["NOTES", *notes] if notes else []):  # the last line stands just over the title block
+        column.text((2, MARGIN + TITLE_H + 3 + (len(notes) - n) * 4.2), line, SMALL)
+    if iso:
+        picture = _iso(iso, ISO_BOX)
+        box = picture.origin_box
+        column.put(picture, (COLUMN - box[0] - box[2]) / 2, top - 5 - ISO_BOX[1] / 2 - (box[1] + box[3]) / 2)
+        column.text((COLUMN / 2, top - ISO_BOX[1] - 9), "ISOMETRIC, NOT TO SCALE", SMALL, "center")
+    if table:
+        column.put(table, 0, top - drop)
+    return column
+
+
+def _sheet(page, options):
+    paper, views, fields, column = page
+    f, width, height = _zone(paper, options)
+    left = width - MARGIN - COLUMN
+    template = Canvas()
+    _frame(template, width, height)
+    template.line((left, MARGIN), (left, height - MARGIN), "frame", 0.5)
+    template.put(column, left, 0)
+    _title_block(template, left, MARGIN, fields, options.get("projection") == "first")
     sheet = Canvas()
-    _frame(sheet, width, height)
-    sheet.put(canvas, 0, 0)
-    return {"width": width, "height": height, "title": fields["NAME"], "items": sheet.items, "dims": sheet.dims,
+    sheet.put(template, 0, 0, f)
+    sheet.put(views, 0, 0)
+    return {"width": paper[1], "height": paper[2], "title": fields["NAME"], "items": sheet.items, "dims": sheet.dims,
             "fields": fields, "projection": "first" if options.get("projection") == "first" else "third"}
 
 
@@ -2731,14 +2762,12 @@ def _papers(options):
 
 
 def _iso(lines, box):
-    """The isometric view as large as a box of this size, the same on every sheet of a paper."""
+    """The isometric view as large as a box of this size."""
     extent = _extent(lines["visible"])
     scale = 1 / max((extent[2] - extent[0]) / box[0], (extent[3] - extent[1]) / box[1], 1e-9)
     canvas = Canvas()
     _draw(canvas, lines, scale, hidden=False, smooth=True)
     canvas.origin_box = [v * scale for v in extent]
-    canvas.text(((canvas.origin_box[0] + canvas.origin_box[2]) / 2, canvas.origin_box[1] - 7),
-                "ISOMETRIC, NOT TO SCALE", SMALL, "center")
     return canvas
 
 
@@ -2795,19 +2824,22 @@ def _bare(model):
 def _drawn(part, model, kind, options):
     """One sheet for a model that is already turned to its drawing axes, on the lowest rung that fits."""
     drawing, datum = part.get("drawing") or {}, part.get("_datum")
-    dims = _ladder(model, kind, drawing, datum)
     lines = {}
-    while True:
-        try:
-            return _lay(part, model, kind, options, dims, lines)
-        except _TooBig:
-            if dims.rung == 4:
-                raise
-            dims = Dimensions(model, kind, drawing, rung=dims.rung + 1, datum=datum)
+    for paper in _papers(options):  # every rung on one paper before a larger one
+        dims = _ladder(model, kind, drawing, datum)
+        while True:
+            try:
+                return _lay(part, model, kind, options, dims, lines, papers=[paper])
+            except _TooBig:
+                if dims.rung == 4:
+                    break
+                dims = Dimensions(model, kind, drawing, rung=dims.rung + 1, datum=datum)
+    raise _TooBig("the drawing does not fit on the largest paper at any scale")
 
 
-def _lay(part, model, kind, options, dims, lines, cut=None):
-    """One sheet of these dimensions. `lines` keeps the projections, which are slow, for another try."""
+def _lay(part, model, kind, options, dims, lines, cut=None, papers=None):
+    """The sheets of these dimensions, as (paper, views, fields, column): one, and more when the table goes on. `lines`
+    keeps the projections, which are slow, for another try."""
     drawing = part.get("drawing") or {}
 
     def project(name, shape):
@@ -2836,11 +2868,7 @@ def _lay(part, model, kind, options, dims, lines, cut=None):
     first = options.get("projection") == "first"
 
     wrapped, notes_h = _notes(dims.notes, drawing)
-    drawn, pictures = {}, {}
-    table = None
-    if dims.rows or dims.groups:
-        table = _hole_table(dims)
-        table.origin_box = table.extents()
+    drawn = {}
 
     def views_at(scale):
         if scale not in drawn:
@@ -2858,45 +2886,53 @@ def _lay(part, model, kind, options, dims, lines, cut=None):
             drawn[scale] = views
         return drawn[scale]
 
-    def build(scale, size):
+    def build(scale, paper):
+        area = _area(paper, options)
         deep = float(model.size[2]) if "right" in shown else 0
-        if (float(model.size[0]) + deep) * scale > size[0] - 2 * MARGIN or float(model.size[1]) * scale > size[1] - 40:
+        if (float(model.size[0]) + deep / 2) * scale > area[2] - area[0] or float(model.size[1]) * scale > area[3] - area[1]:
             return None
         views = views_at(scale)
-        columns = {"main": 0, "right": 1} if not first else {"main": 1, "right": 0}
-        low, high = (0, 1) if not first else (1, 0)
-        blocks = {(columns["main"], low): views["main"]}
-        if "right" in views:
-            blocks[columns["right"], low] = views["right"]
-        if "top" in views:
-            blocks[columns["main"], high] = views["top"]
-        side_column = columns["right"]
-        if table:
-            blocks[side_column, high] = table
-        corner = [size[0] - MARGIN - TITLE_W, MARGIN, size[0] - MARGIN, MARGIN + TITLE_H + notes_h]
-        if corner[3] > size[1] - MARGIN:  # the notes would run off this paper
-            return None
-        for share in (1, 0.75):  # the picture has the top right corner, the views the rest
-            if (size, share) not in pictures:
-                pictures[size, share] = _iso(iso, (size[0] * 0.2 * share, size[1] * 0.2 * share))
-            picture = pictures[size, share]
-            reach = picture.extents()
-            dx, dy = size[0] - MARGIN - 5 - reach[2], size[1] - MARGIN - 5 - reach[3]
-            taken = [reach[0] + dx - 3, reach[1] + dy - 3, reach[2] + dx, reach[3] + dy]
-            offsets = _place(blocks, size, [corner, taken])
-            if offsets is not None:
-                return {**blocks, "iso": picture}, {**offsets, "iso": (dx, dy)}, corner
+        # Stacked goes first for a long part, and else only where beside does not take this scale: the texts at the right
+        # of a side view need more than the room beside the main one
+        angle = "first" if first else "third"
+        order = [angle, f"stacked {angle}"] if "right" in views else [angle]
+        if model.size[0] > 3 * model.size[1]:
+            order.reverse()
+        for points in order:
+            shown_ = views
+            if points.startswith("stacked") and dims.section is None:  # out of projection, so it says what it is
+                end = Canvas()
+                end.put(views["right"], 0, 0)
+                end.origin_box = views["right"].origin_box
+                end.text(((end.origin_box[0] + end.origin_box[2]) / 2, end.extents()[1] - 8), "VIEW FROM THE RIGHT",
+                         align="center")
+                shown_ = {**views, "right": end}
+            found = _arrange(shown_, model, scale, area, POINTS[points])
+            if found:
+                return shown_, *found
         return None
 
-    largest = float(max(model.size[:2]))
-    paper, scale, (blocks, offsets, corner) = _choose(build, _papers(options), largest)
+    paper, scale, (views, offsets, at) = _choose(build, papers or _papers(options), float(max(model.size[:2])))
     canvas = Canvas()
-    for key, block in blocks.items():
-        canvas.put(block, *offsets[key])
+    for key, view in views.items():
+        canvas.put(view, *offsets[key])
     canvas.dims += [{**r, "view": "note"} for r in dims.records]
-    _write_notes(canvas, corner[0], wrapped, notes_h)
+    canvas.views = at
     fields = {**_fields(part, options), "SCALE": _scale_text(scale)}
-    return paper, canvas, fields
+    tables, records = [], []
+    if dims.rows or dims.groups:
+        table, records = _hole_table(dims)
+        tables.append(table)
+    canvas.dims += records
+    return _pages(paper, options, canvas, fields, tables, wrapped, notes_h, iso)
+
+
+def _pages(paper, options, canvas, fields, tables, wrapped, notes_h, iso):
+    top = _zone(paper, options)[2] - MARGIN
+    later = top - TABLE_DROP - MARGIN - TITLE_H - 2
+    first, *more = _flow(tables, later - notes_h, later)
+    return [(paper, canvas, fields, _column(paper, options, first, notes=wrapped, iso=iso)),
+            *[(paper, Canvas(), fields, _column(paper, options, table, iso=iso)) for table in more]]
 
 
 def _notes(found, drawing):
@@ -2907,19 +2943,12 @@ def _notes(found, drawing):
     wrapped = []
     for n, text in enumerate(notes, 1):
         lines = wrap(f"{n}. {text}", TITLE_W - 4)
-        if len(wrapped) + len(lines) > 60:  # more would not fit beside a view on the largest paper
+        if len(wrapped) + len(lines) > 30:  # more would reach the isometric view
             wrapped += wrap(f"{n}. {len(notes) - n + 1} MORE NOTES NOT SHOWN", TITLE_W - 4)
             drawing.get("_hit", set()).add(("notes", len(notes) - n + 1))
             break
         wrapped += lines
     return wrapped, (len(wrapped) * 4.2 + 8) if wrapped else 0
-
-
-def _write_notes(canvas, left, wrapped, notes_h):
-    """Over the title block."""
-    y = MARGIN + TITLE_H + notes_h - 5
-    for n, line in enumerate(["NOTES", *wrapped] if wrapped else []):
-        canvas.text((left + 2, y - n * 4.2), line, SMALL)
 
 
 def _gear_sheet(part, gear, options):
@@ -2932,7 +2961,7 @@ def _gear_sheet(part, gear, options):
 
 
 def _one(part, shape, options):
-    """The sheets of one part, as (paper, canvas, fields)."""
+    """The sheets of one part, as (paper, views, fields, column)."""
     process = part.get("process")
     if process == "bend":
         return _bent(part, shape, options)
@@ -2943,13 +2972,13 @@ def _one(part, shape, options):
             drawing = part.get("drawing") or {}
             part = {**part, "drawing": {**drawing, "notes": [*rack[1], *(drawing.get("notes") or [])]}}
             model = Model(rack[0])
-            return [_lay(part, model, "block", options, Dimensions(model, "block", part["drawing"], rung=3), {})]
+            return _lay(part, model, "block", options, Dimensions(model, "block", part["drawing"], rung=3), {})
         gear = _toothed(shape.solids()[0]) or cut and _toothed(shape.solids()[0], inside=True)
         if gear:
             gear = {**gear, "said": part.get("gear")}
-            return [_gear_sheet(part, {**gear, "cut": cut}, options)]
+            return _gear_sheet(part, {**gear, "cut": cut}, options)
     model, kind, turned = _turned_to(part, shape)
-    return [_drawn(turned, model, kind, options)]
+    return _drawn(turned, model, kind, options)
 
 
 def _solids(shape):
@@ -2977,7 +3006,7 @@ def _bent(part, shape, options):
     face, bends, t = _unfold(shape, k)
     if not bends:
         flat_model, flat_kind, flat_part = _turned_to({**part, "process": None}, shape)
-        return [_drawn(flat_part, flat_model, "block", options)]
+        return _drawn(flat_part, flat_model, "block", options)
     rows = [(n, round(angle, 2), way, round(radius, 3), k, line)
             for n, ((line, angle, way), radius) in enumerate(zip(bends, face.bend_radii), 1)]
 
@@ -3006,7 +3035,8 @@ def _bent(part, shape, options):
         point = _screen("main", faces[0].samples[len(faces[0].samples) // 2][0])
         dims.plans["main"].callouts.append((point, [f"{fmt(180 - angle)}° INCLUDED"],
                                             {"kind": "angle", "value": 180 - angle, "count": len(faces)}))
-    bent = _lay(part, model, "bent", options, dims, {})
+    lines = {}
+    bent = _lay(part, model, "bent", options, dims, lines)
 
     plate = b.Solid.extrude(face, b.Vector(0, 0, t))
     flat = Model(plate)
@@ -3028,8 +3058,7 @@ def _bent(part, shape, options):
             elif abs(a.Y - c.Y) < 1e-6:
                 found.plans["main"].level(1, a.Y, min(a.X, c.X))
 
-    paper, canvas, fields = _flat_sheet(part, flat, options, marks, positions, rows, t, shared, face.marks)
-    return [bent, (paper, canvas, fields)]
+    return bent + _flat_sheet(part, flat, options, marks, positions, rows, t, shared, face.marks, lines["iso"])
 
 
 def _second(dims, operations, drawing):
@@ -3060,7 +3089,7 @@ def _second(dims, operations, drawing):
                                   [(f"{count}× " if count > 1 else "") + line, *threads], record))
 
 
-def _flat_sheet(part, model, options, marks, positions, rows, t, notes, second):
+def _flat_sheet(part, model, options, marks, positions, rows, t, notes, second, iso):
     dims = _ladder(model, "block", part.get("drawing") or {}, None)
     positions(dims)
     _second(dims, second, part.get("drawing") or {})
@@ -3077,36 +3106,33 @@ def _flat_sheet(part, model, options, marks, positions, rows, t, notes, second):
             if kind == "blind hole":
                 canvas.circle((x * scale, y * scale), d / 2 * scale, "hidden" if face == "bottom" else "visible")
 
-    def build(scale, size):
+    def build(scale, paper):
         main = _view("main", lines, dims, scale, extra=lambda c, box: drawn_on(c, box, scale))
         main.text(((main.origin_box[0] + main.origin_box[2]) / 2, main.extents()[1] - 8), "FLAT PATTERN",
                   align="center")
-        bends = _table([("BEND", 12), ("ANGLE", 16), ("DIRECTION", 22), ("RADIUS", 16), ("K", 12)], table,
-                       "BEND TABLE")
-        bends.origin_box = bends.extents()
-        blocks = {(0, 0): main, (1, 1): bends}
-        if dims.rows or dims.groups:
-            holes = _hole_table(dims)
-            holes.origin_box = holes.extents()
-            blocks[1, 0] = holes
-        corner = [size[0] - MARGIN - TITLE_W, MARGIN, size[0] - MARGIN, MARGIN + TITLE_H + notes_h]
-        if corner[3] > size[1] - MARGIN:  # the notes would run off this paper
-            return None
-        offsets = _place(blocks, size, [corner])
-        return None if offsets is None else (blocks, offsets, corner)
+        views = {"main": main}
+        area = _area(paper, options)
+        area[1] += 6  # the line about the thickness stands under the views
+        found = _arrange(views, model, scale, area, {"main": (0.48, 0.5)})
+        return (views, *found) if found else None
 
-    paper, scale, (blocks, offsets, corner) = _choose(build, _papers(options), float(max(model.size[:2])))
+    paper, scale, (views, offsets, at) = _choose(build, _papers(options), float(max(model.size[:2])))
     canvas = Canvas()
-    for key, block in blocks.items():
-        canvas.put(block, *offsets[key])
+    canvas.put(views["main"], *offsets["main"])
+    canvas.views = at
     for n, angle, way, radius, k, _ in rows:
         canvas.dims.append({"kind": "bend", "value": angle, "radius": radius, "k": k, "way": way, "view": "table"})
     canvas.dims += [{"kind": "thickness", "value": round(t, 3), "count": 1, "view": "flat"}]
     canvas.dims += [{**r, "view": "note"} for r in dims.records]
-    _write_notes(canvas, corner[0], wrapped, notes_h)
-    canvas.text((MARGIN + 3, MARGIN + 3), f"THICKNESS {fmt(t)}. UP AND DOWN ARE SEEN ON THIS VIEW.", SMALL)
+    area = _area(paper, options)
+    canvas.text((area[0] + 1, area[1] + 1), f"THICKNESS {fmt(t)}. UP AND DOWN ARE SEEN ON THIS VIEW.", SMALL)
     fields = {**_fields(part, options), "SCALE": _scale_text(scale)}
-    return paper, canvas, fields
+    tables = [("BEND TABLE", [], [("BEND", 18), ("ANGLE", 24), ("DIRECTION", 40), ("RADIUS", 28), ("K", 20)], table, 1)]
+    if dims.rows or dims.groups:
+        holes, records = _hole_table(dims)
+        tables.append(holes)
+        canvas.dims += records
+    return _pages(paper, options, canvas, fields, tables, wrapped, notes_h, iso)
 
 
 def sheets(parts, options=None):
@@ -3129,7 +3155,7 @@ def sheets(parts, options=None):
             hit.clear()  # only what this plainer sheet says counts
             met.clear()
             overall = True
-            made.append(_lay(part, model, "block", options, _bare(model), {}))
+            made += _lay(part, model, "block", options, _bare(model), {})
         missing = [f"{clean(part.get('label'))}: {name[:-1]} {clean(e.get('text') if isinstance(e, dict) else e, 40)} "
                    f"for diameter {clean(e.get('diameter') if isinstance(e, dict) else None, 12)} is not on the drawing"
                    for name in ("fits", "threads") for i, e in enumerate(given.get(name) or []) if (name, i) not in hit]
@@ -3138,10 +3164,10 @@ def sheets(parts, options=None):
         left_open = "overall" if overall else "sizes" if ("sizes", 0) in hit else None
         noted[start] = {"met": list(met), "open": left_open}
     out = []
-    for n, (paper, canvas, fields) in enumerate(made, 1):
-        fields["SHEET"] = f"{n} of {len(made)}"
-        _title_block(canvas, paper[1] - MARGIN - TITLE_W, MARGIN, fields, options.get("projection") == "first")
-        out.append({**_sheet(canvas, paper, fields, options), "left": lost[n - 1], **noted.get(n - 1, {})})
+    for n, (paper, canvas, fields, column) in enumerate(made, 1):
+        page = paper, canvas, {**fields, "SHEET": f"{n} of {len(made)}"}, column
+        out.append({**_sheet(page, options), "views": getattr(canvas, "views", {}), "left": lost[n - 1],
+                    **noted.get(n - 1, {})})
     return out
 
 
@@ -3282,6 +3308,12 @@ def _seen(shapes, view, size):
     return out
 
 
+def _ring_room(extent, scale):
+    """How many balloons go round a picture of these extents at this scale."""
+    a, c = (max(extent[i + 2] - extent[i], 1e-6) * scale / 2 + 12 for i in (0, 1))
+    return max(1, int(math.pi * (3 * (a + c) - math.sqrt((3 * a + c) * (a + 3 * c))) / 11.6))
+
+
 def _balloons(canvas, anchors, box, scale):
     """Numbered balloons close around the outline of the view, each near its part, no leader crossing another."""
     count = len(anchors)
@@ -3333,21 +3365,14 @@ def _balloons(canvas, anchors, box, scale):
         canvas.dims.append({"kind": "balloon", "value": item})
 
 
-def _parts_columns(rows):
-    """The material gets the room that the numbers and names leave."""
-    number, name, material = (max(width_of(str(row[i]), SMALL) for row in (*rows, ("", "NUMBER", "NAME", "", "MATERIAL"))) + 3
-                              for i in (1, 2, 4))
-    number = max(20, min(number, 34))
-    rest = TITLE_W - 24 - number
-    material = max(46, min(material, rest - name))
-    return [("ITEM", 12), ("NUMBER", number), ("NAME", rest - material), ("QTY", 12), ("MATERIAL", material)]
+PARTS = [("ITEM", 11), ("NUMBER", 17), ("NAME", 44), ("QTY", 9), ("MATERIAL", 49)]
 
 
 def assembly(parts, options=None):
     """The assembly sheets: a picture with balloons, the parts list, front and side views with overall sizes.
 
     Each part is a dict as for sheets(), with "places": a list of 16 number matrices as in model.json, or None.
-    Returns a list: the parts list goes on to further sheets after 40 rows.
+    Returns a list: the parts list goes on to further sheets where it fills the column.
     """
     options = options or {}
     shapes = _placed(parts)
@@ -3370,32 +3395,41 @@ def assembly(parts, options=None):
     anchors = {item: point for item, (point, _) in seen.items()}
 
     first = options.get("projection") == "first"
-    paper = _papers(options)[2 if len(rows) > 12 else 1]
-    width, height = paper[1], paper[2]
-    columns = _parts_columns(rows)
+    def picture_room(paper):
+        """(the area of the views, the part of it for the picture, the scale there, how many balloons go round it)"""
+        area = _area(paper, options)
+        upper = [area[0], area[1] + BAND + 16, area[2], area[3]]  # the picture, over the views and the lines about it
+        larger = min((upper[2] - upper[0] - 40) / max(extent[2] - extent[0], 1e-6),
+                     (upper[3] - upper[1] - 36) / max(extent[3] - extent[1], 1e-6))
+        return area, upper, larger, _ring_room(extent, larger)
+
+    # the template enlarged only where the balloons of all parts cannot stand round the picture on the smaller one
+    paper = next((p for p in _papers(options) if picture_room(p)[3] >= len(anchors)), _papers(options)[-1])
+    area, upper, larger, _ = picture_room(paper)
+    top = _zone(paper, options)[2] - MARGIN
     chunks, tall = [[]], 0
     for row in rows:
-        step = _row_height(columns, row)
-        if chunks[-1] and (len(chunks[-1]) == 40 or tall + step > height - 2 * MARGIN - TITLE_H - 16):
+        step = _row_height(PARTS, row)
+        if chunks[-1] and tall + step > top - 3 - MARGIN - TITLE_H - 9 - TABLE_ROW:
             chunks.append([])
             tall = 0
         chunks[-1].append(row)
         tall += step
-    table = _table(columns, chunks[0], "PARTS LIST")
-    table_top = MARGIN + TITLE_H + table.extents()[3]
-    edge = width - MARGIN - TITLE_W  # the left side of the table and the title block
 
     # the sizes from the exact shapes: the drawn outline of a meshed one falls short of a curve
     boxes = {name: _extent(views[name][0]["visible"]) for name in ("front", "right")}
     low, high_ = bounds(b.Compound([b.Shape.cast(s) for _, s in shapes]).wrapped)
     exact = np.subtract(high_, low)
-    wide = sum(b_[2] - b_[0] for b_ in boxes.values())
-    high = max(b_[3] - b_[1] for b_ in boxes.values())
+
+    # front and side views in a band at the bottom, bottom edges level, each middle on its fixed point
+    width, floor = area[2] - area[0], area[1] + 16
+    spots = dict(zip(("right", "front") if first else ("front", "right"), (area[0] + 0.3 * width,
+                                                                           area[0] + 0.74 * width)))
 
     def beside(scale):
-        """The front and side views with their sizes, side by side, from (0, 0)."""
-        canvases, at = Canvas(), 0
-        for name in ("right", "front") if first else ("front", "right"):
+        """The front and side views with their sizes, or None when they leave the band."""
+        canvases, reaches = Canvas(), []
+        for name, middle in spots.items():
             box = [v * scale for v in boxes[name]]
             canvas = Canvas()
             _draw(canvas, views[name][0], scale, hidden=False)
@@ -3406,57 +3440,36 @@ def assembly(parts, options=None):
                 else:
                     _linear(canvas, (box[0], box[1]), (box[0], box[3]), box[0] - 9, value, False)
                 canvas.dims.append({"kind": "overall", "value": value, "view": name, "axis": "xy"[axis]})
+            dx, dy = middle - (box[0] + box[2]) / 2, floor - box[1]
             label = "FRONT" if name == "front" else "RIGHT SIDE"
-            canvas.text(((box[0] + box[2]) / 2, canvas.extents()[1] - 6), label, SMALL, "center")
-            reach = canvas.extents()
-            canvases.put(canvas, at - reach[0], -reach[1])
-            at += reach[2] - reach[0] + 8
-        return canvases
+            canvas.text((middle - dx, area[1] + 1 - dy), label, SMALL, "center")
+            x0, y0, x1, y1 = canvas.extents()
+            reaches.append([x0 + dx, y0 + dy, x1 + dx, y1 + dy])
+            canvases.put(canvas, dx, dy)
+        inside = all(r[0] >= area[0] and r[2] <= area[2] and r[1] >= area[1] and r[3] <= area[1] + BAND
+                     for r in reaches)
+        return canvases if inside and not overlap(*reaches, 4) else None
+
+    scale, drawn = next(((s, made) for s in SCALES if (made := beside(s)) is not None), (SCALES[-1], Canvas()))
+    drawn.views = {name: _xy((x, floor)) for name, x in spots.items()}
 
     wires = options.get("wires")
-    ew, eh = max(extent[2] - extent[0], 1e-6), max(extent[3] - extent[1], 1e-6)
-
-    def room(area):  # the scale of the picture in it, with its ring of balloons and the lines under it
-        return min((area[2] - area[0] - 40) / ew, (area[3] - area[1] - 50 - 4.5 * bool(wires)) / eh)
-
-    # front and side views at the lower left, at the largest standard scale that leaves the picture its room, and the
-    # picture left of the table or over the whole sheet above them
-    scale = next((s for s in SCALES if wide * s <= edge - MARGIN - 50 and high * s <= 0.28 * height), SCALES[-1])
-    block = beside(scale)
-    reach = block.extents()
-    at, views_top = (MARGIN + 4 - reach[0], MARGIN + 4 - reach[1]), MARGIN + 4 + reach[3] - reach[1]
-    area = max(((MARGIN + 4, views_top + 4, edge - 6, height - MARGIN - 2),
-                (MARGIN + 4, max(views_top, table_top) + 4, width - MARGIN - 4, height - MARGIN - 2)), key=room)
-    # or the views over the table, which leaves the picture the whole height: a scale smaller only for a picture that
-    # gains a fifth by it
-    for smaller, gain in ((scale, 1), (next((s for s in SCALES if s < scale), scale), 1.2)):
-        upper = beside(smaller)
-        reach = upper.extents()
-        w, h = reach[2] - reach[0], reach[3] - reach[1]
-        x = min((edge + width - MARGIN) / 2, width - MARGIN - 3 - w / 2)  # may reach left of the table's column
-        left = (MARGIN + 4, MARGIN + 4, min(edge, x - w / 2) - 6, height - MARGIN - 2)
-        if h <= height - MARGIN - 7 - table_top and room(left) > gain * room(area):
-            area, block, scale = left, upper, smaller
-            at = (x - (reach[0] + reach[2]) / 2, (table_top + height - MARGIN) / 2 - (reach[1] + reach[3]) / 2)
+    while True:  # many balloons widen their ring, so the picture gives way until all of it has room
+        chosen = sorted(sorted(anchors, key=lambda i: -seen[i][1])[:_ring_room(extent, larger)])
+        picture = Canvas()
+        _draw(picture, lines, larger, hidden=False)
+        box = [v * larger for v in extent]
+        _balloons(picture, {i: anchors[i] for i in chosen}, box, larger)
+        reach = picture.extents()
+        if reach[2] - reach[0] <= upper[2] - upper[0] and reach[3] - reach[1] <= upper[3] - upper[1]:
             break
-    drawn = Canvas()
-    drawn.put(block, *at)
-
-    larger = room(area)
-    a, c = ew * larger / 2 + 12, eh * larger / 2 + 12
-    fits = max(1, int(math.pi * (3 * (a + c) - math.sqrt((3 * a + c) * (a + 3 * c))) / 11.6))
-    chosen = sorted(sorted(anchors, key=lambda i: -seen[i][1])[:fits])
-    picture = Canvas()
-    _draw(picture, lines, larger, hidden=False)
-    box = [v * larger for v in extent]
-    _balloons(picture, {i: anchors[i] for i in chosen}, box, larger)
-    reach = picture.extents()
+        larger *= 0.92
+    middle = (upper[0] + upper[2]) / 2
+    drawn.put(picture, middle - (reach[0] + reach[2]) / 2, (upper[1] + upper[3] - reach[1] - reach[3]) / 2)
     under = ["ISOMETRIC, NOT TO SCALE", *["PARTS HIDDEN OR TOO SMALL HAVE NO BALLOON"] * (len(chosen) < len(rows)),
              *[f"{wires} WIRE{'S' * (wires != 1)} NOT SHOWN, SEE THE CUT LIST"] * bool(wires)]
     for n, line in enumerate(under):
-        picture.text(((box[0] + box[2]) / 2, reach[1] - 5 - 4.5 * n), line, SMALL, "center")
-    reach = picture.extents()
-    drawn.put(picture, (area[0] + area[2] - reach[0] - reach[2]) / 2, (area[1] + area[3] - reach[1] - reach[3]) / 2)
+        drawn.text((middle, area[1] + BAND + 10 - 4.5 * n), line, SMALL, "center")
 
     name = {"name": options.get("name") or "Assembly", "number": options.get("number"),
             "process": "assembly", "material": "See parts list", "quantity": 1, "drawing": options.get("drawing"),
@@ -3465,14 +3478,13 @@ def assembly(parts, options=None):
             else sum(p["mass"] * (p.get("quantity") or len(p.get("places") or [None])) for p in parts)}
     out = []
     for n, chunk in enumerate(chunks):
-        canvas = Canvas()
-        if n == 0:
-            canvas.put(drawn, 0, 0)
-        else:
-            table = _table(columns, chunk, "PARTS LIST, CONTINUED")
-        canvas.put(table, edge, MARGIN + TITLE_H)
+        canvas = drawn if n == 0 else Canvas()
+        title = "PARTS LIST" if n == 0 else "PARTS LIST, CONTINUED"
+        table = Canvas()
+        table.text((1, -H - 1), title)
+        table.put(_table(PARTS, chunk), 0, -7)
         canvas.dims += [{"kind": "item", "value": r[0], "count": r[3], "text": r[2]} for r in chunk]
         fields = {**_fields(name, options), "SCALE": _scale_text(scale), "SHEET": f"{n + 1} of {len(chunks)}"}
-        _title_block(canvas, edge, MARGIN, fields, first)
-        out.append(_sheet(canvas, paper, fields, options))
+        page = paper, canvas, fields, _column(paper, options, table, drop=3)
+        out.append({**_sheet(page, options), "views": getattr(canvas, "views", {})})
     return out

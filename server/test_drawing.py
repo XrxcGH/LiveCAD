@@ -278,7 +278,7 @@ class Parts(Check):
         sheet = one(plate())
         fields = sheet["fields"]
         self.assertEqual((fields["GENERAL TOLERANCE"], fields["FINISH"], fields["DRAWN BY"]), ("", "", ""))
-        self.assertNotIn("DRAWN BY", words(sheet))
+        self.assertEqual(words(sheet).count("-"), 2)  # no revision and nobody who drew it
         self.assertGreaterEqual(words(sheet).count("Not stated"), 4)
 
     def test_title_block_rows_have_room(self):
@@ -297,14 +297,8 @@ class Parts(Check):
         texts = {i["text"] for i in canvas.items if i["type"] == "text"}
         self.assertLessEqual({long, "Turned and milled", "123.45 kg", "9999"}, texts)
 
-    def test_material_takes_the_room_of_short_names(self):
-        long = "Alloy Steel 4140, Quenched and Tempered"
-        for name, whole in (("Shaft", True), ("A Name That Fills Its Column to the Very End of the Line", False)):
-            columns = d._parts_columns([(1, "GBX-401", name, 1, long)])
-            self.assertEqual(sum(w for _, w in columns), d.TITLE_W)
-            self.assertEqual(d.fit(long, columns[4][1] - 2, d.SMALL)[0] == long, whole)
-        columns = d._parts_columns([(1, "G-1", "Pin", 1, "X" * 60)])  # the headings keep their room
-        self.assertGreaterEqual(columns[2][1] - 2, d.width_of("NAME", d.SMALL))
+    def test_the_parts_list_fills_the_column(self):
+        self.assertEqual(sum(w for _, w in d.PARTS), d.COLUMN)
 
     def test_no_solid(self):
         with self.assertRaises(ValueError):
@@ -574,10 +568,11 @@ class Faults(Check):
     def test_a_hub_behind_the_teeth_is_called_out_in_the_section(self):
         for z0, z1 in ((8, 18), (-10, 0)):  # the wheel may be turned over: one of the two is behind
             sheet = one((gear() + hole(0, 0, 24, z0, z1) - hole(0, 0, 10)).solids()[0])
-            at = {i["text"]: i["at"][0] for i in sheet["items"] if i["type"] == "text"}
+            at = {i["text"]: i["at"] for i in sheet["items"] if i["type"] == "text"}
             front = next(x for text, x in at.items() if "OUTSIDE" in text)
             hub = next(x for text, x in at.items() if text.strip() == "24")
-            self.assertGreater(hub, front + 40)  # by the section, not beside the front view
+            self.assertTrue(hub[0] > front[0] + 40 or hub[1] < front[1] - 40,  # by the section, not the front view
+                            (front, hub))
 
 
     def test_a_keyway_in_a_bore_has_its_size(self):
@@ -654,7 +649,7 @@ class Faults(Check):
 
         wheel = gears.spur(2, 24, 10, shift=0.3)
         gear = extra_of(wheel, "wheel")["gear"]
-        found = said(one(wheel.solids()[0], process="gear", gear=gear))
+        found = said(one(wheel.solids()[0], process="gear", gear=gear)).replace(" | ", " ")  # a long note wraps
         for text in ("24 TEETH, MODULE 2", "PRESSURE ANGLE 20°, PROFILE SHIFT 0.3",
                      "INVOLUTE TEETH OF THE ISO 53 BASIC RACK: ADDENDUM 1, DEDENDUM 1.25 × MODULE"):
             self.assertIn(text, found)
@@ -791,7 +786,7 @@ class Assembly(Check):
         parts = [part(b.Box(10, 10, 4 + i % 5).solids()[0], name=f"Block {i}", quantity=None,
                       places=[placed(i % 9 * 25, i // 9 * 25, 0)]) for i in range(65)]
         made = d.assembly(parts)
-        self.assertEqual([len(of(s, "item")) for s in made], [40, 25])
+        self.assertEqual([len(of(s, "item")) for s in made], [26, 26, 13])
         self.assertEqual(len(of(made[0], "balloon")), 65)
         for sheet in made:
             self.assert_clean(sheet)
@@ -868,38 +863,13 @@ class Readable(Check):
         cells = d.Canvas()
         d._title_block(cells, 0, 0, sheet["fields"], False)
         names = [i["text"] for i in cells.items if i["type"] == "text" and i["height"] == d.SMALL]
-        self.assertNotIn("DRAWN BY", names)
-        self.assertNotIn("REV", names)
-        edges = [i["a"][0] for i in cells.items if i["type"] == "line" and i["a"][1] == 0 and i["a"][0] == i["b"][0]]
-        self.assertEqual(len(edges), 4)  # five cells in the last row
+        self.assertLessEqual({"DRAWN BY", "REV"}, set(names))
 
     def test_revision(self):
         sheet = one(plate(), rev="B")
-        self.assertIn("REV", words(sheet))
         self.assertIn("B", words(sheet))
-        self.assertNotIn("REV", words(one(plate())))
         made = d.assembly([part(plate(), places=None)], {"rev": "C"})
         self.assertEqual(made[0]["fields"]["REV"], "C")
-
-    def test_the_isometric_view_has_one_place_and_size(self):
-        found = []
-        for shape in (plate(), shaft(), gear()):
-            sheet = one(shape)
-            label = next(i for i in sheet["items"] if i.get("text") == "ISOMETRIC, NOT TO SCALE")
-            items = sheet["items"]
-            thin = d.Canvas()
-            # the picture is the last block: its lines come right before its label
-            start = end = items.index(label)
-            while items[start - 1]["layer"] == "visible":
-                start -= 1
-            thin.items = items[start:end]
-            box_ = thin.extents()
-            self.assertAlmostEqual(box_[3], sheet["height"] - d.MARGIN - 5, delta=0.5)
-            self.assertLessEqual(box_[2], sheet["width"] - d.MARGIN - 4.5)
-            found.append((sheet["width"], max((box_[2] - box_[0]) / (0.2 * sheet["width"]),
-                                              (box_[3] - box_[1]) / (0.2 * sheet["height"]))))
-        for _, filled in found:
-            self.assertAlmostEqual(filled, 1, delta=0.02)
 
     def test_views_keep_off_the_frame(self):
         for shape in (plate(), shaft(), gear()):
@@ -909,7 +879,7 @@ class Readable(Check):
             self.assertLess(max(y for _, y in lines), sheet["height"] - d.MARGIN - 4)
 
     def test_a_table_wraps_and_never_cuts(self):
-        table = d._table([("MATERIAL", 40)], [["Alloy Steel 4140, Quenched and Tempered"], ["X" * 60]], "LIST")
+        table = d._table([("MATERIAL", 40)], [["Alloy Steel 4140, Quenched and Tempered"], ["X" * 60]])
         texts = [i["text"] for i in table.items if i["type"] == "text"]
         self.assertFalse([t for t in texts if "..." in t])
         self.assertIn("Tempered", " ".join(texts))
@@ -933,6 +903,82 @@ class Readable(Check):
             hits = [(float(np.dot(tuple(p), toward)), n) for n, s in shapes
                     for p, *_ in b.Shape.cast(s).find_intersection_points(b.Axis(tuple(start), tuple(-toward)))]
             self.assertEqual(max(hits)[1], item)
+
+
+def sixty_holes():
+    s = box(0, 220, 0, 140, 0, 6)
+    for i in range(60):
+        s -= hole(12 + 21 * (i % 10) + i // 10, 11 + 23 * (i // 10) + i % 4, [3, 4.2, 5.5][i % 3])
+    return s.solids()[0]
+
+
+class Template(Check):
+    """Seen side by side, every sheet of a set has its frame, column, and views at the same places."""
+
+    def test_one_template(self):
+        small = (box(0, 8, 0, 6, 0, 4) - hole(4, 3, 2)).solids()[0]
+        made = d.sheets([part(small), part(box(0, 900, 0, 600, 0, 10).solids()[0]), part(shaft(), process="turn"),
+                         part(gear(), process="gear"), part(bracket(), process="bend"), part(sixty_holes()),
+                         part(tube(), process="tube"), part(plate(), material="Alloy Steel 4140, " * 4, rev="B"),
+                         part(block()), part(printed())], {"date": "2026-01-01", "drawn_by": "Someone"})
+        blocks = [part(b.Box(10, 10, 4 + i % 5).solids()[0], name=f"Block {i}", quantity=None,
+                       places=[placed(i % 10 * 25, i // 10 * 25, 0)]) for i in range(90)]
+        many = d.assembly(blocks)
+        made += d.assembly(blocks[:5]) + many
+        left = made[0]["width"] - d.MARGIN - d.COLUMN
+        anchors = {}
+
+        def enlarged(sheet):
+            """(how much, and how far right the column stands, in the template's own mm: A1 is not A3 twice over)"""
+            f = min(sheet["width"] / 420, sheet["height"] / 297)
+            return f, sheet["width"] / f - 420
+
+        def cells(sheet):  # the lines of the frame and the title block, in the template's own mm
+            f, off = enlarged(sheet)
+            return {tuple(round((v / f - off if i == 0 else v / f), 1) for p in d._points(item) for i, v in enumerate(p))
+                    for item in sheet["items"] if item["layer"] == "frame" and item["type"] != "text"
+                    and max(y for _, y in d._points(item)) <= (d.MARGIN + d.TITLE_H) * f + 0.01
+                    and min(x for x, _ in d._points(item)) >= (left + off) * f - 0.01
+                    and min(y for _, y in d._points(item)) >= d.MARGIN * f - 0.01}  # zone marks follow the paper
+
+        for n, sheet in enumerate(made):
+            with self.subTest(n=n, name=sheet["title"]):
+                f, off = enlarged(sheet)
+                if n < len(made) - len(many):  # only ninety balloons ask for a larger paper
+                    self.assertEqual((sheet["width"], sheet["height"]), (420, 297))
+                self.assert_clean(sheet) if f == 1 else None
+                for item in sheet["items"]:  # nothing crosses from the views into the column
+                    xs = [x for x, _ in d._points(item)]
+                    if item["layer"] != "frame":
+                        self.assertTrue(max(xs) <= (left + off) * f + 0.01 or min(xs) >= (left + off) * f - 0.01, item)
+                for item in sheet["items"]:
+                    text = item.get("text", "")
+                    at = [v / f for v in item.get("at", (0, 0))]
+                    at[0] -= off
+                    if text == "ISOMETRIC, NOT TO SCALE" and at[0] > left:
+                        self.assertAlmostEqual(at[0], left + (d.COLUMN - item["width_mm"] / f) / 2, places=1)
+                        self.assertAlmostEqual(at[1], 297 - d.MARGIN - d.ISO_BOX[1] - 9, places=1)
+                    if text in ("HOLE TABLE", "BEND TABLE"):
+                        self.assertEqual(at[0], left + 1)
+                        self.assertAlmostEqual(at[1], 297 - d.MARGIN - d.TABLE_DROP - d.H - 1, places=1)
+                    if text.startswith("PARTS LIST"):
+                        self.assertAlmostEqual(at[1], 297 - d.MARGIN - 3 - d.H - 1, places=1)
+                for name, spot in sheet["views"].items():
+                    of_assembly = "assembly " if sheet["fields"]["PROCESS"] == "Assembly" else ""
+                    anchors.setdefault((of_assembly + name, sheet["width"]), set()).add(tuple(spot))
+                self.assertEqual(cells(sheet) ^ cells(made[0]), set())
+        area = d._area(("A3", 420, 297), {})
+
+        def spot(x, y, low=0):
+            return tuple(d._xy((area[0] + x * (area[2] - area[0]), area[1] + low + y * (area[3] - area[1] - low))))
+
+        for (name, _), found in anchors.items():
+            if name.startswith("assembly"):  # the front and side views
+                self.assertEqual(len(found), 1, name)
+            else:  # beside, stacked, and the flat pattern
+                allowed = {spot(*p[name]) for key, p in d.POINTS.items() if key.endswith("third")}
+                self.assertLessEqual(found, allowed | {spot(0.48, 0.5, 6)}, name)
+        self.assertEqual(len(of(made[-len(many)], "balloon")) >= 80, True)
 
 
 class Files(unittest.TestCase):

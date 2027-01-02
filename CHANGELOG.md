@@ -6,7 +6,7 @@ What changed for you in each version.
 
 ### Fixed
 
-- **Drawing sheets that are easier to read.** The assembly picture is larger, and its balloons stand close to their parts and point at a face that shows. The parts list breaks a long material onto a second line and no longer cuts it. The isometric view of a part has one place and one size, and the views keep off the frame.
+- **Drawing sheets that are easier to read.** Every sheet of a set has one template, on A3 or ANSI B: the same frame, a column at the right for the isometric view, the table, the notes, and the title block, and the views on fixed points left of it. A long table goes on to a further sheet. The assembly's balloons stand close to their parts and point at a face that shows, and the parts list breaks a long material onto a second line and no longer cuts it.
 - **Callouts.** A thread as deep as its through hole reads `THRU`. The same blind hole from both ends is said once. Keyways that are turned about their shaft get width, length, depth, and angle, and every other keyway of a shaft says its depth. A gear hub as large as the root or the tips is called a hub, and the gear says the width of its teeth without the hub. A `THRU` keyway of a bore stays on one line, and the gap before a depth symbol is gone.
 - **Title block.** Values are set in one size, no cell stays empty, and a part with a revision shows it.
 
