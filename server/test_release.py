@@ -275,6 +275,7 @@ class Unit(unittest.TestCase):
             "6 Manufacturing/Flat Patterns/GBX-101_Plate_rev_A.dxf", "7 Parts and Orders/Parts List.pdf",
             "7 Parts and Orders/parts.csv", "8 Time and Tokens/Time and Tokens.pdf", "manifest.json", "shapes.json"]))
         self.assertIn("GBX-101 Plate,2,A", found["7 Parts and Orders/parts.csv"].decode("utf-8-sig"))
+        self.assertEqual(json.loads(found["4 Drawings/GBX-101_Plate_rev_A.pdf"])["items"][0]["rev"], "A")
         for name, data in found.items():
             text = data.decode("utf-8", "replace")
             for secret in [*private([app.project, app.data, Path.home()]), "zzperson"]:

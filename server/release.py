@@ -495,9 +495,7 @@ class Release:
                 jobs.append((kind, path, what, made, (str(target), kind, refs)))
                 if kind == "pdf":
                     drawing = made["files"][0]["drawing"]
-                    drawing["options"]["rev"] = item.pop("rev")
-                    if item:
-                        drawing["items"][0].update(item)
+                    (drawing["items"][0] if own else drawing["options"]).update(item)
                 return made
 
             refs = list(self.parts)
