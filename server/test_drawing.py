@@ -681,6 +681,17 @@ class Faults(Check):
         self.assertEqual(" ".join(calls(sheet)).count("10 H7"), 1, calls(sheet))
         self.assertNotIn("PRESSURE ANGLE, PROFILE", said(sheet))
 
+    def test_a_knob_with_round_lobes_keeps_its_outside_diameter(self):
+        for lobes, radius in ((10, 25), (12, 30)):
+            knob = b.Cylinder(radius, 10)
+            for i in range(lobes):
+                a = math.tau * i / lobes
+                knob += b.Pos(radius * math.cos(a), radius * math.sin(a), 0) * b.Cylinder(5, 10)
+            found = said(one(knob.clean().solids()[0], process="print"))
+            self.assertIn(f"{2 * radius + 10} OUTSIDE", found)
+            self.assertIn(f"{lobes} TEETH, TOOTH FORM: SEE CAD MODEL", found)
+            self.assertNotIn("NOT DIMENSIONED", found)
+
     def test_a_pinion_shaft_has_no_bore(self):
         shaft = gear() + hole(0, 0, 14, 0, 8) + hole(0, 0, 10, 8, 30) - box(-1.5, 1.5, 3, 6, 12, 24)
         self.assertNotIn("BORE", said(one(shaft.solids()[0])))

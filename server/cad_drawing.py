@@ -2313,9 +2313,11 @@ def _toothed(solid, inside=False):
         low, high = bounds(turned.wrapped)
         if not inside and max(high[0] - low[0], high[1] - low[1]) > 2.1 * radii.max():
             continue
-        band = [f.center().Z for f, r in rings if r[2].max() > 0.98 * radii.max()] if inside else \
-            [f.center().Z for f in ends  # by the corners: a hub as wide as the root leaves one face a tooth
-             if any(math.hypot(v.X - center[0], v.Y - center[1]) > 0.98 * radii.max() for v in f.vertices())]
+        corners = [] if inside else [
+            f.center().Z for f in ends  # a hub as wide as the root leaves one face a tooth
+            if any(math.hypot(v.X - center[0], v.Y - center[1]) > 0.98 * radii.max() for v in f.vertices())]
+        # round lobes, as of a knob, have no corner that far out
+        band = corners or [f.center().Z for f, r in rings if r[2].max() > 0.98 * radii.max()]
         width = max(band) - min(band)
         band = (min(band), max(band)) if width > 1e-3 else (low[2], high[2])
         shape = turned.moved(b.Location((-center[0], -center[1], -low[2])))
