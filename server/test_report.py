@@ -16,7 +16,8 @@ from pypdf import PdfReader
 from pypdf.generic import ContentStream
 
 SCRIPT = Path(__file__).with_name("report.py")
-MARGIN = 20 / 25.4 * 72
+MM = 72 / 25.4
+MARGIN, TOP, BOTTOM = 20 * MM, 24 * MM, 20 * MM
 HOSTILE = ["<b>bold</b> & <i>", '<a href="javascript:alert(1)">x</a>', "nul\x00byte\x01", "W" * 900,
            "C:/" + "very_long_folder_name/" * 20, "</para><img src='c:/x.png'/>", "&amp; &nbsp; <br/>"]
 
@@ -145,13 +146,13 @@ def lines(reader):
 
     for number, page in enumerate(reader.pages, 1):
         fonts = page["/Resources"]["/Font"]
-        cm, stack, text, start, font, size, spacing = [1, 0, 0, 1, 0, 0], [], None, None, None, 0, 0
+        cm, stack, text, start, font, size, spacing, track = [1, 0, 0, 1, 0, 0], [], None, None, None, 0, 0, 0
         leading = 0
         for operands, operator in ContentStream(page.get_contents(), reader).operations:
             if operator == b"q":
-                stack.append(cm)
+                stack.append((cm, track))
             elif operator == b"Q":
-                cm = stack.pop()
+                cm, track = stack.pop()
             elif operator == b"cm":
                 cm = times([float(x) for x in operands], cm)
             elif operator == b"BT":
@@ -168,11 +169,13 @@ def lines(reader):
                 font, size = fonts[operands[0]].get_object(), float(operands[1])
             elif operator == b"Tw":
                 spacing = float(operands[0])
+            elif operator == b"Tc":
+                track = float(operands[0])
             elif operator == b"Tj":
                 raw = operands[0].original_bytes if hasattr(operands[0], "original_bytes") else bytes(operands[0])
                 if "/Widths" in font:
                     first = font["/FirstChar"]
-                    wide = sum(font["/Widths"][b - first] for b in raw) * size / 1000 + spacing * raw.count(32)
+                    wide = sum(font["/Widths"][b - first] for b in raw) * size / 1000 + spacing * raw.count(32) + track * (len(raw) - 1)
                 else:
                     wide = len(raw) / 2 * size
                 at = times(text, cm)
@@ -206,9 +209,8 @@ class Report(unittest.TestCase):
             seen += 1
             self.assertGreaterEqual(x, MARGIN - 0.5, f"page {page}")
             self.assertLessEqual(end, width - MARGIN + 0.5, f"page {page} at y {y}")
-            head = tall - 16 * 72 / 25.4 < y < tall - 9 * 72 / 25.4
-            foot = 9 * 72 / 25.4 < y < 16 * 72 / 25.4
-            self.assertTrue(MARGIN <= y <= tall - MARGIN or head or foot, f"page {page} y {y}")
+            head, foot = tall - 16 * MM < y < tall - 9 * MM, 9 * MM < y < 16 * MM
+            self.assertTrue(BOTTOM <= y <= tall - TOP or head or foot, f"page {page} y {y}")
         self.assertGreater(seen, least)
 
     def check_contents(self, reader):
@@ -220,17 +222,20 @@ class Report(unittest.TestCase):
         entries = list(walk(reader.outline))
         self.assertEqual(len(entries), 11)
         contents = " ".join(reader.pages[1].extract_text().split())
+        names = set()
         for entry in entries:
             page = reader.get_destination_page_number(entry) + 1
-            self.assertIn(entry.title, reader.pages[page - 1].extract_text())
-            # a leader's dots and its page number are drawn, and so extracted, before the title
-            self.assertRegex(contents, rf"\. {page}{re.escape(entry.title)}")
-        headings = {e.title for e in entries} | set(HEADINGS)
+            name = re.sub(r"^(\d+|Part \w:|Appendix:) ", "", entry.title)
+            name = name[:1].upper() + name[1:]  # the headline, whose number or part stands in its label
+            names.add(name)
+            self.assertIn(name, reader.pages[page - 1].extract_text())
+            self.assertIn(f"{name} {page}", contents)
+        headings = names | set(HEADINGS)
         for n, page in enumerate(reader.pages, 1):
             last = page.extract_text().strip().split("\n")[-1].strip()
             self.assertNotIn(last, headings, f"a heading alone at the foot of page {n}")
         for n, page in enumerate(reader.pages[1:], 2):
-            self.assertIn(f"Page {n} of {len(reader.pages)}", page.extract_text())
+            self.assertIn(f"{n} / {len(reader.pages)}", page.extract_text())
 
     def links(self, reader):
         # one that goes over two lines has two links
@@ -241,14 +246,14 @@ class Report(unittest.TestCase):
         data = example(self.folder)
         reader, text = self.make(data)
         flat = " ".join(text.split())
-        for number in ["GBX-000", "Build 12", "95", "5.12 kg", "200 × 120 × 90 mm", "1 h 19 min", "1,352,460", "9.5:1",
+        for number in ["GBX-000", "BUILD 12", "95", "5.12 kg", "200 × 120 × 90 mm", "1 h 19 min", "1,352,460", "9.5:1",
                        "120 mm", "≤ 4.5 kg", "< 0.05 mm", "page 12", "812.5", "2,210.4", "120.4", "240.8", "8.2", "33.0",
                        "100 × 60 × 6 mm", "12 × 12 × 45 mm", "24", "420", "18 AWG", "8 s", "4.2", "0.3",
                        "2.5 mm", "2.40", "1.96", "2.5", "61.0", "141.3", "276", "0.58", "0.004", "limit 0.05", "14",
                        "149,060", "1,203,400", "4 min", "1 h 13 min", "10 min", "12,040", "45,120", "1,203,400", "88,000", "3,900", "1,348,560",
                        "81,000", "412,000", "23,000", "7.5 points", "37.5 %", "7.5 %", "1.2 points", "6 %",
                        "0.6 %", "3 s", "120.0", "5,120.2", "2026-12-31", "74.4", "56",
-                       "6000 Ball Bearing, 4 of these", "Time (UTC-8)", "2026-12-31 05:00 UTC-8", "5.2", "210.0", "at least 120",
+                       "6000 Ball Bearing, 4 of these", "TIME (UTC-8)", "2026-12-31 05:00 UTC-8", "5.2", "210.0", "at least 120",
                        "Not closed solids, so overlaps with them can be missed, as built or in motion: GBX-104 Skin."]:
             self.assertIn(number, flat)
         self.assertEqual(flat.count("Picture missing or damaged"), 2)
@@ -264,7 +269,7 @@ class Report(unittest.TestCase):
         for dash in "–—!":
             self.assertNotIn(dash, text)
         start = next(n for n, p in enumerate(reader.pages) if "Purpose" in p.extract_text())
-        binder = next(n for n, p in enumerate(reader.pages) if "Part B: Technical binder\n" in p.extract_text() and n > 1)
+        binder = next(n for n, p in enumerate(reader.pages) if "PART B" in p.extract_text() and n > 1)
         self.assertLessEqual(binder - start, 2)
         if where := os.environ.get("LIVECAD_KEEP"):  # to look at the example
             (Path(where) / "example.pdf").write_bytes((self.folder / "out.pdf").read_bytes())
@@ -287,8 +292,8 @@ class Report(unittest.TestCase):
         self.assertIn("Open item 89", text)
         self.assertIn("Step 89", text)
         for n, page in enumerate(reader.pages, 1):  # no table head with nothing under it
-            self.assertFalse(page.extract_text().strip().endswith("total (g)"), f"page {n}")
-        binder = next(n for n, p in enumerate(reader.pages) if "Part B: Technical binder\n" in p.extract_text() and n > 1)
+            self.assertFalse(page.extract_text().strip().endswith("TOTAL (g)"), f"page {n}")
+        binder = next(n for n, p in enumerate(reader.pages) if "PART B" in p.extract_text() and n > 1)
         self.assertLessEqual(binder, 4)  # cover, contents, two pages of summary
 
     def test_hostile(self):
@@ -321,14 +326,14 @@ class Report(unittest.TestCase):
                                       "checks": {"build": 1, "seconds": 2, "limits": 3, "over": 2, "open": 1, "loose": [["Pin"]]}}), "utf-8")
         subprocess.run([sys.executable, str(SCRIPT), str(source), str(target)], capture_output=True, check=True)
         flat = " ".join("\n".join(p.extract_text() for p in PdfReader(target).pages).split())
-        for said in ("Limit (g)", "8,600.0, over", "8,600.0, not known if kept", "Lift~2", "12.34 12.30, over",
+        for said in ("LIMIT (g)", "8,600.0, over", "8,600.0, not known if kept", "Lift~2", "12.34 12.30, over",
                      "Over the limit: 2 of 3. Not known if kept: 1."):
             self.assertIn(said, flat)
-        self.assertRegex(flat, "Check findings Time worked New tokens Cache reads( Not recorded){3} 3 ")  # one of fit, and two over
+        self.assertIn("CHECK FINDINGS 3 ", flat)  # one of fit, and two over
 
     def test_the_count_of_findings_is_the_one_handed_over(self):
         _, text = self.make({"checks": {"findings": 2, "over": 0, "loose": [["A"], ["B"], ["C"]]}})
-        self.assertRegex(" ".join(text.split()), "Check findings Time worked New tokens Cache reads( Not recorded){3} 2 ")
+        self.assertIn("CHECK FINDINGS 2 ", " ".join(text.split()))
 
     def test_what_was_measured_and_what_was_written_by_hand(self):
         row = {"value": "5 mm", "source": "Page 4", "check": "Gap"}
@@ -343,7 +348,7 @@ class Report(unittest.TestCase):
                      "None in requirements.md", "Written by hand, not measured", "Requirements not checked or not known: 1"):
             self.assertIn(said, flat)
         self.assertNotIn("Measured in this build: X", flat)
-        self.assertRegex(flat, "Check findings Time worked New tokens Cache reads( Not recorded){3} 1 ")
+        self.assertIn("CHECK FINDINGS 1 ", flat)
 
     def test_what_the_drawings_leave_open(self):
         gaps = [{"rule": "depth", "text": "The depth is not said.", "parts": ["GBX-102 Front Plate"]}]
@@ -400,15 +405,17 @@ class Report(unittest.TestCase):
         def table(width, columns, rows, over=None, real=report.table):
             made = real(width, columns, rows, over)
             self.assertAlmostEqual(sum(made._colWidths), width)
-            for (head, *_), [cell] in zip(columns, made._cellvalues[made.repeatRows - 1]):
-                heads.setdefault(head, []).append([word for _, words in cell.blPara.lines for word in words])
+            for (head, *_), cell in zip(columns, made._cellvalues[made.repeatRows - 1]):
+                if head:
+                    label = cell[0] if isinstance(cell, list) else cell
+                    heads.setdefault(head, []).append(" ".join(label.lines).split())
             return made
 
-        # the widest font, which is there on every computer
-        with mock.patch.object(report, "TEXT_FONTS", report.TEXT_FONTS[-1:]), mock.patch.object(report, "table", table):
+        with mock.patch.object(report, "table", table):
             self.assertEqual(report.main([str(source), str(self.folder / "heads.pdf")]), 0)
         self.assertTrue({"Number", "Frequency (Hz)", "Needed", "Joint", "Cache read"} <= heads.keys())
-        self.assertEqual({head: found for head, found in heads.items() if any(words != head.split() for words in found)}, {})
+        self.assertEqual({head: found for head, found in heads.items()
+                          if any(words != report.caps(head).split() for words in found)}, {})
 
     def flat(self, data, name="out"):
         return " ".join(self.make(data, name)[1].split())
@@ -424,8 +431,8 @@ class Report(unittest.TestCase):
         self.assertIn("27.5 × 27.5 × 12 mm", drawn)
         self.assertIn("Stage 2 Pinion 20T", drawn)
         flat = " ".join(text.split())
-        self.assertEqual(flat.count("Number Name"), 1)  # no bought part has one, so that table has no such column
-        self.assertRegex(flat, r"To buy Name Qty Mass total \(g\)")  # nor does any say its material
+        self.assertEqual(flat.count("NUMBER NAME"), 1)  # no bought part has one, so that table has no such column
+        self.assertRegex(flat, r"To buy NAME QTY MASS TOTAL \(g\)")  # nor does any say its material
         self.assertNotIn("A hyphen means", flat)
 
     def test_what_was_opened_says_once_who_and_no_path(self):
@@ -458,26 +465,79 @@ class Report(unittest.TestCase):
         import report
 
         def light(color):
-            parts = (int(color[i:i + 2], 16) / 255 for i in (1, 3, 5))
             return sum(w * (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4)
-                       for w, c in zip((0.2126, 0.7152, 0.0722), parts))
+                       for w, c in zip((0.2126, 0.7152, 0.0722), color.rgb()))
+
+        def contrast(a, b):
+            low, high = sorted((light(a), light(b)))
+            return (high + 0.05) / (low + 0.05)
 
         for ink, fill, _ in report.STATUS.values():
-            low, high = sorted((light(ink), light(fill)))
-            self.assertGreaterEqual((high + 0.05) / (low + 0.05), 4.5)
-        fills = sorted(light(fill) for _, fill, _ in report.STATUS.values())
-        self.assertGreater(min(b - a for a, b in zip(fills, fills[1:])), 0.1)
+            self.assertGreaterEqual(contrast(ink, fill), 4.5)
+        for ink in (report.GRAPHITE, report.IRIS, report.MOSS):
+            self.assertGreaterEqual(contrast(ink, report.PAPER), 4.5)
+        self.assertGreaterEqual(contrast(report.PAPER, report.EMBER), 4.5)
+        # without color: met and not checked share a ground, and differ in word and edge; the other two in their ground
+        grounds = sorted(light(report.STATUS[word][1]) for word in ("met", "not met", "not known"))
+        self.assertGreater(min(b - a for a, b in zip(grounds, grounds[1:])), 0.1)
         flat = self.flat({"requirements": [{"requirement": r, "result": r} for r in (*report.STATUS, "partly")]})
-        self.assertIn("2 Requirements Met: 1. Not met: 1.", flat)
-        for word in ("Met", "Not met", "Not known", "Not checked", "partly"):
+        self.assertIn("Met: 1. Not met: 1.", flat)
+        for word in ("MET", "NOT MET", "NOT KNOWN", "NOT CHECKED", "partly"):
             self.assertIn(word, flat)
+
+    def test_the_brand_fonts_are_embedded_and_found_from_any_folder(self):
+        source, target = self.folder / "a.json", self.folder / "a.pdf"
+        source.write_text(json.dumps(example(self.folder)), "utf-8")
+        subprocess.run([sys.executable, str(SCRIPT), str(source), str(target)], check=True, capture_output=True, cwd=self.folder)
+        used = {}
+        for page in PdfReader(target).pages:
+            for font in page["/Resources"]["/Font"].values():
+                font = font.get_object()
+                if "/FontDescriptor" in font:
+                    used[font["/BaseFont"].split("+")[-1]] = "/FontFile2" in font["/FontDescriptor"]
+        for name in ("Archivo-ExtraBold", "Inter-Regular", "Inter-SemiBold", "SplineSansMono-Regular", "SplineSansMono-Medium"):
+            self.assertTrue(used.get(name), (name, used))
+
+    def test_latin_text_needs_no_font_of_the_computer(self):
+        import report
+        report.brand_fonts()
+        latin = [chr(n) for n in (*range(32, 127), *range(161, 173), *range(174, 256))] + list("łŁőŐűŰșȘțȚčČšŠžŽęĘąĄćĆńŃśŚźŹżŻřŘůŮěĚğĞışŞ" +"\u2013\u2018\u2019\u201c\u201d\u2026\u2212\u2022")
+        for font in report.BRAND:
+            self.assertEqual([c for c in latin if report.font_for(c, font)], [], font)
+
+    def test_every_document_page_lies_on_paper_and_so_do_the_pictures(self):
+        import report
+        reader, _ = self.make(example(self.folder))
+        width, tall = (float(x) for x in reader.pages[0].mediabox[2:])
+        for n, page in enumerate(reader.pages, 1):
+            fill, first = None, None
+            for operands, operator in ContentStream(page.get_contents(), reader).operations:
+                if operator == b"rg":
+                    fill = [float(x) for x in operands]
+                elif operator == b"re" and first is None:
+                    first = (fill, float(operands[2]), float(operands[3]))
+            color, w, h = first
+            for got, wanted in zip(color, report.PAPER.rgb()):
+                self.assertAlmostEqual(got, wanted, 5, f"page {n}")
+            self.assertAlmostEqual(w, width, 3)
+            self.assertAlmostEqual(h, tall, 3)
+        from PIL import Image as Pillow
+        Pillow.new("RGB", (40, 30), "white").save(self.folder / "blank.png")
+        image = report.picture(self.folder / "blank.png", 40, 30)
+        self.assertEqual(image._img.getRGBData()[:3], bytes.fromhex("F7F4EF"))
+
+    def test_labels_are_text_to_search_and_copy(self):
+        self.make({"make": [{"name": "Plate", "quantity": 1, "material": "Steel"}]})
+        words = " ".join(p.extract_text() for p in PdfReader(self.folder / "out.pdf").pages).split()
+        for word in ("MATERIAL", "DATE", "PARTS", "PART"):
+            self.assertIn(word, words)
 
     def test_tokens_that_are_new_stand_apart_from_cache_reads(self):
         data = {"tokens": [{"model": "m", "input": 138, "output": 57881, "cache_write": 337493, "cache_read": 13356943}],
                 "time": [{"category": "Design", "seconds": 60, "tokens": 13752455}]}
         flat = self.flat(data)
-        for said in ("New tokens Cache reads", "395,512", "13,356,943", "13,752,455", "97% of all", "A cache read is text",
-                     "Fresh input"):
+        for said in ("NEW TOKENS 395,512 CACHE READS 13,356,943", "13,752,455", "97% of all", "A cache read is text",
+                     "FRESH INPUT"):
             self.assertIn(said, flat)
         self.assertNotIn("cost", flat.lower())
 
@@ -505,8 +565,8 @@ class Report(unittest.TestCase):
         source.write_text(json.dumps({"drawings": str(sheets), "method": ["How."]}), "utf-8")
         subprocess.run([sys.executable, str(SCRIPT), str(source), str(target)], check=True, capture_output=True)
         pages = [page.extract_text() for page in PdfReader(target).pages]
-        self.assertTrue(any("Appendix: how" in p and "Engineering drawings" in p and "1 sheet follows" in p
-                            and "Page" in p for p in pages[2:]))
+        self.assertTrue(any("How the numbers were made" in p and "Engineering drawings" in p and "1 sheet follows" in p
+                            and "BUILD" in p for p in pages[2:]))
 
     def paper(self, data, name):
         source, target = self.folder / f"{name}.json", self.folder / f"{name}.pdf"
@@ -516,7 +576,7 @@ class Report(unittest.TestCase):
         reader = PdfReader(target)
         self.check_margins(reader, 4)
         for n, page in enumerate(reader.pages, 1):
-            self.assertIn(f"Page {n} of {len(reader.pages)}", page.extract_text())
+            self.assertIn(f"{n} / {len(reader.pages)}", page.extract_text())
             self.assertNotIn("Contents", page.extract_text())
         return reader, " ".join(" ".join(p.extract_text() for p in reader.pages).split())
 
@@ -529,7 +589,7 @@ class Report(unittest.TestCase):
                 reader, flat = self.paper({**given, "document": kind}, f"{what}-{kind}")
                 self.assertTrue(flat.count(name), kind)
                 if what == "full":
-                    self.assertIn("Gearbox · GBX-000", flat)
+                    self.assertIn("GEARBOX GBX-000", flat)
                     self.assertIn("Build 12 · 2026-12-31", flat)
         flat = self.paper({**data, "document": "start"}, "start")[1]
         for said in ("Release A", "Ready to make", "What is in each folder", "5 CAD", "No open points were recorded."):
