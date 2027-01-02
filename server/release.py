@@ -528,12 +528,14 @@ class Release:
                 run["done"] += 1
                 self.touch()
 
+        drawn = {}  # what drawings leave open -> the parts
+
         def gaps(answer):
             for gap in answer.get("gaps", ()):
                 if gap["rule"] == "unread":
                     not_checked.append(gap["text"])
                 else:
-                    points.append((f"drawing: {', '.join(gap['parts'][:5]) or gap['rule']}", gap["text"]))
+                    drawn.setdefault(gap["text"], {}).update(dict.fromkeys(gap["parts"] or [gap["rule"]]))
 
         for path, data in inputs.items():
             if path.startswith("5 CAD/") or path == "requirements.md":
@@ -566,7 +568,10 @@ class Release:
         words = run["words"]
 
         def unique():
-            return [{"name": n, "detail": d} for n, d in dict.fromkeys((scrub(n), scrub(d)) for n, d in points)]
+            # what many sheets leave open alike is one point
+            sheets = [(f"drawing{'s' * (len(names) > 1)}: {', '.join([*names][:3])}"
+                       + f", and {len(names) - 3} more" * (len(names) > 3), text) for text, names in drawn.items()]
+            return [{"name": n, "detail": d} for n, d in dict.fromkeys((scrub(n), scrub(d)) for n, d in [*points, *sheets])]
 
         def paper(document, path, more=None):
             target = out / path
@@ -581,7 +586,9 @@ class Release:
         target.parent.mkdir()
         try:
             asked = [f"{p['name']}: {p['detail']}".rstrip(": ") for p in unique()]
-            answer = self.report(str(target), {**words, "open": [*words.get("open", []), *asked]}, by)
+            answer = self.report(str(target), {**words, "open": [*words.get("open", []), *asked]}, by,
+                                 [{"file": name, "what": what} for name, what in WHAT.items()
+                                  if name != "6 Manufacturing" or (out / name).is_dir()])
             gaps(answer)
             points.extend(("drawing: not all drawn", text) for text in answer.get("undrawn", ()))
             if "pictures" in answer.get("missing", ()):

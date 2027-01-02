@@ -165,8 +165,8 @@ class Base:
         return {"requests": [{"text": ASKED}], "summary": words, "opened": [{"what": str(Path.home() / "motor.pdf")}],
                 "notes": f"zzperson at http://127.0.0.1:5/?t={TOKEN} and {TOKEN}", **more}
 
-    def report(self, path, words, by):
-        self.printed("report.py", self.source(self.facts(words)), path)
+    def report(self, path, words, by, files=None):
+        self.printed("report.py", self.source(self.facts(words, files=files)), path)
         self.say("export", f"Saved {Path(path).name}", by, detail=path)
         return {"missing": []}
 
@@ -405,6 +405,8 @@ class Package(unittest.TestCase):
                                "5 CAD/Parts/GBX-102_Block_rev_A.step", "7 Parts and Orders/parts.csv",
                                "6 Manufacturing/Flat Patterns/GBX-101_Plate_rev_A.dxf"):
                     self.assertIn(wanted, found, first["open"])
+                open_ = [point["detail"] for point in manifest["open"]]
+                self.assertEqual(len(open_), len(set(open_)), open_)  # said once for all sheets
                 self.assertIn("REV", text(found["4 Drawings/GBX-101_Plate_rev_A.pdf"]))
                 for name, content in found.items():
                     said = text(content) if name.endswith(".pdf") else content.decode("utf-8", "replace")

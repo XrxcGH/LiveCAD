@@ -369,7 +369,7 @@ def tables(model, refs, supplies=()):
         found.setdefault(repr((row, rounded(mass))), [row, mass, 0])[2] += len(same)
     rows = []
     for row, mass, count in sorted(found.values(),
-                                   key=lambda f: [f[0][key] for key in ("process", "material", "section", "label")]):
+                                   key=lambda f: (f[0]["process"] == "bought", f[0]["label"])):
         process, ends = row["process"], row.get("ends")
         flat = "flat" in row and process in ("laser", "waterjet", "router", "bend")
         rows.append([*_named(row["label"]), count, "Buy" if process == "bought" else "Make", PROCESSES.get(process, process),

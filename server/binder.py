@@ -380,12 +380,13 @@ class Binder:
                  "the model changed while the document was made, make it again")
         return answer
 
-    def report(self, path, body, by):
-        """Write the report to `path`; the answer says how long it is."""
+    def report(self, path, body, by, files=None):
+        """Write the report to `path`; the answer says how long it is. `files`: to list in place of what was exported."""
         with self.cond:  # the page draws the pictures, and the report lists the film
             self.cond.wait_for(lambda: self.closing or not self.filming, FILM_WAIT)
             film = "still running" if self.filming else self.film and self.film["error"]  # it may have failed before this
         facts = self.gathered(body)
+        facts["files"] = files or facts["files"]
         with tempfile.TemporaryDirectory(dir=self.data, ignore_cleanup_errors=True) as folder:
             facts["pictures"] = self.pictured(folder, facts["title"])
             with self.cond:

@@ -640,7 +640,8 @@ def _tube(solid):
                  if abs(_surface(f).Cylinder().Axis().Direction().X()) > 1 - 1e-6}
         round_ = abs(size.Y - size.Z) < 1e-3 and not walls and round(size.Y / 2, 3) in radii
         inner = [r for r in radii if r < size.Y / 2 - 1e-3]
-        if not (round_ and inner):
+        if not (round_ and inner) or any(_outward(f) and _surface(f).Cylinder().Radius() < size.Y / 2 - 1e-3
+                                         for f in local.faces().filter_by(b.GeomType.CYLINDER)):  # a turned part with steps
             return None
         walls, section = [size.Y / 2 - max(inner)], [round(size.Y, 1)]
     else:
@@ -661,6 +662,24 @@ def _tube(solid):
             "length": round(size.X, 1), "ends": ends}
 
 
+def _outward(face):
+    """Does a cylinder face away from its axis, as that of a shaft and not of a hole?"""
+    axis, point = _surface(face).Cylinder().Axis(), face.position_at(0.5, 0.5)
+    away = point - b.Vector(axis.Location())
+    way = b.Vector(axis.Direction())
+    return (away - way * away.dot(way)).dot(face.normal_at(0.5, 0.5)) > 0
+
+
+def _around(shape):
+    """The sizes of the box around a part as it is modeled, or turned where that box is clearly smaller."""
+    def sizes(placed):
+        return tuple(placed.bounding_box().size)
+
+    plane = shape.oriented_bounding_box().plane  # its own sizes are rough: made from the mesh, with some air
+    own, turned = sizes(shape), sizes(_move(shape, _frame(plane.origin, plane.x_dir, plane.z_dir)))
+    return sorted((round(v, 1) for v in (turned if math.prod(turned) < 0.9 * math.prod(own) else own)), reverse=True)
+
+
 def _size(process, shape, k=0.44):
     """What a cut list says about one part."""
     if not any(word in process.lower() for word in ("print", "cots", "buy", "bought", "purchase")):
@@ -679,7 +698,7 @@ def _size(process, shape, k=0.44):
                 return {**row, "bends": len(bends)} if bends else row
             except ValueError:
                 pass
-    return {"section": [], "size": sorted((round(v, 1) for v in shape.oriented_bounding_box().size), reverse=True)}
+    return {"section": [], "size": _around(shape)}
 
 
 def cut_list(parts):

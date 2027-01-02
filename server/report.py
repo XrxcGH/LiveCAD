@@ -334,7 +334,7 @@ class Facts(Flowable):
             for label, value in group:
                 look = UNSAID if value == NONE else FIGURE
                 if look is FIGURE:  # smaller until it fits on two lines
-                    for points in (16, 13, 11):
+                    for points in (16, 13, 11, 9.5):
                         look = style("figure", points, points + 4, font=HEAD_FONT, track=-0.02)
                         if wide_of(value, HEAD_FONT, points, -0.02) <= each - PAD:
                             break
@@ -1328,7 +1328,7 @@ def start_here(data, width, tall):
         middle = [heading("What is in each folder", SUB),
                   table(width, [("Folder", 55, False), ("What is in it", 115, False)], folders) if folders
                   else P("No folders were recorded.")]
-        rows = [[short(o.get("name"), 60), short(o.get("detail"))] for o in open_points[:most]]
+        rows = [[short(str(o.get("name") or "")[:1].upper() + str(o.get("name") or "")[1:], 60), short(o.get("detail"))] for o in open_points[:most]]
         if len(open_points) > len(rows):
             rows.append([f"{len(open_points) - len(rows):,} more", "All of them are in the project report."])
         rest = [*middle, heading("Open points", SUB),
