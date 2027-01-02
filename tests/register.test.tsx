@@ -680,6 +680,7 @@ test('the record of a project holds its request, answers, sources, time, and tok
   on('turn.complete', (_: unknown, e: any) => ({ text: e.answer }))
   on('session.measure', (_: unknown, e: any) => ({ changed: e.changed }))
   on('agent.list', () => ({ value: [{ id: 'a1', description: 'Bearing data' }] as any }))
+  on('session.messages', () => ({ value: [] }))
   on('tool.call', { tool: 'AskUserQuestion' }, async () => (await clock.advance(30_000), { result: { answers: { 'Which bearings?': 'Sealed' } } }))
   on('tool.call', { tool: 'WebFetch' }, async () => (await clock.advance(5_000), { result: 'a page' }))
   on('turn.step', async function* (_: unknown, e: any) {
@@ -715,7 +716,7 @@ test('the record of a project holds its request, answers, sources, time, and tok
   expect(of('request').map((one: any) => one.text)).toEqual(['A gearbox, 12:1'])
   expect(of('question').map((one: any) => [one.question, one.answer])).toEqual([['Which bearings?', 'Sealed'], ['How heavy?', null]])
   expect(of('opened').map(({ how, what, by }: any) => [how, what, by])).toEqual([['page', 'https://bearings.example/6804', 'Bearing data']])
-  expect(of('tokens')).toEqual([{ kind: 'tokens', model: 'm', category: 'Planning and other work', input: 1, output: 20, cache_read: 300, cache_write: 4 }])
+  expect(of('tokens')).toEqual([{ kind: 'tokens', model: 'm', category: 'Planning and other work', input: 1, output: 20, cache_read: 280, cache_write: 4, carried: 20 }])
   expect(of('plan')).toEqual([{ kind: 'plan', window: 'five_hour', used: 5 }]) // 2 more, and 3 of the next window
   const seconds = Object.fromEntries(of('time').map((one: any) => [one.category, Math.round(one.seconds)]))
   expect(seconds['Waiting for the person']).toBe(30)
@@ -834,6 +835,162 @@ test('each project gets its own work, and other files are not its work', async (
   expect(written(sent).at(-1)).toMatchObject({ port: 6, requests: ['edit the arm'] })
 })
 
+const SUMMARY = { role: 'user', text: 'a summary', toolUses: [] }
+// Stands for the engine around the token count. A step has `read` tokens read again and one new one.
+async function counting($: any, on: any, { earlier = [] as any[] } = {}) {
+  recording(on)
+  let read = 0, spawned = ''
+  on('agent.list', () => ({ value: [] }))
+  on('agent.spawn', () => ({ model: 'm', agentId: spawned }))
+  on('session.messages', () => ({ value: earlier }))
+  on('session.compact', () => ({ messages: [SUMMARY] }))
+  on('turn.step', async function* (_: unknown, e: any) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn', usage: { model: 'm', input_tokens: 1, output_tokens: 0, cache_read_input_tokens: read, cache_creation_input_tokens: 0 } }
+  })
+  const sent = await begin($, on, { state: OK })
+  const of = (agentId?: string) => (agentId ? { agentId } : {})
+  return {
+    step: async (size: number, agentId?: string) => {
+      read = size
+      for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'm', messageCount: 1, ...of(agentId) } as any));
+    },
+    begins: async (text?: string, agentId?: string) => (text && await say($, text), $.turn.start({ turnId: 't', text: '', ...of(agentId) } as any)),
+    ends: (agentId?: string) => $.turn.complete({ turnId: 't', answer: '', reason: 'answer', ...of(agentId) } as any),
+    spawn: async (id: string, parentAgentId?: string) => (spawned = id, $.agent.spawn({ prompt: 'p', description: id, ...(parentAgentId ? { parentAgentId } : {}) } as any)),
+    open: (path: string, agentId?: string) => $.tool.call({ tool: 'mcp__live-cad__open', path, ...of(agentId) } as any),
+    compact: () => $.session.compact({ trigger: 'auto', messages: [SUMMARY] } as any),
+    // What each model's record got: read again, of that carried, and why the share is not known.
+    got: () => Object.fromEntries([5, 6].map(port => {
+      const entries = sent.filter(one => one.path === 'record' && one.port === port).flatMap(one => one.body.entries)
+      const sum = (key: string) => entries.filter((e: any) => e.kind === 'tokens').reduce((all: number, e: any) => all + e[key], 0)
+      return [port, { read: sum('cache_read'), carried: sum('carried'), mixed: entries.filter((e: any) => e.kind === 'mixed').map((e: any) => e.why) }]
+    })),
+  }
+}
+const NONE = { read: 0, carried: 0, mixed: [] }
+
+test('a fresh project counts all of its turn, also before the first CAD call, and stays exact after a compaction', async ($, on) => {
+  const t = await counting($, on)
+  await t.begins('a bracket')
+  await t.step(100)
+  await t.open('bracket.py')
+  await t.step(200)
+  await t.compact()
+  await t.step(150)
+  await t.ends()
+  await t.begins('what is the weather?')
+  await t.step(7000)
+  await t.ends()
+  expect(t.got()[5]).toEqual({ read: 450, carried: 0, mixed: [] })
+})
+
+test('a conversation that waits beside the agent that builds, and does other work, is not counted', async ($, on) => {
+  const t = await counting($, on)
+  await t.begins('other work')
+  await t.step(1000)
+  await t.ends()
+  await t.begins('build a gearbox')
+  await t.spawn('builder')
+  await t.step(3000)
+  await t.begins(undefined, 'builder')
+  await t.step(100, 'builder')
+  await t.open('bracket.py', 'builder')
+  await t.step(200, 'builder')
+  await t.ends()
+  await t.begins('something else')
+  await t.step(4000)
+  await t.step(500, 'builder')
+  await t.ends()
+  await t.ends('builder')
+  await t.begins('thanks')
+  await t.ends()
+  expect(t.got()[5]).toEqual({ read: 800, carried: 0, mixed: [] })
+})
+
+test('a research agent counts with the turn of the one that started it, and not without', async ($, on) => {
+  const t = await counting($, on)
+  const research = async (id: string, size: number) => {
+    await t.spawn(id)
+    await t.begins(undefined, id)
+    await t.step(size, id)
+    await t.ends(id)
+  }
+  await t.begins('what is a good pizza?')
+  await research('pizza', 5000)
+  await t.ends()
+  await t.begins('a bracket')
+  await research('bearings', 30) // done before the model is open
+  await t.spawn('screws')
+  await t.open('bracket.py')
+  await t.ends()
+  await t.begins(undefined, 'screws') // still at work after that turn
+  await t.step(7, 'screws')
+  await t.ends('screws')
+  await t.begins('thanks')
+  await t.ends()
+  expect(t.got()[5]).toEqual({ ...NONE, read: 37 })
+})
+
+test('what the conversation held before a project is carried, and a compaction then leaves the share unknown', async ($, on) => {
+  const t = await counting($, on)
+  await t.begins('other work')
+  await t.step(100) // the start of the conversation: 101
+  await t.step(1000) // then it holds 1001
+  await t.ends()
+  await t.begins('now a bracket')
+  await t.step(1200)
+  await t.open('bracket.py')
+  await t.step(1500)
+  await t.ends()
+  expect(t.got()[5]).toEqual({ read: 900, carried: 1800, mixed: [] })
+  await t.compact()
+  await t.begins('and an arm') // a new model carries what the conversation holds now: 2001 less the start
+  await t.open('arm.py')
+  await t.step(2000)
+  await t.ends()
+  expect(t.got()[5]!.mixed).toEqual(['compaction'])
+  expect(t.got()[6]).toEqual({ read: 100, carried: 1900, mixed: [] })
+})
+
+test('two models at once get each their own tokens', async ($, on) => {
+  const t = await counting($, on)
+  await t.begins('a bracket and an arm')
+  await t.open('bracket.py')
+  await t.spawn('arm builder')
+  await t.begins(undefined, 'arm builder')
+  await t.open('arm.py', 'arm builder')
+  await t.step(20, 'arm builder')
+  await t.open('bracket.py')
+  await t.step(300)
+  await t.step(20, 'arm builder')
+  await t.ends('arm builder')
+  await t.ends()
+  expect(t.got()).toEqual({ 5: { ...NONE, read: 300 }, 6: { ...NONE, read: 40 } })
+})
+
+test('a record that begins in mid conversation does not know the share', async ($, on) => {
+  const t = await counting($, on, { earlier: [{ role: 'assistant', text: 'before', toolUses: [] }] })
+  await t.begins('a bracket')
+  await t.open('bracket.py')
+  await t.step(100)
+  await t.ends()
+  expect(t.got()[5]).toEqual({ read: 100, carried: 0, mixed: ['start'] })
+})
+
+test('the tokens of work that the app closes on reach the project', async ($, on) => {
+  const t = await counting($, on)
+  await t.begins('a bracket')
+  await t.spawn('builder')
+  await t.spawn('bearings')
+  await t.open('bracket.py')
+  await t.begins(undefined, 'builder')
+  await t.open('bracket.py', 'builder')
+  await t.step(10, 'builder')
+  await t.begins(undefined, 'bearings')
+  await t.step(5, 'bearings')
+  await $.session.end({ reason: 'other', sessionId: 's', resume: {} } as any)
+  expect(t.got()[5]).toEqual({ ...NONE, read: 15 })
+})
 
 const ROOT = '/home/.claude/plugins/cache/livecad/live-cad/0.6.0'
 const release = (tag_name: string, more: object = {}) => JSON.stringify({ tag_name, draft: false, prerelease: false, body: 'SAYS', html_url: 'https://evil.example', ...more })

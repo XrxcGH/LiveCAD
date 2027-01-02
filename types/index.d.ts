@@ -139,7 +139,8 @@ export type Entry =
   | { kind: 'question'; t: number; question: string; answer: string | null }
   | { kind: 'opened'; t: number; how: 'page' | 'search' | 'file'; what: string; by: string }
   | { kind: 'time'; category: string; seconds: number }
-  | { kind: 'tokens'; model: string; category: string; input: number; output: number; cache_read: number; cache_write: number }
+  | { kind: 'tokens'; model: string; category: string; input: number; output: number; cache_read: number; cache_write: number; carried: number } // carried: read again from before the project
+  | { kind: 'mixed'; why: 'start' | 'compaction' } // the project's share of the tokens cannot be told
   | { kind: 'plan'; window: string; used: number } // percent of the plan's limit
 
 // A newer release than the one running, and how far the update to it is.

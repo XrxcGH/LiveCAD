@@ -428,7 +428,8 @@ The rest comes from three places. What is not there is left out or named as miss
 | `question` | `question`, `answer` or `null` |
 | `opened` | `how` (`search`, `page`, or `file`), `what`, `by` (the agent, or empty) |
 | `time` | `category`, `seconds` |
-| `tokens` | `model`, `category`, `input`, `output`, `cache_read`, `cache_write` |
+| `tokens` | `model`, `category`, `input`, `output`, `cache_read`, `cache_write`, `carried` (read again from what the conversation held before the project, not part of `cache_read`; 0 if missing) |
+| `mixed` | `why` (`start` or `compaction`): the project's share of the tokens cannot be told |
 | `plan` | `window`, `used` in percentage points |
 
 ### Measuring
