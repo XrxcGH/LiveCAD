@@ -275,11 +275,11 @@ class Unit(unittest.TestCase):
                 self.assertEqual(scrub(text), clean, text)
 
     def test_an_account_named_like_a_word_changes_no_note(self):
-        for account in ("max", "art", "mark", "will"):
+        for account in ("max", "art", "mark", "will", "cam", "knob"):
             with mock.patch.object(release.getpass, "getuser", return_value=account):
                 scrub = release.scrubber([self.root], TOKEN)
             name = account.upper()
-            for text in (f"RADIUS 0.5 {name}", f"{name} torque 5 N·m", f"min/{account}", f"size = {account}(a, b)", f"5 mm @ {account}. load"):
+            for text in (f"RADIUS 0.5 {name}", f"{name} torque 5 N·m", f"min/{account}", f"size = {account}(a, b)", f"5 mm @ {account}. load", f"{account}~5 N·m"):
                 self.assertEqual(scrub(text), text)
             self.assertEqual(scrub(f"{account}@example.com"), "user@example.com")
         self.assertFalse(release.is_word("zzperson"))

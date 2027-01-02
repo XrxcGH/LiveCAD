@@ -26,8 +26,12 @@ RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"{d}{n}" for d in ("COM", "LPT") for 
 # what report.py reads as a file, and the names that the person gave to be printed
 UNSCRUBBED = ("cover", "drawings", "pictures", "prepared_by", "prepared_for", "drawn_by")
 # names of people that are also words of a drawing or a shop, beside those that the plugin's own texts use
-WORDS = {"april", "art", "august", "bill", "chase", "chip", "chuck", "clay", "drew", "grant", "jack", "june", "lane", "mason",
-         "miller", "pierce", "ray", "reed", "rich", "rose", "rusty", "stone", "trace"}
+WORDS = {"april", "art", "august", "axle", "bevel", "bill", "blunt", "bronze", "brown", "burr", "bush", "cam", "chase",
+         "chip", "chuck", "clamp", "clay", "coat", "cord", "dash", "deg", "dia", "die", "door", "drew", "dutch", "gate",
+         "gold", "grant", "grey", "handle", "iron", "jack", "jig", "june", "knob", "lane", "latch", "lathe", "lever",
+         "lid", "mason", "miles", "miller", "opt", "paint", "peg", "pierce", "qty", "ray", "reed", "rich", "rivet",
+         "rose", "rusty", "sand", "sander", "servo", "shim", "silver", "std", "stepper", "stone", "taper", "temper",
+         "tin", "trace", "typ", "wheel", "worm", "zinc"}
 WHAT = {"1 Report": "The project report, with the drawings at its end",
         "2 Requirements": "What was required, and how it came out",
         "3 Research": "Documents used, decisions, and what was looked up",
@@ -243,7 +247,7 @@ def scrubber(folders, token=""):
         ends = r"(?![A-Za-z0-9])"
         steps += [
             (re.compile(rf"((?:(?<![A-Za-z0-9])|(?<=%5C)|(?<=%2F))(?:users|home)(?:[\\/]|%5C|%2F)+)(?:{names}){ends}", re.I), lambda m: m[1] + "user"),
-            (re.compile(rf"(?<![A-Za-z0-9]){short}", re.I), lambda m: "user"),
+            (re.compile(rf"(?<=[\\/]){short}|(?<![A-Za-z0-9]){short}(?=[\\/])", re.I), lambda m: "user"),
             (re.compile(rf"(?<![\w.+-])(?:{names})(?=@[\w-]+\.)", re.I), lambda m: "user"),
             # a name that is a word, such as max, goes only where it is the name: a note has to stay as it is
             (re.compile(rf"(\b(?:(?:made|created|written|drawn|designed|modell?ed|checked|approved|saved|exported|prepared) by"
