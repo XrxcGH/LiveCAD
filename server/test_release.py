@@ -176,7 +176,10 @@ class Base:
     def say(self, kind, text, by="server", refs=(), ok=True, build=None, detail=""):
         self.said.append(text)
 
-    def lists(self, build, refs, supplies, materials):
+    def density(self, ref, part):
+        return 2.7
+
+    def lists(self, build, refs, supplies, materials, densities):
         return {"parts": [["Part", "Quantity"], ["GBX-101 Plate", 2]], "orders": [["Vendor"]], "wires": [["From"]]}
 
 
@@ -327,7 +330,7 @@ class Unit(unittest.TestCase):
     def test_the_lists_are_asked_of_a_worker(self):
         app = Fake(self.root)
         cad = types.ModuleType("cad_query")
-        cad.titled = lambda job: job["materials"]
+        cad.titled = lambda job: {r: (job["materials"][r], d) for r, d in job["densities"].items()}
         cad.tables = lambda model, refs, supplies: {"parts": [[model, refs, supplies]]}
 
         def query(job, timeout):  # what the "run" job of cad_query.py does with the code
@@ -336,7 +339,7 @@ class Unit(unittest.TestCase):
             return {"ran": None}
 
         app.query = query
-        self.assertEqual(release.Release.lists(app, 1, ["a"], [], {"a": "Steel"}), {"parts": [[{"a": "Steel"}, ["a"], []]]})
+        self.assertEqual(release.Release.lists(app, 1, ["a"], [], {"a": "Steel"}, {"a": 7.8}), {"parts": [[{"a": ["Steel", 7.8]}, ["a"], []]]})
 
     def test_the_zip_is_compared_with_its_manifest(self):
         def zipped(listed, **files):

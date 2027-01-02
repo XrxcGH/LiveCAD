@@ -573,8 +573,8 @@ class Report(unittest.TestCase):
         from binder import Binder
         app = Binder()
         app.data = self.folder
-        self.assertNotIn("tokens_mixed", app.recorded())
-        app.record([{"kind": "time", "t": 1, "category": "Design", "seconds": 1, "tokens_mixed": True}])
+        self.assertIs(app.recorded()["tokens_mixed"], False)
+        app.record([{"kind": "mixed", "t": 1, "why": "start"}])
         self.assertIs(app.recorded()["tokens_mixed"], True)
 
     def test_bad_input(self):

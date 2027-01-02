@@ -432,7 +432,7 @@ The rest comes from three places. What is not there is left out or named as miss
 | `mixed` | `why` (`start` or `compaction`): the project's share of the tokens cannot be told |
 | `plan` | `window`, `used` in percentage points |
 
-A line with `"tokens_mixed": true` says that its conversation also held other work: the report then prints no token counts.
+With a `mixed` line, the report prints no token counts.
 
 ### Measuring
 

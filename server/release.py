@@ -426,11 +426,12 @@ class Release:
         skipped += [f"requirement: {r['requirement']}" for r in judged if r["result"] == "not checked"]
         return out, skipped + [f"overlaps with {name}, not a closed solid" for name in c["unclosed"]]
 
-    def lists(self, build, refs, supplies, materials):
+    def lists(self, build, refs, supplies, materials, densities):
         """`tables` of cad_query.py, in a worker."""
         with tempfile.TemporaryDirectory(dir=self.data, ignore_cleanup_errors=True) as folder:
             out = Path(folder, "tables.json")
-            asked = json.dumps([{"data": str(self.data), "build": build, "materials": materials}, refs, supplies])
+            asked = json.dumps([{"data": str(self.data), "build": build, "materials": materials,
+                                 "densities": densities}, refs, supplies])
             code = ("import json\nfrom cad_query import tables, titled\n"
                     f"asked, refs, supplies = json.loads({asked!r})\n"
                     f"found = json.dumps(tables(titled(asked), refs, supplies))\n"
@@ -520,6 +521,7 @@ class Release:
                 for item in made["files"][0]["drawing"]["items"]:
                     item.update(made=False, **({"rev": revisions[item["label"]]} if item["label"] in revisions else {}))
             titles = self.titles(refs)
+            densities = {r: self.density(r, self.parts[r]) for r in refs}
             run.update(total=len(jobs) + 7, parts=len(parts))
             self.touch()
 
@@ -557,7 +559,7 @@ class Release:
                 what = {"dxf": "flat", "3mf": "print", "pdf": "drawing"}[kind]
                 points.append((f"{what}: {part['name'] if part else 'assembly'}", str(e)))
             step()
-        tables = self.lists(build, refs, supplies, titles)
+        tables = self.lists(build, refs, supplies, titles, densities)
         for name, table in scrub(tables).items():
             if name == "parts" or len(table) > 1:
                 write_csv(out / "7 Parts and Orders" / f"{name}.csv", revised(table, revisions) if name == "parts" else table)

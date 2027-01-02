@@ -159,9 +159,7 @@ class Binder:
         waiting = seconds.pop(WAITING, 0)
         names = sorted({*seconds, *spent}, key=lambda n: -seconds[n])
         moment = lambda e: {**e, "time": e.get("t", 0) / 1000}
-        mixed = any(e.get("tokens_mixed") is True for entries in found.values() for e in entries)
-        return {**({"tokens_mixed": True} if mixed else {}),
-                "requests": [moment(e) for e in found["request"]], "questions": [moment(e) for e in found["question"]],
+        return {"requests": [moment(e) for e in found["request"]], "questions": [moment(e) for e in found["question"]],
                 "opened": [moment(e) for e in found["opened"]], "waiting": waiting,
                 "time": [{"category": n, "seconds": seconds[n], "tokens": spent[n]} for n in names],
                 "tokens": [{"model": m, **{k: c[k] for k in (*COUNTS, "carried")}} for m, c in models.items()],
