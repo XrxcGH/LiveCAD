@@ -44,6 +44,7 @@ export type CadState = {
   notes: Note[]
   activity: Activity[]
   film: { path: string; done: number; error: string | null } | null
+  release?: { running: boolean; release: string | null; done: number; total: number; error: string | null; path: string | null } | null
 }
 
 // The last run by real physics. Degrees or mm, N or N·m, and seconds from its start.

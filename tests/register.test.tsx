@@ -47,7 +47,7 @@ const PANE = {
 const tools: Record<string, any> = {} // what the plugin registered, by name
 
 // Stands for the engine and the server. Answers the requests the plugin sent.
-async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', exported = EXPORTED as any, clock = {} as any, ran = () => {}, report = {} as any, saved = { at: 1 }, quiet = undefined as string | undefined, stopped = new Promise<void>(() => {}) } = {}) {
+async function begin($: any, on: any, { isRunning = true, cwd = '/work', state = STATE as any, run = RUN as any, measure = MEASURE as any, refused = '', started = [] as any[], missing = '', exported = EXPORTED as any, clock = {} as any, ran = () => {}, report = {} as any, release = {} as any, saved = { at: 1 }, quiet = undefined as string | undefined, stopped = new Promise<void>(() => {}) } = {}) {
   const sent: { path: string; port: number; token: string; body: any }[] = []
   Object.assign(clock, { advance: mock.clock(on).advance })
   on('command.register', () => ({ value: { command: 'cad' } }))
@@ -78,7 +78,7 @@ async function begin($: any, on: any, { isRunning = true, cwd = '/work', state =
     const port = Number(host.split(':').at(-1))
     sent.push({ path, port, token: e.init.headers['X-Token'], body: e.init.body && JSON.parse(e.init.body) })
     const own = port === 5 ? state : { ...state, model: { path: '/work/arm.py', name: 'arm.py', files: ['/work/arm.py', '/work/sizes.py'] } }
-    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'report' ? report : path === 'export' ? sent.at(-1)!.body?.sheets ? LAID : exported : own)
+    const text = JSON.stringify(path.startsWith('model.json') ? PARTS : path === 'run' ? run : path === 'measure' ? measure : path === 'report' ? report : path === 'release' ? release : path === 'export' ? sent.at(-1)!.body?.sheets ? LAID : exported : own)
     if (path === refused || sent.at(-1)!.body?.path === refused) return { value: { status: 400, ok: false, headers: {}, text: '{"error":"no such part: asm/bolt"}' } }
     return { value: { status: 200, ok: true, headers: {}, text } }
   })
@@ -1008,4 +1008,26 @@ test('another install source gets no button', async ($, on) => {
   const ui = await panel($, on)
   expect(await out(ui)).toBeDefined()
   expect(await ui.find({ type: 'Button', key: 'update' })).toBeUndefined()
+})
+
+test('release sends the texts and tells what is open and what changed', async ($, on) => {
+  const release: Record<string, unknown> = {
+    running: false, release: 'B', previous: 'A', path: '/work/releases/bracket-B.zip', done: 20, total: 20, files: 34, parts: 2, unchanged: false,
+    open: [{ name: 'overlap: Shaft + Plate', detail: '12.5 mm³' }], not_checked: ['2 screws (slot)'],
+    changes: [{ part: 'GBX-101 Plate', from: 'A', to: 'B', text: ['shape: volume 35830 to 35698 mm³'] },
+      { part: 'GBX-104 Spacer', from: null, to: 'A', text: ['new'] }, { part: 'GBX-102 Back', from: 'A', to: 'A', text: ['moved'] },
+      { part: 'GBX-103 Cover', from: 'A', to: null, text: ['removed'] }],
+  }
+  const sent = await begin($, on, { state: OK, release })
+  const run = async () => String((await $.tool.call({ tool: 'mcp__live-cad__release', purpose: 'p', agentId: 'a1' } as any)).result)
+  expect(await run()).toBe(['Released B to /work/releases/bracket-B.zip, 34 files. Not ready to make: 1 open point:', '- overlap: Shaft + Plate: 12.5 mm³',
+    'Since A:', '- GBX-101 Plate: A to B, shape: volume 35830 to 35698 mm³', '- GBX-104 Spacer: new, A', '- GBX-102 Back: still A, moved', '- GBX-103 Cover: removed',
+    'Not checked: 2 screws (slot)'].join('\n'))
+  expect(sent.find(one => one.path === 'release')!.body).toEqual({ purpose: 'p', wait: 240, by: 'claude' })
+  Object.assign(release, { previous: null, open: [], changes: [], not_checked: [] })
+  expect(await run()).toBe('Released B to /work/releases/bracket-B.zip, 34 files. Ready to make.\n2 parts at revision A.')
+  Object.assign(release, { unchanged: true })
+  expect(await run()).toBe('Nothing changed since release B (/work/releases/bracket-B.zip). No new package.')
+  Object.assign(release, { running: true, done: 3 })
+  expect(await run()).toBe('Still writing release B, 3 of 20 files. Call `release` again with the same texts.')
 })

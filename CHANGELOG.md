@@ -2,6 +2,12 @@
 
 What changed for you in each version.
 
+## 0.9.0
+
+### New
+
+- **The whole project as one .zip.** A start page, the report, requirements, research, drawings with revisions, STEP, flat patterns, print files, parts and order lists, time and tokens, and a manifest with checksums and what changed since the last release. What is not right is listed in it as an open point.
+
 ## 0.8.0
 
 ### New

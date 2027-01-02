@@ -193,13 +193,13 @@ goal("Shoulder", 90, at=0.2); goal("Shoulder", 0, at=2)
 
 ## Finish a project
 
-When a design is done, or the person asks for a summary, write the project report with `report`: a PDF with a business summary and a technical binder. It takes the request, the answers, the pages you opened, the time, the tokens, the parts, the checks, and the pictures by itself. You add what it is for, what came of it, what is still open, the risks, and the next steps. So before it:
+When a design is done, or the person wants it handed over, call `release`: one .zip with the project report, requirements, research, drawings, STEP, flat patterns, print files, lists, and revisions. So do not `export` those or call `report` as well. It takes the request, the answers, the time, the tokens, the parts, the checks, and the pictures by itself. You add what it is for, what came of it, what is still open, the risks, and the next steps. So before it:
 
 1. Run `check`, and fix or explain what it finds.
 2. Bring `Result` in `requirements.md` up to date where no `require` measures it.
-3. `export` the files to hand over: `.step`, the flat patterns, the drawings, and the cut list. In one message send `film` first, then these, then `report`: the film goes on in the window, and `report` waits for it.
+3. For a video, send `film` first, in the same message: `release` waits for it.
 
-Say plainly in `result` what falls short. Read its answer: it names what was missing.
+Say plainly in `result` what falls short. Read its answer: it names the open points and what changed. For a summary alone, `report` writes only the report.
 
 ## Point at things
 

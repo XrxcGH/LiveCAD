@@ -176,6 +176,11 @@ class Routes:
         words = check_report({k: v for k, v in body.items() if k not in ("path", "by", "overwrite")})
         self.send(200, self.app.report(path, words, by))
 
+    def post_release(self, body):
+        wait, by = self.seconds(body), self.by(body)
+        words = check_report({k: v for k, v in body.items() if k not in ("wait", "by")})
+        self.send(200, self.app.make_release(words, wait, by, self.token))
+
     def post_look(self, body):
         by = self.by(body)
         body.pop("by", None)

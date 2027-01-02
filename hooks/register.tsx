@@ -309,6 +309,25 @@ function describeMeasure({ a, b, distance, points, angle, axis_distance, propert
   return lines.join('\n')
 }
 
+type Released = {
+  running: boolean; release: string; previous: string | null; path: string; done: number; total: number; files: number; parts: number
+  unchanged: boolean; open: { name: string; detail: string }[]; changes: { part: string; from: string | null; to: string | null; text: string[] }[]; not_checked: string[]
+}
+
+function describeRelease({ running, release, previous, path, done, total, files, parts, unchanged, open, changes, not_checked }: Released): string {
+  if (running) return `Still writing release${release ? ` ${release}` : ''}, ${done} of ${total} files. Call \`release\` again with the same texts.`
+  if (unchanged) return `Nothing changed since release ${release} (${path}). No new package.`
+  const lines = [`Released ${release} to ${path}, ${files} files. ${open.length ? `Not ready to make: ${open.length} open ${open.length === 1 ? 'point' : 'points'}:` : 'Ready to make.'}`,
+    ...open.slice(0, 30).map(({ name, detail }) => `- ${name}${detail ? `: ${detail}` : ''}`), ...open.length > 30 ? [`and ${open.length - 30} more, in manifest.json`] : []]
+  if (!previous) lines.push(`${partCount(parts)} at revision A.`)
+  else if (changes.length)
+    lines.push(`Since ${previous}:`, ...changes.slice(0, 30).map(({ part, from, to, text }) =>
+      `- ${part}: ${to === null ? 'removed' : [from === null ? `new, ${to}` : from === to ? `still ${to}` : `${from} to ${to}`, ...text.filter(t => t !== 'new')].join(', ')}`),
+      ...changes.length > 30 ? [`and ${changes.length - 30} more, in manifest.json`] : [])
+  if (not_checked.length) lines.push(`Not checked: ${some(not_checked)}`)
+  return lines.join('\n')
+}
+
 let cwd = '.'
 let told = ''
 const polling = new Set<string>()
@@ -595,6 +614,29 @@ export const register: Register = (on, options) => {
       searchHint: 'CAD report PDF summary binder documentation tokens time sources',
     })
     await $.tool.register({
+      name: 'release',
+      title: 'Package the project',
+      description:
+        'Write one .zip with everything about the project, into releases/ beside the model: a start page, the project report with drawings, requirements, research, drawings with revisions, STEP, source, flat patterns, print files, parts and order lists, time and tokens, and a manifest with checksums and what changed since the last release. ' +
+        'What is not right does not stop it: it is written into the package as an open point and told in the answer. The 3D page must be open for the pictures.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          model,
+          purpose: { type: 'string', description: 'What it is for, in two or three sentences' },
+          result: { type: 'string', description: 'What was made, and how well it meets the request, with numbers. Name what falls short.' },
+          open: { type: 'array', items: { type: 'string' }, description: 'Questions that are still open' },
+          risks: { type: 'array', items: { type: 'string' } },
+          next: { type: 'array', items: { type: 'string' }, description: 'What to do next' },
+          plan: { enum: ['pro', 'max', 'ultra'], description: "The person's Claude plan, only when they said which" },
+          prepared_for: { type: 'string', description: 'Only when the person gave it' },
+          prepared_by: { type: 'string', description: 'Only when the person gave it' },
+          paper: { enum: ['a4', 'letter'] },
+        },
+      },
+      searchHint: 'CAD release package zip deliverable handoff manufacturing revision finish',
+    })
+    await $.tool.register({
       name: 'look',
       title: 'Set CAD material or color',
       description:
@@ -804,6 +846,15 @@ export const register: Register = (on, options) => {
     return { result: `Saved ${path}, ${pages} pages.${missing.length ? ` Not in it, because there are none: ${missing.join(', ')}.` : ''}${undrawn.length ? ` Drawings: ${undrawn.join('; ')}.` : ''}${unfilmed}${unchecked}${toSettle(gaps).map(line => `\n${line}`).join('')}` }
   }).catch(refuse)
 
+  on('tool.run', { tool: 'mcp__live-cad__release' }, async ($, { tool: _tool, tool_use_id: _id, agentId: _agent, model: name, ...words }) => {
+    const key = await pick($, name)
+    const { older } = await settled($, key)
+    if (older) return { deny: `${older}Fix the build first, so that the package holds the model as it is.` }
+    await keep($, key, await call($, key, 'check', { wait: 240 })) // starts the server that the next line needs
+    await flush($, key)
+    return { result: describeRelease(await call<Released>($, key, 'release', { ...words, wait: 240, by: 'claude' })) }
+  }).catch(refuse)
+
   on('tool.run', { tool: 'mcp__live-cad__look' }, async ($, e) => {
     const changes: Record<string, unknown> = { refs: e.refs }
     for (const name of ['material', 'density', 'color', 'opacity']) if (e[name] !== undefined) changes[name] = e[name]
@@ -903,6 +954,7 @@ export const register: Register = (on, options) => {
           />
         )}
         {state.film && state.film.done < 1 && !state.film.error && <Progress label="Making the film" value={state.film.done} />}
+        {state.release?.running && <Progress label={`Writing release ${state.release.release ?? ''}`} {...(state.release.total ? { value: state.release.done / state.release.total } : {})} />}
         {build.error && (
           <Box flexDirection="column">
             <Text color="error">Build failed{build.error.line ? ` at line ${build.error.line}` : ''}</Text>

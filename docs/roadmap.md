@@ -58,7 +58,7 @@ It covers only the loads you give it. Fatigue, impact, and vibration need a marg
 - Dimensioned drawings made from the model, with views, sections, hole callouts, tolerances, balloons, a parts list, and a title block, as PDF (built).
 - Rendered pictures with real materials and light, and the same look for films.
 - Nothing missing and nothing that disagrees: a list for each part of what its drawing does not say, and of callouts that do not match the hole (built for threads, fits, part numbers, general tolerance, and material).
-- One release: a folder with every file of the same revision, and a list of the parts that changed since the last one.
+- One release: a .zip with every file of the same build, a revision for each part, and a list of the parts that changed since the last one (built).
 - Assembly in steps, each with a picture and its parts.
 - An order list that leaves out what you already have.
 
