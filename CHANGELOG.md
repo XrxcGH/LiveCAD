@@ -6,6 +6,7 @@ What changed for you in each version.
 
 ### New
 
+- **Far fewer tokens for a design.** A new assembly is built by an agent of its own, `live-cad:designer`, after Claude has asked you. It starts without your other tools and skills. The guides are read one topic at a time, several parts are saved in one step, and the tools say the same in fewer words.
 - **The whole project as one .zip.** A start page, the report, requirements, research, drawings with revisions, STEP, flat patterns, print files, parts and order lists, time and tokens, and a manifest with checksums and what changed since the last release. What is not right is listed in it as an open point.
 
 ## 0.8.0
