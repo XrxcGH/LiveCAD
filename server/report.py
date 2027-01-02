@@ -747,6 +747,8 @@ def business(data, width, limit):
             out += head
             if not lines:
                 continue
+        elif name == "Next steps" and not lines:
+            continue
         shown = lines[:limit]
         if len(lines) > len(shown):
             shown.append(markup(f"{len(lines) - len(shown):,} more in {place}."))
@@ -1269,7 +1271,7 @@ def drawings_section(data, doc, count):
              P(f"{len(sheets)} {'sheet follows, at its' if len(sheets) == 1 else 'sheets follow, each at its'} own paper size. "
                "Where a sheet says that something is not stated, nobody has decided it yet.")]
     if data.get("gaps"):
-        story += [P("Open on these drawings:"), *bullets(
+        story += [heading("Open on these drawings:", TH), *bullets(
             markup(f"{', '.join(one['parts'])}: {one['text']}" if one["parts"] else one["text"]) for one in data["gaps"])]
     for n, sheet in enumerate(sheets):
         check(sheet)
