@@ -2,6 +2,15 @@
 
 What changed for you in each version.
 
+## 0.9.0
+
+### Fixed
+
+- A lid no longer comes before the posts that it lies on, nor a shaft before the plate that it stands in.
+- While parts are made, the view is framed once for the parts that come together, and no longer goes in and out between them.
+- With "Studio" on, the floor in the window moves softly when parts arrive, and no longer jumps.
+- The window keeps the drawing programs of highlights and see-through parts, so it no longer builds them again and again. This should shorten short stops while parts come in.
+
 ## 0.8.0
 
 ### New

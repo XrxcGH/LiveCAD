@@ -131,7 +131,7 @@ export function startMaking(model, before, change, left) {
   // What was under way plays on, before all that has not begun.
   items.sort((a, b) => (b.from !== undefined) - (a.from !== undefined) || a.deadline - b.deadline);
   const arriving = parts.filter(p => !old.get(p.ref));
-  queue = { build: model.id, items, at: 0, held: new Set(parts.map(p => p.ref)), saved: left.camera ?? app.heading(), moved: !!left.camera, size: 0,
+  queue = { build: model.id, items, at: 0, held: new Set(parts.map(p => p.ref)), saved: left.camera ?? app.heading(), moved: !!left.camera, framed: null, size: 0,
     // The ways that new parts go in also say in which order. One or two parts that are made in place need no order.
     fit: reduced.matches ? unknown() : fitOf(model, arriving.map(p => p.ref), true), born: Math.min(...items.map(i => i.born)),
     needed: arriving.length > 2 || arriving.some(p => !made(p)) };
@@ -296,15 +296,20 @@ function begin(me, rest, now, still) {
   while (size < rest.length && rest[size].wave === wave && (wave !== undefined || size < many || rest[size].from !== undefined)
     && prepare(me, rest[size])) size++;
   if (wave !== undefined) ({ rate, least } = paced(rest, now, (me.until - now) / 1000, item => natural(item, still)));
-  const batch = rest.slice(0, size), box = new THREE.Box3();
+  const batch = rest.slice(0, size);
   for (const item of batch) {
     item.rate = rate;
     item.fit ??= me.ordered ?? unknown(); // an answer that comes later moves nothing that has begun
     item.whole = Math.max(least, natural(item, still));
     item.began = now - (item.from ?? 0) / rate * 1000;
-    box.union(item.lead.worldBox);
   }
-  look(me, box);
+  // One view for a whole wave, or for all that is left without waves: it does not go in and out between its parts.
+  if (me.framed !== wave) {
+    me.framed = wave;
+    const box = new THREE.Box3();
+    for (const item of rest) if (item.wave === wave) for (const part of item.parts) box.union(part.worldBox);
+    look(me, box);
+  }
   return size;
 }
 

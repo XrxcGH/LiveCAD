@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { Muxer, ArrayBufferTarget } from './vendor/mp4-muxer.mjs';
 import { createViewer, STUDIO } from './viewer.js';
+import { SOFT } from './light.js';
 import { createReplay } from './replay.js';
 import { makeTimeline, beginning, elapsed } from './timeline.js';
 import { between, basis, look } from './camera.js';
@@ -21,7 +22,6 @@ const TALL = Math.tan(FOV * Math.PI / 360);
 const WIDE = 0.86, HIGH = 0.73;
 const ORBIT_SPEED = 6; // degrees a second
 const LEG = 2; // seconds from one pose to the next
-const SOFT = 0.25; // seconds: how softly the floor and its shadow follow what comes and goes
 const NEAREST = 0.4; // how close the camera goes to new parts, as a share of its distance from the whole model
 export const AHEAD = 2; // seconds the camera sees a build coming
 

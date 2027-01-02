@@ -114,6 +114,17 @@ function batchMaterial(settings) {
 }
 const SURFACE = { side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
 
+// three.js frees a shader program with the last material that used it and compiles it again for the next, and the
+// window stands still meanwhile. So the first of each kind that is done with is kept, and the others are freed.
+export function keeper() {
+  const kept = new Map();
+  return material => {
+    const kind = `${material.type} ${material.transparent} ${material.vertexColors} ${material.clippingPlanes?.length ?? 0}`;
+    if (!kept.has(kind)) kept.set(kind, material);
+    else if (kept.get(kind) !== material) material.dispose();
+  };
+}
+
 export class Assembly {
   constructor(scene, { dashed = false } = {}) {
     this.group = new THREE.Group();
@@ -132,6 +143,7 @@ export class Assembly {
     this.lines = new Batch(this.group, BatchedLines, this.lineMaterial, lineGeometryOf);
     this.faces.mesh.layers.enable(1); // layer 1: casts the ground shadow
     this.slots = new Map(); // ref -> { hash, face, line, solo }
+    this.free = keeper();
     this.parts = [];
   }
 
@@ -165,10 +177,12 @@ export class Assembly {
     if (!slot.solo) return;
     const { mesh, front, lines } = slot.solo;
     mesh.geometry.dispose();
-    mesh.material.dispose();
-    front.material.dispose();
+    this.free(mesh.material);
+    // one that never showed has no program to keep
+    if (front.visible) this.free(front.material);
+    else front.material.dispose();
     lines.geometry.dispose();
-    lines.material.dispose();
+    this.free(lines.material);
     this.group.remove(mesh, front, lines);
     slot.solo = null;
   }
