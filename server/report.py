@@ -1268,7 +1268,7 @@ def drawings_section(data, doc, count):
     if not sheets:
         return []
     story = [heading("Engineering drawings", HEADLINE, 0),
-             P(f"{len(sheets)} {'sheet follows, at its' if len(sheets) == 1 else 'sheets follow, each at its'} own paper size. "
+             P(f"{len(sheets)} {'sheet follows' if len(sheets) == 1 else 'sheets follow'}. "
                "Where a sheet says that something is not stated, nobody has decided it yet.")]
     if data.get("gaps"):
         story += [heading("Open on these drawings:", TH), *bullets(
